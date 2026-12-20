@@ -5529,12 +5529,19 @@ namespace xi12::native
 				// lamps light the character, and anything else unmatched during the hand-over's swing.
 				const uint32_t body_rule = !(sun_draw_mask_ && !sun_layer_ && sun_all_on_) ? 0u :
 					(look_used_.sun_own ? 1u : 0u) | ((sun_draw_lamps_ && lamps_lit_) || sun_swing_recent() ? 2u : 0u);
-				if (dirty_ & DIRTY_FFVS || !ffvs_addr_ || !ff_bound_ || ff_sun_bound_ != sun_draw_mask_ || ff_lamps_bound_ != own_lamps || ff_body_rule_bound_ != body_rule ||
+				// A character in a cave with the game's light made ours: the meters carry the zone's fixed light there, so the
+				// game's own lights on it go with the cave's share (both lit it twice: Kuftal Tunnel's points 35 degrees off
+				// the zone's and was no copy of it).
+				const bool body_ours = sun_draw_mask_ && !sun_layer_;
+				const float body_cave = body_ours && look_used_.bounce_ours ? 1.f - cave_share_ : 1.f;
+				// Character Brightness. Under path tracing the helper applies it (look_bounce.hlsl).
+				const float body_dial = body_ours && look_used_.sun_own && !(look_used_.traced && look_used_.view != ViewClosed) ? look_used_.traced_characters : 1.f;
+				if (dirty_ & DIRTY_FFVS || !ffvs_addr_ || !ff_bound_ || ff_cave_bound_ != body_cave || ff_dial_bound_ != body_dial || ff_sun_bound_ != sun_draw_mask_ || ff_lamps_bound_ != own_lamps || ff_body_rule_bound_ != body_rule ||
 					ff_shade_bound_ != body_shade || ff_shade_sources_ != shade_sources || ff_fixed_bound_ != body_fixed ||
 					ff_layer_off_bound_ != layer_light_off || (sun_draw_mask_ && ff_shape_bound_ != sun_shape_serial_))
 				{
 					FFVSConstants c;
-					build_ffvs(c, sun_draw_mask_, body_shade, shade_sources, own_lamps != 0, body_rule);
+					build_ffvs(c, sun_draw_mask_, body_shade, shade_sources, own_lamps != 0, body_rule, body_cave);
 					ff_lamps_bound_ = own_lamps;
 					ff_body_rule_bound_ = body_rule;
 					if (layer_light_off)
@@ -5558,6 +5565,15 @@ namespace xi12::native
 								for (int ch = 0; ch < 3; ++ch) { o.diffuse[ch] *= body_fixed; o.specular[ch] *= body_fixed; }
 						}
 					}
+					if (body_dial != 1.f)   // (body[0] takes the meters' light and the lamps' with it, pipeline.cpp)
+					{
+						c.body[0] *= body_dial;
+						for (int ch = 0; ch < 3; ++ch) c.global_ambient[ch] *= body_dial;
+						for (int k = 0; k < int(c.misc[1]); ++k)
+							for (int ch = 0; ch < 3; ++ch) { c.lights[k].ambient[ch] *= body_dial; c.lights[k].diffuse[ch] *= body_dial; c.lights[k].specular[ch] *= body_dial; }
+					}
+					ff_cave_bound_ = body_cave;
+					ff_dial_bound_ = body_dial;
 					ff_fixed_bound_ = body_fixed;
 					ff_layer_off_bound_ = layer_light_off;
 					ff_sun_bound_ = sun_draw_mask_;
@@ -5788,8 +5804,10 @@ namespace xi12::native
 		// frame (own_lamp) are marked (position.w 2) for the vertex shader to leave out, and misc.z says to write its colour.
 		// `body_rule` (a character under our own light on everything): its directional lights that are no copy of the
 		// zone's are left out: bit 0 the covered light (straight down), bit 1 any other.
+		// `body_cave` (below 1: a character in a cave whose fixed light the meters carry): what is left of its other lights
+		// that are no copy; with our own lamps off only of those in the zone light's hue, the rest may be the game's lamps.
 		void build_ffvs(FFVSConstants &c, uint32_t sun_copies = 0, float body_shade = 0.f, uint32_t shade_sources = 0,
-			bool own_lamps = false, uint32_t body_rule = 0)
+			bool own_lamps = false, uint32_t body_rule = 0, float body_cave = 1.f)
 		{
 			memset(&c, 0, sizeof(c));
 			D3DMATRIX wv;
@@ -5893,7 +5911,7 @@ namespace xi12::native
 					if (o.att2_cost_cosp[3] != 0)
 						shade_into(o);
 				}
-				if (body_rule && L.Type == D3DLIGHT_DIRECTIONAL && o.att2_cost_cosp[3] == 0)
+				if ((body_rule || body_cave < 1.f) && L.Type == D3DLIGHT_DIRECTIONAL && o.att2_cost_cosp[3] == 0)
 				{
 					const float dl = sqrtf(L.Direction.x * L.Direction.x + L.Direction.y * L.Direction.y + L.Direction.z * L.Direction.z);
 					const bool down = dl > 0 && L.Direction.y / dl >= 0.99985f;   // within 1 degree of straight down (+y)
@@ -5907,6 +5925,8 @@ namespace xi12::native
 					}
 					if (out)
 						for (int ch = 0; ch < 3; ++ch) o.diffuse[ch] = o.specular[ch] = 0;
+					else if (body_cave < 1.f && ((sun_draw_lamps_ && lamps_lit_) || sun_body_hue(o.diffuse, sun_light_diffuse_)))
+						for (int ch = 0; ch < 3; ++ch) { o.diffuse[ch] *= body_cave; o.specular[ch] *= body_cave; }
 				}
 			}
 			// Our light on everything (kSunBodyAdd, sun_body_draw): a body the game lit with another light than the zone's

@@ -2170,7 +2170,7 @@ uint32_t ff_shape_bound_=0;      // ... and the shaped light they were built wit
 float sun_body_shade_=0.f, ff_shade_bound_=0.f;
 // A character's draw in a zone whose fixed light the game keeps, in a frame of our own light: the share of the game's
 // ambient and directional light it keeps (Cave Brightness); 1 for any other draw. And as bound.
-float ff_fixed_bound_=1.f;
+float ff_fixed_bound_=1.f,ff_cave_bound_=1.f,ff_dial_bound_=1.f;
 float body_fixed_light() const {
     const bool eye=independent_view_target_ && (independent_view_target_->view_id==1 || independent_view_target_->view_id==2);
     if (!sun_fixed_kept_ || sun_light_frame_!=r_.frame || (!body_scope_actor_ && !(eye && sun_body_view_))) return 1.f;

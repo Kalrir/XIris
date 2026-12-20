@@ -564,6 +564,10 @@ int main() {
             fit += pool.alloc(2800 * 24) != SunBodyBlocks::kNone && pool.alloc(3000 * 12) != SunBodyBlocks::kNone;
         CHECK(fit == kSunBodyCap && pool.used() <= kSunBodyPoolBytes);
     }
+    {   // the zone light's hue at any brightness (a cave's light on a body), not a torch's
+        const float zone[3]{0.6f, 0.5f, 0.4f}, gained[3]{1.2f, 1.f, 0.8f}, torch[3]{1.f, 0.6f, 0.2f}, black[3]{};
+        CHECK(sun_body_hue(gained, zone) && !sun_body_hue(torch, zone) && !sun_body_hue(black, zone) && !sun_body_hue(zone, black));
+    }
     ledger_tests();
     std::printf("sun bodies: %u checks passed\n", checks);
     return 0;

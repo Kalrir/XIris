@@ -256,8 +256,10 @@ struct LookOptions {
     // today's light (the sun, lamp, contact shading and soft edges' passes). `traced_bounces` 1 to 3: how many bounces are
     // traced before the meters' light is read (1 the least grain).
     uint32_t traced = 0, traced_bounces = 1;
-    // ... `traced_characters` (0.5 to 3): the dial on characters' light under path tracing, the sun's or moon's share on
-    // them included; 1 keeps them as bright as today's picture has them (look_bounce.hlsl's truth_pixel). `traced_view`: a
+    // ... `traced_characters` (0.5 to 3): the dial on characters' light, the sun's or moon's share on them included:
+    // path tracing's (look_bounce.hlsl's truth_pixel) and, with rays or shadow maps, their draws' own (device.cpp's body_dial).
+    // Path tracing is the darker of the two: the game has a character take the light from all round at twice what it takes
+    // a light from one side at, which the draws keep, and path tracing has one colour, 1.3 times the second, for both. `traced_view`: a
     // check view of its light (look_protocol.hpp's TracedView...; not remembered by the add-on).
     float traced_characters = 1.f;
     // ... `traced_ambient` (0 to 2): the dial on the least light (min_light) characters take under path tracing; 1: as much as

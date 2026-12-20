@@ -445,6 +445,9 @@ std::vector<Row> bounce(const C &c) {
             "cave zones.").indent(1).off(!c.on("sun") || !c.on("sun_own"))
             .any_card(),
         state(zone_line(c)),
+        slider("traced_bodies", "Character Brightness", 50, 300, PCT, 100, "Adjusts the overall brightness of players, NPCs and "
+            "monsters under XIris's lighting. At the same value, Path Tracing shows them somewhat darker than Ray Tracing.")
+            .off(!c.on("sun") || !c.on("sun_own")).any_card(),
         slider("glow_light", "Avatar & Monster Glow", 0, 100, PCT, 100, "Controls how much of the original glow is retained on "
             "avatars, certain trusts and monsters. At 0%, these creatures receive normal XIris lighting; other "
             "characters are unaffected."),
@@ -527,8 +530,6 @@ std::vector<Row> traced(const C &c) {
             "Sets the most light bounces Path Tracing calculates directly. Higher values improve indirect lighting detail "
                 "but may reduce performance and increase visual noise.")
             .indent(1).off(off),
-        slider("traced_bodies", "Character Brightness", 50, 300, PCT, 100, "Adjusts overall character brightness in Path "
-            "Tracing. 100% matches their brightness without Path Tracing.").indent(1).off(off),
         slider("traced_ambient", "Character Ambient Light", 0, 200, PCT, 100, "Adjusts the soft, even light that keeps characters "
             "from going dark in shade in Path Tracing. Lower values let the traced light shape them more. 100% matches the ground "
             "around them; Minimum Brightness sets how strong it is for everything.").indent(1).off(off),
