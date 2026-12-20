@@ -2700,6 +2700,7 @@ void helper_slot_fill(look::Slot &slot,UINT w,UINT h,const float (&jitter)[2],bo
     slot.traced_steady[3]=look_used_.bounce_ours ? look_fill_edge() : 0.f;
     slot.traced_set[look::TracedBounce]=look_used_.bounce_strength; slot.traced_set[look::TracedBounces]=float(look_used_.traced_bounces);
     slot.traced_set[look::TracedView]=float(look_used_.traced_view); slot.traced_set[look::TracedCharacters]=look_used_.traced_characters;
+    slot.traced_set[look::TracedAmbient]=look_used_.traced_ambient;
     slot.traced_set[look::TracedLamps]=float(look_used_.traced_lamps);   // (Ray Reconstruction's model goes with the key: traced_key)
     // (ray tracing's surface shine only where its mirrors can run: the helper runs them when this is above 0)
     slot.traced_set[look::TracedShine]=look_used_.traced || look_used_.view==ViewTruth || look_rt_mirrors() ? look_used_.traced_shine : 0.f;

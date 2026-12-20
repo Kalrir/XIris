@@ -260,6 +260,9 @@ struct LookOptions {
     // them included; 1 keeps them as bright as today's picture has them (look_bounce.hlsl's truth_pixel). `traced_view`: a
     // check view of its light (look_protocol.hpp's TracedView...; not remembered by the add-on).
     float traced_characters = 1.f;
+    // ... `traced_ambient` (0 to 2): the dial on the least light (min_light) characters take under path tracing; 1: as much as
+    // the ground beside them, 0: traced light alone.
+    float traced_ambient = 1.f;
     uint32_t traced_view = 0;
     // ... `traced_lamps`: how many lamps and torches a pixel picks at random each frame, by how much each would give (0:
     // a ray to every lamp in reach, as today's lamp pass; 1 or 2: the cost no longer grows with the lamps). `traced_preset`:
@@ -503,6 +506,7 @@ inline constexpr LookSetting kLookSettings[] = {
     look_switch("traced", "traced", "native.rt_traced", &LookOptions::traced),
     look_count("traced_bounces", "traced bounces", &LookOptions::traced_bounces, 1, 3),
     look_number("traced_bodies", "traced characters", "native.rt_traced_bodies", &LookOptions::traced_characters, 0.5f, 3),   // (and its older ini key)
+    look_number("traced_ambient", "traced ambient", "native.rt_traced_ambient", &LookOptions::traced_ambient, 0, 2),
     look_choice("traced_view", &LookOptions::traced_view),
     look_count("traced_lamps", "traced lamps", &LookOptions::traced_lamps, 0, 2),
     look_choice("traced_preset", &LookOptions::traced_preset),

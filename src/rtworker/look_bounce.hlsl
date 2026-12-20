@@ -100,7 +100,7 @@ cbuffer job : register(b0) {
     float4 cave;             // x: how much of the zone's light is a cave's fixed one (the game's own marker), 0 the sun and moon
                              // to 1: every spot counts that much closed in for the game's light made ours (tune.y);
                              // path tracing: an HDR world's dials (1: as the game draws it), y the sun's or moon's share
-                             // on a lit surface, z the open sky
+                             // on a lit surface, z the open sky; w the dial on characters' least light (path tracing)
     float4 water_sun;        // what the water mirrors (Water (Trial)): toward the sun as the game has it (world, unit),
     float4 water_glow;       // the colour of the game's glow round it (black: none this frame), and the fog over what is
     float4 water_fog;        // mirrored: where it starts, ends and is whole (z 0: none), its colour (bits, 0x00RRGGBB)
@@ -1414,18 +1414,20 @@ bool truth_pixel(uint2 px, inout uint rng, uint bounces, bool cached, out float3
     if (bounces_only) bounced /= 1 - mirror_odds;
     if (steady) bounced = held;
     const float3 lifted = open * max(least_here - held, 0);
-    float3 light = direct + bounced + lifted;
-    switch (traced_job.y) {   // the check views (look_protocol.hpp's TracedView...)
-    case 1: light = direct; break;
-    case 2: light = bounced; break;
-    case 3: light = lifted; break;
-    case 4: light = max(held, least_here); break;
-    }
     // A character's pixel (marked, and no card of its own stored at its depth: look_sun.hlsl's card_at) at the
     // characters' dial, the sun's or moon's share below too. Its traced light at 1.3 times the dial: the game lights a
     // character by a copy of the sun about 1.3 times the world's, so the dial's 1 keeps it as bright as today's picture.
+    // The least light is no light the game gives it so: as the ground beside it takes it, at a dial of its own (cave.w).
+    // (At 1.3 times too it was nine tenths of a character's light in shade, flat from every side.)
     const float body = character ? asfloat(traced_job.z) : 1;
-    if (character) light *= 1.3 * body;
+    const float traced_gain = character ? 1.3 * body : 1, least_gain = character ? cave.w * body : 1;
+    float3 light = (direct + bounced) * traced_gain + lifted * least_gain;
+    switch (traced_job.y) {   // the check views (look_protocol.hpp's TracedView...)
+    case 1: light = direct * traced_gain; break;
+    case 2: light = bounced * traced_gain; break;
+    case 3: light = lifted * least_gain; break;
+    case 4: light = held * traced_gain + max(least_here - held, 0) * least_gain; break;
+    }
     float mirror = 0;
     float3 seen = 0;
     // Water over this pixel (truth_water): what the game draws of the water stays (its plane, and its moving water laid

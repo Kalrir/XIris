@@ -253,7 +253,7 @@ struct BounceJob {
     float water_height[16];             // heights; water_set: how many, the mirror's strength
     float water_set[4];
     float cave[4];                      // x: how much of the zone's light is a cave's fixed one (Slot::cave), 0 to 1; y, z: an HDR
-                                        // world's dials, the sun's share and the open sky (hdr_dial; 1: as drawn)
+                                        // world's dials, the sun's share and the open sky (hdr_dial; 1: as drawn); w: characters' least light
     float water_sun[4], water_glow[4], water_fog[4];   // what the water mirrors (Slot's; water_sun a unit long)
 };
 // look_lamps.hlsli's lamp_job: this job's lamps and torches and a grid of world columns over their reach, each column
@@ -2680,7 +2680,7 @@ bool Helper::bounce_pass(ID3D12GraphicsCommandList2 *list, const Slot &slot, uns
     if (slot.water_fog[1] > slot.water_fog[0] && slot.water_fog[2] > 0.f)
         std::memcpy(j.water_fog, slot.water_fog, sizeof j.water_fog);
     j.cave[0] = unit(slot.cave);   // (a cave's light: every spot closed in by that share)
-    j.cave[1] = j.cave[2] = 1.f;   // (an HDR world's dials: path tracing's job sets them)
+    j.cave[1] = j.cave[2] = j.cave[3] = 1.f;   // (an HDR world's dials, and characters' least light: path tracing's job sets them)
     // Lamps and torches: this job's lamp block (fill_lamps), at the meters' own dial (0: none).
     std::memcpy(bounce_lamp_constant_values_ + r * kLampBlock, &lamp_block_, sizeof lamp_block_);
     // The camera, for the check views (as the sun pass's).
@@ -3002,6 +3002,8 @@ bool Helper::traced_pass(ID3D12GraphicsCommandList2 *list, Opened &g, const Slot
     j.traced[1] = view >= 0.5f && view < float(TracedViews) ? uint32_t(view + 0.5f) : 0u;   // a check view
     const float body_dial = characters >= 0.5f && characters <= 3.f ? characters : 1.f;
     std::memcpy(&j.traced[2], &body_dial, sizeof body_dial);
+    const float ambient = slot.traced_set[TracedAmbient];
+    j.cave[3] = ambient >= 0.f && ambient <= 2.f ? ambient : 1.f;
     const float picked = slot.traced_set[TracedLamps];
     j.traced[3] = picked >= 0.5f ? (picked >= 1.5f ? 2u : 1u) : 0u;
     float dials[4] = {1.f, 1.f, 0.f, 0.f};

@@ -529,6 +529,9 @@ std::vector<Row> traced(const C &c) {
             .indent(1).off(off),
         slider("traced_bodies", "Character Brightness", 50, 300, PCT, 100, "Adjusts overall character brightness in Path "
             "Tracing. 100% matches their brightness without Path Tracing.").indent(1).off(off),
+        slider("traced_ambient", "Character Ambient Light", 0, 200, PCT, 100, "Adjusts the soft, even light that keeps characters "
+            "from going dark in shade in Path Tracing. Lower values let the traced light shape them more. 100% matches the ground "
+            "around them; Minimum Brightness sets how strong it is for everything.").indent(1).off(off),
         choice("traced_lamps", "Lamp Sampling", { { 0, "Every Lamp in Range" }, { 1, "1 per Pixel" },
             { 2, "2 per Pixel" } }, "Limits how many lamps Path Tracing evaluates per pixel. Sampling fewer lights reduces the "
                 "performance cost in areas with many lamps; evaluating every lamp is more demanding.").indent(1).off(off),
@@ -849,7 +852,7 @@ const std::vector<Page> &layout() {
             { "Lamps", "lamps_own", { "lamp_strength", "bounce_lamp_strength", "lamp_reach", "lamp_size", "lamps_all" } },
             { "Light Sources", nullptr, { "lamps_crystals", "lamps_flames" } },
             { "Glows", nullptr, { "lamps_body", "halos" } },
-            { "Characters", nullptr, { "traced_bodies", "glow_light" } },
+            { "Characters", nullptr, { "traced_bodies", "traced_ambient", "glow_light" } },
             { "Distance", nullptr, { "lamps_far" } } } },
         { "effects", "Effect Lighting", nullptr, {
             { "Effect Lighting", "effect_light", {} },
@@ -1184,7 +1187,7 @@ const std::vector<std::string> &order() {
         "cave_light", "min_light", "glow_light", "sun_bounce", "lamp_strength", "lamp_reach", "lamp_size", "lamps_far",
         "lamps_body", "lamps_crystals", "lamps_all", "lamps_flames", "water", "sky_living", "sky_colour", "sky_glow", "sky_sunlight", "sky_tint", "draw_distance", "draw_fog", "draw_light",
         "lamps_own", "ao_strength", "ao_radius",
-        "traced_bounces", "traced_bodies", "traced_lamps", "traced_preset", "traced_shine", "traced_rough",
+        "traced_bounces", "traced_bodies", "traced_ambient", "traced_lamps", "traced_preset", "traced_shine", "traced_rough",
         "traced", "effect_light", "spell_light", "ability_light", "skill_light", "monster_light", "pet_light", "item_light",
         "craft_light", "weapon_light", "emote_light", "effect_mine", "effect_players", "effect_others", "spell_reach", "spell_most", "paint_shade", "air_fog", "streaks", "halos", "mist",
         "traced_water", "traced_regen", "material_maps", "ao", "shaft_strength",
