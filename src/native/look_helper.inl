@@ -3679,7 +3679,7 @@ std::string look_values_state(const LookOptions &want) const {
     const char *rt=sun==look::PartReady ? (features & look::SunRays ? "yes" : "maps") : sun==look::PartFailed ? "no" : "unknown";
     const char *rt_why=sun==look::PartFailed ? "the helper could not start sun shadows" : "";
     const char *dlss_why=*dlss_blocked() ? dlss_blocked() : dlss_refused_ || (sr==look::PartFailed && sr_code==0xBAD00001u && want.upscaler==UpscalerDlss) ?
-        "this GPU does not support DLSS" : "";
+        "NVIDIA's driver refused DLSS on this PC" : "";
     const char *dlss_available=*dlss_why ? "no" : want.upscaler==UpscalerDlss && (sr==look::PartReady || sr==look::PartStalled) ? "yes" : "unknown";
     // FSR the same way (any DirectX 12 card: only AMD's files can stand in its way before the helper tries).
     const char *fsr_why=*fsr_blocked() ? fsr_blocked() : "";
