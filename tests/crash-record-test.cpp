@@ -1,9 +1,11 @@
 // The crash record, offline: the line's fault and its place as file+offset, and of the stack's words only the ones that
 // follow a call (a data word and a code address with no call before it are left out); then a real crash in a copy of
 // this program (run with --crash), whose handler must write the line before the process ends; and its own code compared
-// with its file: the same at first, then with bytes written over it as an overlay's hook would.
+// with its file: the same at first, then with bytes written over it as an overlay's hook would. And the helper's own crash
+// line (crash_line.hpp), the same way.
 #include "crash_record.hpp"
 #include "game_fpu.hpp"
+#include "../src/rtworker/crash_line.hpp"
 #include <intrin.h>
 #include <cstdarg>
 #include <cstdio>
@@ -82,6 +84,11 @@ int main(int argc, char **argv) {
         }
         return int(crash_here(nullptr));
     }
+    if (argc > 1 && !std::strcmp(argv[1], "--crash-helper")) {   // the helper's crash line, its log this copy's output
+        SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
+        xi12::look::crash_line_to(GetStdHandle(STD_OUTPUT_HANDLE));
+        return int(crash_here(nullptr));
+    }
     if (argc > 1 && !std::strcmp(argv[1], "--crash-changed")) {   // a breakpoint written into this program's code, as in issue 283
         SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
         xi12::native::crash_record::install();
@@ -136,6 +143,10 @@ int main(int argc, char **argv) {
     CHECK(output.find("native: crash record ready") != std::string::npos);
     CHECK(output.find("native: CRASH on thread ") != std::string::npos && output.find("(the game's thread): ") != std::string::npos);
     CHECK(output.find("access violation (c0000005) reading 00000000 in crash-record-tests.exe+0x") != std::string::npos);
+    CHECK(unsigned(code) == 0xC0000005u);
+    // The helper's: one line, and the crash goes on.
+    output = crash_copy("--crash-helper", code);
+    CHECK(output.find("CRASH: exception 0xC0000005 in crash-record-tests.exe+0x") != std::string::npos);
     CHECK(unsigned(code) == 0xC0000005u);
     // On a thread of its own: named by where it started (here crash_here, in this program).
     output = crash_copy("--crash-thread", code);
