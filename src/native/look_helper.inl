@@ -35,6 +35,34 @@ void framegen_worlds_drop() {
     presenter_.drain();
     for (auto &set:framegen_world_) for (auto &p:set) look_passes_.drop(p);
 }
+// Every picture frame generation holds, let go: the one list of them, for every way it ends (switched off, whatever stopped
+// the presenter before that; a failure; the renderer's end). A picture added to frame generation is added here. Only once
+// the presenter has stopped (its queue reads them after ours is done). Nothing when they are gone already, so it can be
+// asked at every Present.
+void framegen_pictures_drop() {
+    framegen_worlds_drop();
+    for (auto &t:framegen_real_) t.Reset();
+    for (auto &set:framegen_made_) for (auto &t:set) t.Reset();
+    for (auto &l:framegen_layer_) framegen_layer_free(l);
+    for (auto &l:framegen_menu_layer_) framegen_layer_free(l);
+    framegen_skip_cpu_=nullptr;
+    if (framegen_skip_readback_) r_.release_later(framegen_skip_readback_.Detach());
+    if (framegen_skip_src_) r_.release_later(framegen_skip_src_.Detach());
+    framegen_made_frame_=0;
+}
+// A lower multiplier (4x to 2x): set `k`'s made frames past those the helper's pictures have, let go. Only right after the
+// presenter gave the set out (next: what was shown from it is done). By the pictures' own count, never by the frame's
+// (framegen_count_ is 0 in any frame without a hand-off: its pictures would go and be made again at the next). Without
+// pictures (new ones on their way) nothing is known, and nothing goes.
+void framegen_made_trim(unsigned k) {
+    const unsigned most=helper_tex_.between_count();
+    if (!most) return;
+    for (unsigned i=most;i<look::max_between;++i) {
+        framegen_made_[k][i].Reset();
+        look_passes_.drop(framegen_world_[k][i]);   // (the real frame's is the last, kMade: never here)
+    }
+}
+static_assert(look::max_between==FramePresenter::kMade,"a set's worlds: the made frames', then the real one's");
 bool framegen_failed_=false;        // the presenter could not start: not tried again until the setting changes
 unsigned framegen_made_frame_=0;    // the made frames the last frame showed (the limit holds the game at 1 / (this + 1) then)
 int window_place_=0;                // the game's window at the last Present: 0 in front, 1 behind another, 2 minimised (changes logged: issue 56)
@@ -3176,13 +3204,10 @@ void framegen_control() {
                 static_cast<unsigned long long>(framegen_layer_frames_),static_cast<unsigned long long>(framegen_layer_draws_),
                 static_cast<unsigned long long>(framegen_mask_frames_),static_cast<unsigned long long>(framegen_names_moved_));
             presenter_.stop();
-            framegen_worlds_drop();
-            for (auto &t:framegen_real_) t.Reset();   // (its pictures too: made again when it comes back on)
-            for (auto &set:framegen_made_) for (auto &t:set) t.Reset();
-            framegen_made_frame_=false;
-            for (auto &l:framegen_layer_) framegen_layer_free(l);
-            for (auto &l:framegen_menu_layer_) framegen_layer_free(l);
         }
+        // Its pictures too (made again when it comes back on), whoever stopped the presenter: the screen's change of format
+        // (hdr_frame, with XIris Graphics switched off in HDR), a Reset or a failure did so before it was off here.
+        framegen_pictures_drop();
         return;
     }
     if (!presenter_.running() && !framegen_failed_) {
@@ -3199,7 +3224,10 @@ void framegen_control() {
             log("native: frame generation: NVIDIA's flip metering %d (feedback 0x%X: 1 no independent flip, 2 mirroring), Reflex %d"
                 " (low latency %d, independent flip %d)",p.flip,p.flip_feedback,p.reflex,int(p.low_latency),int(p.iflip));
         }
-        else { framegen_failed_=true; log("native: frame generation could not start (%s); the real frames as usual",presenter_.why()); }
+        else {   // (after a Reset or a change of the screen's format its pictures may still be there)
+            framegen_failed_=true; log("native: frame generation could not start (%s); the real frames as usual",presenter_.why());
+            framegen_pictures_drop();
+        }
     }
     // The screen, every 10 seconds at 60 (the window may move to another): frames timed on one that refreshes when a frame
     // arrives (G-Sync), on vblanks on one that does not (else they tear); not known (no answer from NVIDIA's driver): timed.
@@ -3286,13 +3314,14 @@ void framegen_present(Image *bb, VrProducer *producer) {
     replay_flush();   // (spells' haze steps held: distort_replay.inl)
     const UINT w=bb->width,h=bb->height;
     const unsigned k=presenter_.next(), count=(std::min)(framegen_count_,look::max_between);
+    framegen_made_trim(k);
     bool pictures=w==r_.width && h==r_.height && distortion_texture(framegen_real_[k],w,h,D3DFMT_A8R8G8B8);
     for (unsigned i=0;i<count && pictures;++i) pictures=distortion_texture(framegen_made_[k][i],w,h,D3DFMT_A8R8G8B8);
     if (!pictures) {   // (no memory, or a size the swap chain does not have yet)
         log("native: frame generation stopped: its pictures could not be made at %ux%u; the real frames as usual",w,h);
         presenter_.stop();
         framegen_failed_=true;
-        framegen_made_frame_=0;
+        framegen_pictures_drop();   // (those that could be made: the card is full)
         framegen_between_wait(true);
         if (r_.hdr && hdr_world_frame_==r_.frame) r_.hdr_world=look_passes_.read(hdr_world_);   // (this frame's HDR world)
         r_.present(bb->res,bb->state,producer);

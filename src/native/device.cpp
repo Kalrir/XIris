@@ -351,11 +351,7 @@ namespace xi12::native
 			stereo_scene_depth_.Reset();
 			shutdown_diagnostics::checkpoint("vr-closed");
 			presenter_.stop();   // (its thread presents on the swap chain)
-			for (auto &t : framegen_real_) t.Reset();
-			for (auto &set : framegen_made_) for (auto &t : set) t.Reset();
-			framegen_skip_cpu_ = nullptr; framegen_skip_readback_.Reset(); framegen_skip_src_.Reset();
-			for (auto &l : framegen_layer_) framegen_layer_free(l);
-			for (auto &l : framegen_menu_layer_) framegen_layer_free(l);
+			framegen_pictures_drop();
 			if (r_.swap) { r_.swap->Release(); r_.swap = nullptr; }
 			shutdown_diagnostics::checkpoint("swap-released");
 		}
