@@ -712,6 +712,7 @@ namespace xi12::native
 		// of textures and buffers at once, 50 to 90 ms of Release calls in one frame of the game's thread: a long frame right
 		// after every zone change. (All of them Direct3D's own objects, which any thread may release.)
 		std::vector<IUnknown *> due;
+		try
 		{
 			std::lock_guard<std::mutex> lock(lists_mutex_);
 			while (!releases_.empty() && releases_.front().first <= done)
@@ -720,16 +721,29 @@ namespace xi12::native
 				releases_.pop_front();
 			}
 		}
+		catch (const std::bad_alloc &) {}   // (no memory left for more: the rest stays listed for the next time)
 		for (size_t i = 0; i < letting_go_.size();)
 			if (letting_go_[i].wait_for(std::chrono::seconds(0)) == std::future_status::ready)
 				letting_go_.erase(letting_go_.begin() + ptrdiff_t(i));
 			else
 				++i;
+		// With no memory or thread to be had (std::async then throws, and not always bad_alloc) the batch is released here. The
+		// room in the list first: a failure after the thread has started would release everything twice.
+		std::shared_ptr<std::vector<IUnknown *>> batch;
 		if (due.size() >= 32)
-			letting_go_.push_back(std::async(std::launch::async, [due = std::move(due)] { for (IUnknown *o : due) o->Release(); }));
-		else
-			for (IUnknown *o : due)
-				o->Release();
+			try
+			{
+				letting_go_.reserve(letting_go_.size() + 1);
+				batch = std::make_shared<std::vector<IUnknown *>>();
+				batch->swap(due);
+				letting_go_.push_back(std::async(std::launch::async, [batch] { for (IUnknown *o : *batch) o->Release(); }));
+			}
+			catch (const std::exception &)
+			{
+				if (batch) batch->swap(due);
+			}
+		for (IUnknown *o : due)   // (none where the thread has them)
+			o->Release();
 		std::lock_guard<std::mutex> arena_lock(arena_mutex_);
 		while (!arena_frees_.empty() && arena_frees_.front().first <= done)
 		{

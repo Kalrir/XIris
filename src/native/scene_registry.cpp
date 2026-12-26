@@ -935,7 +935,7 @@ void SceneRegistry::begin(const ZoneLight *light, uint64_t current_frame) {
             water_faces=view_grid.water.size(); water_first=water_faces ? view_grid.water.front().level : 0.f;
             if(water_read && water_faces) try {
                 water_making=std::async(std::launch::async,[faces=std::move(view_grid.water)]{ return water_map_build(faces); });
-            } catch(const std::system_error &) { log("native: water: no thread to make the zone's water map on: none this zone"); }
+            } catch(const std::exception &) { log("native: water: no thread to make the zone's water map on: none this zone"); }   // (std::async throws a runtime_error too)
             if(view_ready && !view_distance_only) {
                 if(!view_grid.water_known) log("native: water: the zone's water is not read (the collision objects are not laid out as the zone file's); the game's own stays");
                 else if(!water_read && water_faces) log("native: water: %zu water faces in this zone; their map is made with XIris's lighting on",water_faces);

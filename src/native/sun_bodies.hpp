@@ -206,6 +206,8 @@ public:
         while ((uint64_t(smallest) << orders_) < size) ++orders_;
         ++orders_;   // order k: smallest << k bytes; the last is the whole pool
         free_.assign(orders_, {});
+        // Room for every block of each size now: none is asked for when blocks go in and out (forget() runs with no memory left).
+        for (uint32_t k = 0; k < orders_; ++k) free_[k].reserve(size_t(1) << (orders_ - 1 - k));
         free_[orders_ - 1].push_back(0);
         taken_.assign(size / smallest, 0);
     }

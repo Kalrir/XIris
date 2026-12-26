@@ -44,8 +44,12 @@ std::string this_version() {
 
 // Work on a thread of its own. The 32-bit game can have no room left for one: it is then not done.
 template<class F> static void on_thread(F &&work) {
-    try { std::thread(std::forward<F>(work)).detach(); }
-    catch (const std::exception &) { xi12::log("native: panel: no thread to be had"); }
+    try {
+        std::thread([work = std::forward<F>(work)] {
+            try { work(); }
+            catch (const std::exception &) { xi12::log("native: panel: no memory left for its work on a thread"); }   // (let out, it would end the game)
+        }).detach();
+    } catch (const std::exception &) { xi12::log("native: panel: no thread to be had"); }
 }
 
 void check_for_update() {
