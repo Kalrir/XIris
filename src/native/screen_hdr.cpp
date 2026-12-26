@@ -125,11 +125,16 @@ bool Renderer::set_hdr(bool on) {
     wait_idle();
     HRESULT hr = swap->ResizeBuffers(3, width, height, on ? DXGI_FORMAT_R10G10B10A2_UNORM : DXGI_FORMAT_B8G8R8A8_UNORM,
                                      tearing ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0);
-    hdr = on && SUCCEEDED(hr);
+    if (FAILED(hr) && !on) {   // the buffers are still 10-bit: an 8-bit picture copied into them would lose the card
+        static bool told = false;
+        if (!told) { told = true; log("native: HDR: the swap chain could not go back to SDR (0x%08X): it stays HDR10, and is tried again", hr); }
+        return false;
+    }
+    const bool ten_bit = on && SUCCEEDED(hr);   // (what the buffers are now)
+    hdr = ten_bit;
     if (SUCCEEDED(hr)) hr = hdr_space();
     if (FAILED(hr) && on) {   // back to SDR as it was
-        hdr = false;
-        swap->ResizeBuffers(3, width, height, DXGI_FORMAT_B8G8R8A8_UNORM, tearing ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0);
+        hdr = FAILED(swap->ResizeBuffers(3, width, height, DXGI_FORMAT_B8G8R8A8_UNORM, tearing ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0)) && ten_bit;
         hdr_space();
     }
     log("native: swapchain %s -> 0x%08X", on ? "to HDR10 (10-bit, BT.2020, PQ)" : "to SDR (8-bit)", hr);

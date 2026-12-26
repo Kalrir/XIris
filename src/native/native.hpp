@@ -248,8 +248,8 @@ namespace xi12::native
 		               D3D12_GPU_DESCRIPTOR_HANDLE picture, D3D12_GPU_DESCRIPTOR_HANDLE world, const float *tint, float white, float peak);
 		// The swap chain made again on `onto` (a swap chain presents on the queue it was made on; frame generation's own),
 		// the same size, buffers and flags, once the game's queue is idle; nothing of the old one may be held. False: it
-		// could not be made there (then it is made again on our own queue; failing that there is none and Present reports
-		// the device lost).
+		// could not be made there (then it is made again on our own queue; failing that there is none, and present() tries
+		// again once a second).
 		bool swap_onto(ID3D12CommandQueue *onto);
 
 		// state transitions (immediate barrier on the open list)
@@ -291,6 +291,11 @@ namespace xi12::native
 
 	private:
 		HRESULT hdr_space();   // the swap chain's colour space for `hdr`
+		DXGI_SWAP_CHAIN_DESC1 swap_desc_{};   // the last swap chain let go (swap_onto): what the next is made as
+		HRESULT make_swap(ID3D12CommandQueue *onto);   // ... into `swap`, where there is none
+		void swap_again();     // present(): none could be made, tried again once a second
+		uint64_t swap_retry_ = 0;   // the time of the next try (GetTickCount64)
+		unsigned swap_tries_ = 0;   // tries since the last swap chain
 		ID3D12RootSignature *screen_root_ = nullptr;
 		ID3D12PipelineState *screen_pso_ = nullptr;
 		UINT screen_srv_ = UINT_MAX, screen_rtv_ = UINT_MAX;   // present()'s own view of the frame, and of the swap chain's buffer

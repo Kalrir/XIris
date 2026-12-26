@@ -32,7 +32,7 @@ bool FramePresenter::start(Renderer &r) {
         release();
         return false;
     }
-    if (!r.swap_onto(queue_)) {   // (back on the game's queue, or none: the device reports itself lost then)
+    if (!r.swap_onto(queue_)) {   // (back on the game's queue, or none: the renderer's present tries again)
         why_ = "the swap chain could not be made on its queue";
         release();
         return false;
