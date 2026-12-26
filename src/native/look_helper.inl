@@ -8,6 +8,7 @@ uint32_t helper_traced_key_=0;                  // ... and what they were publis
 uint32_t helper_sun_=0;                         // ... and with the sun pass's inputs (Generation::sun)
 // The light's parts this link's looks have wanted (look::EarlySun, EarlyBounce, EarlyTraced) and its check views: kept for
 // the link's life once wanted (the helper opens each once, at its first use), so switching one off and on needs no new pictures.
+// (The pictures themselves go once nothing has wanted them for a while: helper_idle.)
 uint64_t helper_light_link_=0;
 uint32_t helper_light_used_=0;
 bool helper_views_used_=false;
@@ -2489,9 +2490,11 @@ uint32_t helper_light_key(const LookOptions &want,uint32_t &sun) {
     long state=look::PartOff; unsigned result=0;
     link.bounce_status(state,result);
     if (state==look::PartFailed && link.bounce_light()) link.drop_bounce();
-    else if (const unsigned f=link.sun_features(); (helper_light_used_&look::EarlyBounce) && (!f || (f&look::SunRays))) link.make_bounce();
+    else if (const unsigned f=link.sun_features(); (helper_light_used_&look::EarlyBounce) && (!f || (f&look::SunRays)) &&
+             (wants_bounce(want) || !link.bounce_resting())) link.make_bounce();   // (let go for want of use: only once wanted again)
     sun=helper_light_used_&look::EarlySun ? 1u : 0u;
-    return link.bounce_light() ? look::GenerationBounce | (helper_views_used_ ? look::GenerationViews : 0u) : 0u;
+    // (Let go, the bit stays: nothing about the other pictures changed, so no new ones, and no flash of the plain picture.)
+    return link.bounce_light() || link.bounce_resting() ? look::GenerationBounce | (helper_views_used_ ? look::GenerationViews : 0u) : 0u;
 }
 void helper_drop() {
     // Every picture of a set is let go once the graphics card is past this frame. (The right eye's picture before effects and
@@ -2517,6 +2520,34 @@ void helper_drop() {
     if (helper_result_srv_!=UINT_MAX) r_.srv_cpu.release(helper_result_srv_);
     helper_result_srv_=UINT_MAX; helper_tex_.generation=0; helper_result_state_=D3D12_RESOURCE_STATE_COMMON;
     helper_size_[0]=helper_size_[1]=helper_result_[0]=helper_result_[1]=0; helper_format_=DXGI_FORMAT_UNKNOWN; helper_sr_mode_=0; helper_hdr_=false;
+}
+
+// At Present: what the helper holds for a look nobody has used for a while (idle_pictures.hpp) goes, on both sides, and the
+// helper itself stays: started afresh it takes seconds, while its pictures take a moment. Two things, each with a clock of
+// its own: the shared set, once nothing wants the helper (XIris Graphics off, or this window paused in the background), and
+// bounce light's pictures, nearly a gigabyte with the helper's own memory for them, also while the helper goes on without
+// them (Shadow Maps, Lighting Off with upscaling). What takes the helper long to make stays: its programs, the upscaler,
+// the zone's shapes. A helper started ahead of the character's look keeps what it opened for it.
+IdlePictures idle_set_, idle_bounce_;
+void helper_idle(const LookOptions &want,uint64_t now) {
+    LookLink &link=r_.look_link;
+    if (!helper_wanted_once_ || link.state()==LookLink::Off || link.state()==LookLink::Starting) { idle_set_=idle_bounce_={}; return; }
+    if (idle_set_.due(helper_tex_.generation!=0,wants_pictures(want),now)) {
+        log("native: look helper: its shared pictures let go (nothing has used them for %llu s; generation %llu)",
+            static_cast<unsigned long long>(IdlePictures::keep_ms/1000),static_cast<unsigned long long>(helper_tex_.generation));
+        helper_drop();
+        sun_targets_.release(); eye_sun_.release();   // (they hold the set's sun pictures too ...)
+        for (LookMotion &m:eye_motion_) m.release();  // (... and in the headset its motion and depth; flat's go as motion is switched off)
+        link.let_pictures_go();
+    }
+    long state=look::PartOff; unsigned result=0;
+    link.bounce_status(state,result);
+    if (idle_bounce_.due(link.bounce_light() && state==look::PartReady,wants_bounce(want),now)) {   // (not while the helper is opening them)
+        log("native: look helper: bounce light's pictures let go (nothing has used them for %llu s)",
+            static_cast<unsigned long long>(IdlePictures::keep_ms/1000));
+        bounce_release();
+        link.let_bounce_go();
+    }
 }
 
 // At Present, once the next frame's look and world size are settled: a new try, the lazy start, the link's checks, and
@@ -2636,6 +2667,7 @@ void helper_frame_end(const LookOptions &want) {
                 "could not start (xiris-helper.log says why)" : "off",result);
         }
     }
+    helper_idle(want,tick);
     helper_sr_armed_=helper_sr_armed_ || want.dlss;
     if (!want.helper) { helper_gate_="off"; return; }
     // VR: the eyes' (look_eyes.inl). What follows is flat's twin of eyes_publish: a change to DLSS's mode, the keys or the
@@ -2877,10 +2909,10 @@ void helper_after_hand_off(const look::Slot &slot) {
         bounce_spacing_=slot.bounce_spacing; bounce_epoch_=sun_epoch_; bounce_frame_=picture_frame()+1;
     }
     helper_last_frame_=r_.frame;
-    // (the helper's own rule: a check view stops it, and without its parts made it keeps today's light)
+    // (the helper's own rule: a check view stops it, and without its parts or the light meters it keeps today's light)
     long traced=look::PartOff; unsigned traced_code=0;
     r_.look_link.traced_status(traced,traced_code);
-    if (slot.traced && !slot.sun_view && !slot.bounce_view && traced==look::PartReady) traced_frame_=r_.frame;
+    if (slot.traced && slot.bounce && !slot.sun_view && !slot.bounce_view && traced==look::PartReady) traced_frame_=r_.frame;
     // (HandoffEnd first after the queue's wait, before the buffer copies recorded from here)
     if (r_.frame_times) { r_.gpu_mark_first(FrameTimes::HandoffEnd); r_.frame_times->handoff(slot.n); }
 }

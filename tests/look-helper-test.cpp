@@ -4192,6 +4192,33 @@ void whole_look_test(Gpu &gpu) {
         traced("traced", 1 | 2);
     if (fsr_beside_helper())
         traced("traced-fsr", 1 | 2 | look::GenerationFsr);
+    // Bounce light let go for want of use and wanted again (version 63): the meters are measured anew over sixteen jobs, and
+    // only a hand-off after the change says they are lit.
+    {
+        LookLink::Textures d;
+        check(generation(0, d), "meters again: pictures acknowledged");
+        fixed(0, shift);
+        upload(d, shift, 1.f);
+        check(link.bounce_ready() != 0, "meters again: lit before");
+        gpu.wait(gpu.value);
+        link.let_bounce_go();
+        check(link.make_bounce(), "meters again: the two pictures made again");
+        const auto back = [&] {
+            unsigned code = 0;
+            link.poll();
+            link.bounce_status(state, code);
+            return state == look::PartReady;
+        };
+        for (const double t0 = now_ms(); !back() && now_ms() - t0 < 15000;)
+            Sleep(1);
+        check(back() && !link.bounce_ready(), "meters again: bounce light open, no meter lit yet");
+        const uint32_t first = uint32_t(link.handed()) + 1;
+        bool lit_again = true;
+        for (uint32_t k = 0; k < look::bounce_arrivals; ++k)
+            lit_again = job(d, slot_of(all, 2, shift, d.generation, 0, false)) && lit_again;
+        const uint32_t since = link.bounce_ready();
+        check(lit_again && since && int32_t(since - first) >= 0, "meters again: lit after sixteen jobs on the new pictures");
+    }
     gpu.wait(gpu.value);
     link.poll();
     link.stop();
@@ -4838,6 +4865,62 @@ int wmain(int argc, wchar_t **argv) {
         for (uint32_t f = 1; f <= 6 && all; ++f)
             all = trips.frame(f, look::ModeCopy);
         check(trips.drain() && all, "first use: 6 frames after, each result the exact copy");
+        // Pictures nobody has used for a while are let go on both sides and made again when wanted (version 63), the
+        // helper working on throughout: first bounce light's alone, under the same pictures, then the shared set too.
+        if (link.sun_features() & look::SunRays) {
+            const auto until = [&](auto done) {
+                const double from_ms = now_ms();
+                while (!done() && now_ms() - from_ms < 15000) {
+                    link.poll();
+                    Sleep(1);
+                }
+                return done();
+            };
+            const auto ready = [&] {
+                link.bounce_status(bounce, result);
+                return bounce == look::PartReady;
+            };
+            const uint64_t set = trips.tex.generation;
+            check(!link.bounce_resting(), "let go: bounce light held before");
+            link.let_bounce_go();
+            check(!ready() && link.bounce_resting() && !link.bounce_light() && !link.bounce_reach() && !link.bounce_unmade(),
+                  "let go: bounce light's pictures gone from the renderer's side at once, and not as a failure");
+            all = true;
+            for (uint32_t f = 7; f <= 12 && all; ++f)
+                all = trips.frame(f, look::ModeCopy);
+            check(trips.drain() && all, "let go: 6 frames without them, each result the exact copy");
+            check(until([&] { return said("bounce: its memory let go"); }), "let go: the helper's own memory for bounce light went too");
+            t0 = now_ms();
+            check(link.make_bounce() && link.bounce_light() && link.bounce_reach() && !link.bounce_resting(), "let go: the two pictures made again");
+            const double made_ms = now_ms() - t0;
+            all = true;
+            uint32_t f = 13;
+            for (; f <= 200 && all && !ready(); ++f)   // (frames meanwhile: the helper opens them between hand-offs)
+                all = trips.frame(f, look::ModeCopy);
+            printf("let go: bounce light back in %.0f ms (%.0f of them the renderer's own), %u frames handed off meanwhile\n", now_ms() - t0,
+                   made_ms, f - 13);
+            check(trips.drain() && all && until(ready), "let go: bounce light ready again, every frame meanwhile the exact copy");
+            check(link.acknowledged(set), "let go: under the same shared pictures (no new generation)");
+            // Let go and wanted again before the helper has looked: never ready with the old memory for the new pictures.
+            link.let_bounce_go();
+            check(link.make_bounce() && until(ready), "let go: let go and made again at once, ready for the new pictures");
+            // Now the shared set as well.
+            gpu.wait(gpu.value);
+            link.let_bounce_go();
+            link.let_pictures_go();
+            const char *why = nullptr;
+            check(until([&] { return said("pictures: let go"); }) && !link.usable(set, why) && link.state() == LookLink::Ready,
+                  "let go: the helper let the shared pictures go, and works on");
+            t0 = now_ms();
+            check(link.make_bounce() && trips.generation(320, 180, 0, 0, 0, look::GenerationBounce | look::GenerationViews | 2),
+                  "let go: new shared pictures acknowledged");
+            printf("let go: everything back in %.0f ms\n", now_ms() - t0);
+            check(ready(), "let go: bounce light opened with them, before they were acknowledged");
+            all = true;
+            for (f = 1; f <= 6 && all; ++f)
+                all = trips.frame(f, look::ModeCopy);
+            check(trips.drain() && all && link.state() == LookLink::Ready, "let go: 6 frames after, each result the exact copy");
+        }
         gpu.wait(gpu.value);
         link.poll();
         // (its process gone before the next test's helper starts: that one opens the same log, which this one holds)

@@ -24,6 +24,7 @@
 #include "look_settings.hpp"
 #include "lamp_labels.hpp"
 #include "helper_start_note.hpp"
+#include "idle_pictures.hpp"
 #include "panel/panel.hpp"
 #include "imgui.h"
 #include "look_passes.hpp"
