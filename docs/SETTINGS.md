@@ -15,8 +15,8 @@ layout are kept separately from shared looks in `xiris\settings\characters\<name
 The header shows the game frame rate and average time per frame before frame generation.
 
 Under **Display → Frame Rate**, **Max FPS** sets the overall limit. **Background FPS** applies when
-you switch away or minimize the game. Choose **Multibox** for up to 15 game updates and one frame
-per second, or **Multibox (Faster Response)** for up to 30 updates and one frame per second.
+you switch away or minimize the game. With many characters open, choose **1 FPS** for one frame
+and up to 15 game updates per second, or **1 FPS (Faster Response)** for one frame and up to 30 updates.
 Both pause **XIris Graphics** in the background and resume it when you switch back.
 
 Choosing a number or **Same as Max FPS** restores drawing on every background update. **Custom**

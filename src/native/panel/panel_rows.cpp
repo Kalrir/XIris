@@ -230,7 +230,7 @@ std::string texture_memory_line(const C &c) {
 struct BackgroundRate { int updates, frames; const char *label; };
 constexpr BackgroundRate background_rates[] = {
     { 0, 0, "Same as Max FPS" }, { 5, 0, "5 FPS" }, { 10, 0, "10 FPS" }, { 15, 0, "15 FPS" },
-    { 30, 0, "30 FPS" }, { 60, 0, "60 FPS" }, { 15, 1, "Multibox" }, { 30, 1, "Multibox (Faster Response)" }
+    { 30, 0, "30 FPS" }, { 60, 0, "60 FPS" }, { 15, 1, "1 FPS" }, { 30, 1, "1 FPS (Faster Response)" }
 };
 std::vector<Item> background_items() {
     std::vector<Item> items;
@@ -253,8 +253,8 @@ std::vector<Row> display(const C &c) {
         state(c.is("state_timing", "on") && c.has("state_smooth")
             ? f(tr("Frame-rate-independent timing: %s game routines adjusted."), c.str("state_smooth", "").c_str()) : ""),
         choice("fps_background", "Background FPS", background_items(),
-            "Limits FPS in inactive windows. Multibox draws one frame per second and keeps the game updating up to 15 times a second, "
-            "or 30 with Faster Response. Both pause XIris Graphics in that window until you switch back.").none("Custom").indent(1).off(timing_off),
+            "Limits FPS in inactive windows. The 1 FPS choices are for running many characters at once: they draw one picture "
+            "a second and pause XIris Graphics, while the game keeps updating up to 15 times a second, or 30 with Faster Response.").none("Custom").indent(1).off(timing_off),
         toggle("show_fps", "FPS Counter", "The movable counter shows updates per second (FPS) and, when limited, pictures per second "
             "(Render). With Frame Generation or VR Spacewarp the second number is total displayed FPS. "
             "Toggle with /xiris fps (//xiris fps in Windower)."),
@@ -1164,7 +1164,7 @@ const std::unordered_map<std::string, const char *> OLD_NAMES = {
     { "dlss5_keep", "Keep XIris's Lighting" }, { "dlss5_colors", "DLSS 5 Colors" }, { "dlss5_lights", "Keep Bright Lights" },
     { "dlss5_compare", "Compare: Left Half Without DLSS 5" }, { "panel_size", "Panel Size" },
     { "sun_stage", "Hold Sun & Moon at an Hour" }, { "sun_hour", "Hour" }, { "sun_run", "Speed Up the Day" },
-    { "sun_day_minutes", "Minutes for a Whole Day" } };
+    { "sun_day_minutes", "Minutes for a Whole Day" }, { "fps_background", "Multibox" } };
 std::string lower(std::string s) {
     for (char &c : s) if (c >= 'A' && c <= 'Z') c = char(c - 'A' + 'a');
     return s;

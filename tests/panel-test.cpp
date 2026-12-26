@@ -417,6 +417,7 @@ int main() {
             CHECK(!lamp.empty() && lamp[0] == "lamp_strength" && std::count(dark.begin(), dark.end(), "min_light") == 1 && dark[0] == "picture_dark" && dark[1] == "sun_darkness");
             CHECK(!bounces.empty() && bounces[0] == "traced_bounces" && names("").empty() && names("   ").empty() && names("zzzz").empty());
             CHECK(search("water", all_rows(v))[0].page == page_of("surfaces"));
+            CHECK(!search("multibox", all_rows(v)).empty() && search("multibox", all_rows(v))[0].row.key == "fps_background");   // (its old name)
             // ... and by the name a setting had before.
             for (const auto &[old, key] : std::map<std::string, std::string>{ { "Brightness (Paper White)", "hdr_white" }, { "Sun & Moon Path Tilt", "sun_tilt" },
                      { "Sun & Moon Size", "sun_size" }, { "Baked Shading", "paint_shade" }, { "Lamp GI Intensity", "bounce_lamp_strength" }, { "lamp size", "lamp_size" },
@@ -609,9 +610,9 @@ int main() {
             const int i = background_choice(rates, start);
             return i < 0 ? bg.none : bg.items.at(i).label;
         };
-        CHECK(selected() == "Multibox");
+        CHECK(selected() == "1 FPS");
         const std::vector<std::string> labels = { "Same as Max FPS", "5 FPS", "10 FPS", "15 FPS", "30 FPS", "60 FPS",
-                                                 "Multibox", "Multibox (Faster Response)" };
+                                                 "1 FPS", "1 FPS (Faster Response)" };
         const int updates[] = { 0, 5, 10, 15, 30, 60, 15, 30 };
         for (size_t i = 0; i < labels.size(); ++i) {
             const auto pair = background_keys(int(bg.items.at(i).value));
@@ -625,11 +626,11 @@ int main() {
         CHECK(defaults_of(keys, rates) == (Defaults{ { "render_background", "0" } }));
         rates.erase("default_render_background");
         rates["default_fps_background"] = "15";
-        CHECK(selected(true) == "Multibox" && selected() == "Multibox (Faster Response)");
+        CHECK(selected(true) == "1 FPS" && selected() == "1 FPS (Faster Response)");
         rates["render_background"] = "2";
         CHECK(selected() == "Custom" && selected(true) == "Custom" && background_keys(background_choice(rates)).empty());
         rates["default_render_background"] = "1";
-        CHECK(selected(true) == "Multibox" && defaults_of(keys, rates) == (Defaults{ { "fps_background", "15" }, { "render_background", "1" } }));
+        CHECK(selected(true) == "1 FPS" && defaults_of(keys, rates) == (Defaults{ { "fps_background", "15" }, { "render_background", "1" } }));
         rates["fps_background"] = "22", rates["render_background"] = "0";
         CHECK(selected() == "Custom");
         rates["fps_background"] = "0", rates["render_background"] = "1";
@@ -1050,10 +1051,10 @@ int main() {
             renderer["fps_background"] = "15", renderer["render_background"] = "0";
             command("display"), frame(), frame();
             sent.clear();
-            CHECK(choose("Multibox").find("fps_background=15\nrender_fps=20\nrender_background=1\n") != std::string::npos);
+            CHECK(choose("1 FPS").find("fps_background=15\nrender_fps=20\nrender_background=1\n") != std::string::npos);
             CHECK(sent == (std::vector<std::string>{ "fps renderbg 1" }));
             renderer["render_background"] = "1";
-            CHECK(choose("Multibox (Faster Response)").find("fps_background=30\nrender_fps=20\nrender_background=1\n") != std::string::npos);
+            CHECK(choose("1 FPS (Faster Response)").find("fps_background=30\nrender_fps=20\nrender_background=1\n") != std::string::npos);
             renderer["fps_background"] = "30";
             sent.clear();
             CHECK(choose("30 FPS").find("fps_background=30\nrender_fps=20\nrender_background=0\n") != std::string::npos);
@@ -1478,7 +1479,7 @@ int main() {
         static const std::set<std::string> exact = {
             "VR", "XIris", "English", "DLAA", "NVIDIA DLSS", "AMD FSR", "NVIDIA DLSS / DLAA", "VR DLSS / DLAA", "AMD Ray Regeneration", "DLSS 5",
             "2x", "3x", "4x", "30", "60", "90", "120", "144", "165", "240", "360", "64", "128", "256", "512",
-            "5 FPS", "10 FPS", "15 FPS", "30 FPS", "60 FPS", "HDR", "100 nits", "150 nits", "200 nits", "250 nits", "300 nits", "400 nits", "600 nits", "800 nits", "1000 nits", "1500 nits", "2000 nits",
+            "1 FPS", "5 FPS", "10 FPS", "15 FPS", "30 FPS", "60 FPS", "HDR", "100 nits", "150 nits", "200 nits", "250 nits", "300 nits", "400 nits", "600 nits", "800 nits", "1000 nits", "1500 nits", "2000 nits",
             "50%", "60%", "70%", "75%", "80%", "90%", "100%", "110%", "125%", "150%", "175%", "200%",
             "%.0f%%", "%+.0f%%", "%.1f", "%.0f", "%.2f", "%.0f°", "%.2f°", "%.0fpx"
         };
