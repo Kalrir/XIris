@@ -1066,9 +1066,13 @@ void mouse_in(unsigned width, unsigned height) {
     ImGuiIO &io = ImGui::GetIO();
     POINT at{};
     RECT client{};
+    // A drag that began on the panel goes on outside the game's window, at the pointer's real place: with none, a slider
+    // went to its lowest value and a dragged corner shrank the panel to its smallest.
+    bool dragging = false;
+    for (int b = 0; b < 3; ++b) dragging |= io.MouseDown[b] && io.MouseDownOwned[b];
     // (over the game's window even while it is behind another: the click that brings it forward is the panel's too)
-    if (GetCursorPos(&at) && WindowFromPoint(at) == window && ScreenToClient(window, &at) && GetClientRect(window, &client) &&
-        client.right > 0 && client.bottom > 0 && PtInRect(&client, at))
+    if (GetCursorPos(&at) && (dragging || WindowFromPoint(at) == window) && ScreenToClient(window, &at) && GetClientRect(window, &client) &&
+        client.right > 0 && client.bottom > 0 && (dragging || PtInRect(&client, at)))
         io.AddMousePosEvent(at.x * float(width) / client.right, at.y * float(height) / client.bottom);   // (the interface's pixels)
     else
         io.AddMousePosEvent(-FLT_MAX, -FLT_MAX);
@@ -1077,13 +1081,18 @@ void mouse_in(unsigned width, unsigned height) {
     // Under Windower its add-on keeps clicks on the panel from the game, and so from the game's message loop here too
     // (Windower sees them first): the buttons are read as they are instead, a press and release between two frames included.
     const bool read_buttons = !mouse_file.empty();
+    bool told[3] = {};
     for (const Event &e : now) {
         if (e.button < 0) io.AddMouseWheelEvent(0, e.wheel);
-        else if (!read_buttons) io.AddMouseButtonEvent(e.button, e.down);
+        else if (!read_buttons) io.AddMouseButtonEvent(e.button, e.down), told[e.button] = true;
     }
+    const bool swapped = GetSystemMetrics(SM_SWAPBUTTON) != 0;   // (the keys are the physical buttons)
+    const int keys[3] = {swapped ? VK_RBUTTON : VK_LBUTTON, swapped ? VK_LBUTTON : VK_RBUTTON, VK_MBUTTON};
+    // A button let go over another window: its release went there, and the panel would go on dragging until the next click.
+    if (!read_buttons)
+        for (int b = 0; b < 3; ++b)
+            if (io.MouseDown[b] && !told[b] && !(GetAsyncKeyState(keys[b]) & 0x8000)) io.AddMouseButtonEvent(b, false);
     if (read_buttons) {
-        const bool swapped = GetSystemMetrics(SM_SWAPBUTTON) != 0;   // (the keys are the physical buttons)
-        const int keys[3] = {swapped ? VK_RBUTTON : VK_LBUTTON, swapped ? VK_LBUTTON : VK_RBUTTON, VK_MBUTTON};
         for (int b = 0; b < 3; ++b) {
             const SHORT state = GetAsyncKeyState(keys[b]);
             if ((state & 1) && !(state & 0x8000)) io.AddMouseButtonEvent(b, true);
