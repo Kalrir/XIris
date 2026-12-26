@@ -616,7 +616,7 @@ void LampRegistry::meet(uintptr_t generator) {
     if(listed>=0) {
         LampFlame &f=flames_[size_t(listed)];
         f.seen_frame=frame;
-        if(!f.ran) { f.ran=true;++flames_version_; }
+        f.ran=true;   // (no new version: a lamp run for the first time had every lamp of the zone worked out anew)
     }
 }
 int32_t LampRegistry::listed_flame(uintptr_t generator) {

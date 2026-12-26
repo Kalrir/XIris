@@ -653,7 +653,7 @@ void SceneRegistry::lamp_places_fresh() const {
     const auto &flames=lamps->flames();
     if(lamp_places_version==lamps->flames_version() && lamp_places_size==flames.size()) return;   // (the list shows only once confirmed)
     lamp_places_version=lamps->flames_version();
-    // A new version is mostly a lamp run for the first time: the places are the same, and what was found from them stands.
+    // A new version can hold the same places (a name or a kind learned): what was found from them stands.
     uint64_t hash=1469598103934665603ull;
     for(const auto &f:flames) for(const float v:{f.at.x,f.at.y,f.at.z}) { uint32_t bits; memcpy(&bits,&v,4); hash=(hash^bits)*1099511628211ull; }
     if(hash==lamp_places_hash && lamp_places_size==flames.size()) return;

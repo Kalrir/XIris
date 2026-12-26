@@ -43,6 +43,23 @@ HitchTimes g_hitch;
 HitchScope::HitchScope(double &s) : slot(s) {}
 HitchScope::~HitchScope() {}
 }
+namespace xi12::native {
+// A listed lamp's generator as the game runs it (LampRegistry::meet): the lamp is marked as run, and the list's version
+// stands, so nothing worked out from the list is worked out again.
+struct LampRegistryTest {
+    static bool first_run_keeps_version() {
+        const auto lamps=std::make_unique<LampRegistry>();
+        alignas(8) uint8_t generator[128]{};
+        const auto at=reinterpret_cast<uintptr_t>(generator);
+        lamps->layout_.stream=64;
+        lamps->flames_.emplace_back();
+        lamps->met_[at]={0,0,0,true};   // (looked up already: the first flame)
+        const auto version=lamps->flames_version();
+        lamps->meet(at);
+        return lamps->flames_[0].ran && lamps->flames_version()==version;
+    }
+};
+}
 using namespace xi12::native;
 #define CHECK(x) do { if (!(x)) { printf("FAIL line %u: %s\n",__LINE__,#x); exit(1); } ++checks; } while(0)
 unsigned checks=0;
@@ -484,6 +501,12 @@ int main(int argc,char **argv) {
             CHECK(undrawn_lamp_lights(false,false,false,false,true) && undrawn_lamp_lights(false,true,true,false,true));
             CHECK(!undrawn_lamp_lights(false,false,true,true,true) && !undrawn_lamp_lights(true,true,false,true,true));
             CHECK(undrawn_lamp_lights(false,true,false,true,false) && !undrawn_lamp_lights(false,false,false,true,false));
+            // A part's light coming to be known never outranks a settled twin, and can outrank or equal every other.
+            for (const bool lit:{false,true}) for (const bool part:{false,true}) for (const bool kind:{false,true}) {
+                const int has=lamp_twin_rank(lit,part,kind);
+                CHECK(lamp_twin_settled(lit,part) ? lamp_twin_rank(true,true,true)<has : lamp_twin_rank(true,true,true)>=has);
+            }
+            CHECK(LampRegistryTest::first_run_keeps_version());   // (a lamp run for the first time: marked, and nothing worked out anew)
         }
         // A draw moved by a world offset: in the effect pass (identity view, the world matrix placing it in the camera's
         // space) the offset turns with the camera; in a pass whose view is the camera, it is the offset itself.
