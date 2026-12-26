@@ -335,7 +335,7 @@ struct LookOptions {
     float hdr_white = 200.f, hdr_peak = 0.f, hdr_sun = 1.5f, hdr_sky = 1.5f;
     // The frame limit, XIris's own (game_time.cpp; outside the master switch as vsync): 0 off, 1 the screen (with vsync the
     // screen holds it; else a little under its refresh), or 20 to 1000 frames a second; and behind other windows (0 as in
-    // front, else 5 to 1000). Out of the world the game is never run faster than 60.
+    // front, else 5 to 1000). Out of the world the game is never run faster than 1000.
     uint32_t fps_limit = 1, fps_background = 0;
     uint32_t render_fps = 0, render_background = 0;
     uint32_t cutscene_speed = 1;   // cutscenes played this many times as fast (1 normal, to 6; game_time.cpp)

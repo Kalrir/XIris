@@ -247,7 +247,7 @@ std::vector<Row> display(const C &c) {
         choice("fps_limit", "Max FPS", { { 0, "Unlimited" }, { 1, "Match Display" }, { 30, "30" }, { 60, "60" }, { 90, "90" },
             { 120, "120" }, { 144, "144" }, { 165, "165" }, { 240, "240" }, { 360, "360" } }, std::string("Limits displayed FPS without changing game speed. Match "
                 "Display follows the display's refresh rate with V-Sync, or stays slightly below it without V-Sync. "
-                "Generated frames count toward this limit; outside the game world, FPS is capped at 60.")
+                "Generated frames count toward this limit. Outside the game world, Unlimited means up to 1000 FPS.")
             + (c.vr ? " In VR, the headset's refresh rate is used." : "")).off(timing_off),
         state(timing_off ? f(tr("XIris frame timing is unavailable: %s. FPS limits and Cutscene Speed are unavailable."), c.said("state_timing_why").c_str()) : ""),
         state(c.is("state_timing", "on") && c.has("state_smooth")
