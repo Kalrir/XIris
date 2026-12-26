@@ -296,6 +296,13 @@ void read_text(const std::string &lines, Saved &into) {
     if (format < 3) one_upscaling_mode(into, traced_dlss);
     if (format < 4) effect_groups(into);
     if (format < 5) volumetric_switch(into, shafts);
+    // DLSS 5's preset is kept as the values it sets (keep_dlss5_preset). Where a file has the preset itself, a dial saved
+    // beside it was sent after it, so that one stands.
+    if (const auto it = into.find("dlss5_preset"); it != into.end()) {
+        const auto sets = dlss5_preset_keys(std::atoi(it->second.c_str()));
+        into.erase(it);
+        for (const auto &[k, v] : sets) into.emplace(k, v);
+    }
 }
 bool read_into(const std::wstring &path, Saved &into) {
     FILE *f = _wfopen(path.c_str(), L"r");
@@ -492,6 +499,13 @@ struct Normally {
     ~Normally() { if (on) --depth, lay(); }
 };
 
+// DLSS 5's preset remembered as the values it sets, as a zone keeps it: a dial saved before the pick does not come back over
+// it at the next login, nor the preset over a dial put back later. Two presets leave Keep XIris's Lighting as it was saved.
+void keep_dlss5_preset(const std::string &v) {
+    saved.erase("dlss5_preset");
+    for (const auto &[k, x] : dlss5_preset_keys(std::atoi(v.c_str()))) saved[k] = x;
+    write_saved();
+}
 // A change: sent at once; remembered unless it is a check or a slider still being dragged (remembered when let go).
 bool change_ini(const std::vector<std::pair<std::string, std::string>> &lines);
 void set(const std::string &key, const std::string &v, bool keep = true) {
@@ -528,11 +542,17 @@ void set(const std::string &key, const std::string &v, bool keep = true) {
     if (key == "preset" && std::strtod(v.c_str(), nullptr) == native::LookPresetOff) { set("lighting", "0", keep); return; }
     if (send(command(key, v))) live[key] = values[key] = v;
     if (key == "preset") after_preset(saved, values), values_at = 0;
+    if (key == "dlss5_preset") {
+        values_at = 0;   // (it moves the dials: read again at once)
+        if (keep) keep_dlss5_preset(v);
+        return;
+    }
     if (keep && remembered(key)) { saved[key] = v; write_saved(); }
 }
 void remember(const std::string &key) {
     if (headset(key)) { send("headset save"); return; }
     if (const int z = owner(key); z >= 0) { if (key != "dlss5_preset") set_zone(z, { { key, value(key) } }, true); return; }
+    if (key == "dlss5_preset") { keep_dlss5_preset(value(key)); return; }
     if (remembered(key) && values.count(key)) { saved[key] = values[key]; write_saved(); }
 }
 // A pick in a list or of a mode: sent when it changes the value; the value in use is only remembered (sending a DLSS mode
@@ -554,6 +574,13 @@ void reset(const std::vector<std::string> &keys);
 void to_default(const std::string &key) {
     if (const int z = owner(key); z >= 0) { forget_in_zone(z, { key }); return; }
     if (key == "fps_background") { reset({ key, "render_background" }); return; }
+    if (key == "dlss5_preset") {   // (the values the start preset sets, none saved; all it covers where xiris.ini starts them as no preset)
+        std::vector<std::string> keys;
+        const auto start = values.find("default_" + key);
+        if (start != values.end()) for (const auto &line : dlss5_preset_keys(std::atoi(start->second.c_str()))) keys.push_back(line.first);
+        reset(keys.empty() ? covers(key) : keys);
+        return;
+    }
     if (key == "panel_lang") { set("panel_lang", "0"); return; }
     if (headset(key) || headset_actions(key)) return;
     auto d = values.find("default_" + key);
@@ -672,7 +699,9 @@ void apply_saved(ULONGLONG now) {
     for (const auto &k : order()) {
         auto it = saved.find(k);
         if (it == saved.end() || local(k)) continue;
-        if (auto v = live.find(k); v != live.end() && same(v->second, it->second)) continue;
+        // The quality preset is sent even where its values are the start's (Medium): it also switches the lighting on, which
+        // the start values leave off. A saved Off comes after it.
+        if (auto v = live.find(k); k != "preset" && v != live.end() && same(v->second, it->second)) continue;
         if (send(command(k, it->second))) read_values();   // (a preset moves others)
     }
     applied = true;

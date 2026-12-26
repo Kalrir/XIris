@@ -54,6 +54,9 @@ extern "C" int __cdecl xi12_look_command(const char *line) {
     for (size_t i = 0; i < preset_names.size(); ++i)
         if (s == "preset " + preset_names[i]) renderer["sun"] = "1", renderer["lamps_far"] = preset_far[i];
     if (s == "sun on" || s == "sun off" || s == "preset off") renderer["sun"] = s == "sun on" ? "1" : "0";
+    for (int i = 1; i <= 5; ++i)   // (DLSS 5's presets, where the renderer has its dials)
+        if (renderer.count("dlss5_mix") && s == xi12::panel::command("dlss5_preset", std::to_string(i)))
+            for (const auto &[k, x] : xi12::panel::dlss5_preset_keys(i)) renderer[k] = x;
     if (s == "ambient on" || s == "ambient off") renderer["ambient"] = s == "ambient on" ? "1" : "0";
     // (the zone tests' own, there once the renderer has them; path tracing on switches upscaling on, as the renderer does)
     const std::string was_dlss = renderer["dlss"], was_traced = renderer["traced"];
@@ -932,6 +935,12 @@ int main() {
         frame();
         return renderer == before;
     };
+    // Every preset keeps the lighting on, Medium too, whose other values are the start's; Off after it keeps it off.
+    for (size_t i = 0; i < preset_names.size(); ++i) {
+        const std::string pick = "preset " + preset_names[i];
+        CHECK(restarted("Yuki", { pick.c_str() }) && renderer["sun"] == "1" && renderer["lamps_far"] == preset_far[i]);
+        CHECK(restarted("Yuki", { pick.c_str(), "preset off" }) && renderer["sun"] == "0" && renderer["lamps_far"] == preset_far[i]);
+    }
     CHECK(restarted("Yuki", { "preset high", "preset off" }) && renderer["sun"] == "0" && renderer["lamps_far"] == "3");
     CHECK(restarted("Yuki", { "preset low", "preset off", "preset ultra" }) && renderer["sun"] == "1" && renderer["lamps_far"] == "5");
     CHECK(command("character Vega") == 1);   // (no settings yet: Off alone leaves the start values under it)
@@ -946,6 +955,9 @@ int main() {
     CHECK(command("character Uma") == 1);
     frame();
     CHECK(renderer["sun"] == "1" && renderer["lamps_far"] == "3");
+    write(characters / L"Uma.txt", "format=5\npreset=2\ntraced=0\n");   // (a file as picking Medium leaves it)
+    command("character Zulu"), frame(), command("character Uma"), frame();
+    CHECK(renderer["sun"] == "1" && renderer["lamps_far"] == "2");
     CHECK(command("character Yuki") == 1);
     frame();
     sent.clear();
@@ -1319,6 +1331,36 @@ int main() {
                 Values v = { { "dlss5_keep", "0" } };
                 for (const auto &[k, x] : dlss5_preset_keys(i)) v[k] = x;
                 CHECK(dlss5_preset_of(v) == i);
+            }
+            // DLSS 5's preset picked on its page is kept as the values it sets: a dial saved before it does not come back at the
+            // next login, one put back after it stays so, and a preset that leaves Keep alone leaves the saved one.
+            {
+                const auto file = characters / L"Xan.txt";
+                const auto preset_now = [&] { return dlss5_preset_of(Values(renderer.begin(), renderer.end())); };
+                const auto login = [&] { command("hide"), command("character Yves"), frame(), command("character Xan"), frame(); return preset_now(); };
+                const auto choose = [&](const char *label) {
+                    command("dlss5"), frame(), frame(), frame();
+                    press("/dlss5.dlss5", "##dlss5_preset"), press("##Combo_", label);
+                };
+                const auto put_back = [&](const char *mark) {   // (the start values said, as the renderer says those that differ)
+                    for (const auto &[k, x] : std::map<std::string, std::string>{ { "mix", "0" }, { "tone", "1.000" }, { "detail", "1.000" }, { "preset", "5" } }) renderer["default_dlss5_" + k] = x;
+                    command("dlss5"), frame(), frame(), frame();
+                    press("/dlss5.dlss5", mark);
+                };
+                start_values["dlss5"] = "1";
+                write(file, "format=5\nsun=1\ndlss5_tone=0.8\ndlss5_keep=0.4\n");
+                CHECK(login() == 0 && is("dlss5_tone", "0.800") && is("dlss5_keep", "0.400"));
+                choose("NVIDIA's Own");
+                CHECK(preset_now() == 4 && login() == 4 && is("dlss5_keep", "0.400"));
+                choose("Balanced");
+                CHECK(preset_now() == 2 && has(file, "dlss5_tone=0.3") && read(file).find("dlss5_preset") == std::string::npos && login() == 2);
+                put_back("##reset_dlss5_tone");
+                CHECK(is("dlss5_tone", "1") && login() == 0 && is("dlss5_tone", "1") && is("dlss5_detail", "0.700"));
+                choose("Balanced"), put_back("##reset_dlss5_preset");
+                CHECK(preset_now() == 5 && read(file) == "format=5\nsun=1\ndlss5_keep=0.5\n" && login() == 5);
+                // A file from before that, with the preset itself: a dial saved beside it still stands over it.
+                write(file, "format=5\nsun=1\ndlss5_preset=2\ndlss5_tone=0.8\n");
+                CHECK(login() == 0 && is("dlss5_mix", "1") && is("dlss5_tone", "0.800") && is("dlss5_detail", "0.700") && is("dlss5_keep", "0.500"));
             }
             go(103), command("hide"), command("character Yves"), frame();
             start_values = before, renderer = start_values;
