@@ -192,6 +192,10 @@ namespace xi12::native
 			adapters.push_back(listed);
 			cards.push_back(c);
 		}
+		rank_cards(factory, cards);
+		for (size_t i = 0; cards.size() > 1 && i < cards.size(); ++i)
+			log("native: graphics card %u: %ls, %llu MB as a 32-bit program is told, Windows' order %d", unsigned(i), cards[i].desc.Description,
+				static_cast<unsigned long long>(cards[i].desc.DedicatedVideoMemory >> 20), int(cards[i].rank));   // (-1: not said)
 		const int pick = choose_card(cards, probe_vendor);
 		IDXGIAdapter1 *chosen = pick < 0 ? nullptr : adapters[pick];
 		for (IDXGIAdapter1 *a : adapters)

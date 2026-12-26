@@ -28,6 +28,15 @@ int main() {
     CHECK(choose_card({copy, copy, real}) == 2);
     CHECK(choose_card({software, weaker}) == 1);
     CHECK(choose_card({real, real}) == 0);      // two of the same card: the first, as before
+    // Two cards of 3 GB or more read the same in a 32-bit program: Windows' order says which, wherever each is listed; it
+    // says nothing where one has more, and never brings back a copy.
+    const auto ranked = [](Card c, UINT rank) { c.rank = rank; return c; };
+    const Card slow = card(0x1002, 0xC0000000), fast = card(0x10DE, 0xC0000000), fast_copy = card(0x10DE, 0xC0000000, true);
+    CHECK(choose_card({ranked(slow, 1), ranked(fast, 0)}) == 1);
+    CHECK(choose_card({ranked(fast, 0), ranked(slow, 1)}) == 0);
+    CHECK(choose_card({ranked(slow, 2), ranked(fast_copy, 0), ranked(fast, 1)}) == 2);
+    CHECK(choose_card({ranked(weaker, 0), ranked(fast, 1)}) == 1 && choose_card({ranked(fast, 1), ranked(weaker, 0)}) == 0);
+    CHECK(choose_card({slow, fast}) == 0);      // Windows does not say: the first, as before
     CHECK(choose_card({copy, software}) == -1);
     CHECK(choose_card({}) == -1);
     CHECK(choose_card({real, weaker}, 0x1002) == 1);
@@ -46,6 +55,7 @@ int main() {
             copies += c.display_only;
             cards.push_back(c);
         }
+        rank_cards(factory, cards);
         factory->Release();
     }
     const int first = choose_card(cards);
