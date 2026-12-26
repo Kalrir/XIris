@@ -9,16 +9,17 @@ INSTALL
 XIris replaces dgVoodoo and other Direct3D 8 renderers. Back up and remove
 any you have first.
 
+This download is for Ashita. If you use Windower, you can install the Windower
+version instead. It is in the original XIris download:
+github.com/KraturLabs/XIris/releases
+
 1. Close FFXI.
-2. Copy d3d8.dll and the xiris folder into the folder containing pol.exe or
-   your usual game loader (such as xiloader.exe).
-3. Copy the settings addon for your launcher:
-     Ashita:    copy addons\xiris into Ashita's addons folder
-     Windower:  copy windower\xiris into Windower's addons folder
-4. Launch the game as usual and log in.
-5. Load the addon and open the settings panel:
-     Ashita:    /addon load xiris   then  /xiris
-     Windower:  //lua load xiris    then  //xiris
+2. Extract the zip into your Ashita folder. The bootloader and addons folders
+   go over the ones you have. (If your game loader is not in a bootloader
+   folder, copy what is in the zip's bootloader folder beside it.)
+3. Launch the game as usual and log in.
+4. Load the addon and open the settings panel:
+     /addon load xiris   then  /xiris
 
 XIris runs without the addon too, but you need it to open the settings panel.
 
@@ -29,8 +30,7 @@ kept.
 
 "THE GAME IS LIMITED TO 2 GB", OR ZONES STAY BLACK
 
-The program that starts your game needs 4 GB support. This mostly affects
-Windower, which starts Square Enix's pol.exe.
+The program that starts your game needs 4 GB support.
 
 1. Close the game and back up pol.exe.
 2. Set its large-address-aware flag with a 4 GB patch tool, or with Visual

@@ -87,14 +87,11 @@ Running several characters? In **Display → Frame Rate → Background FPS**, ch
 **XIris replaces dgVoodoo and other Direct3D 8 renderers.** It can't run alongside them, so back up and remove any you have first.
 
 1. Close FFXI, then download and extract the latest `XIris-<version>.zip` from [Releases](https://github.com/Kalrir/XIris/releases/latest).
-2. Copy `d3d8.dll` and the `xiris` folder into the folder containing `pol.exe` or your usual game loader, such as `xiloader.exe`.
-3. Copy the settings addon for your launcher:
-   - **Ashita:** copy `addons\xiris` into Ashita's `addons` folder.
-   - **Windower:** copy `windower\xiris` into Windower's `addons` folder.
-4. Launch the game as usual and log in.
-5. Load the addon and open the settings panel:
-   - **Ashita:** `/addon load xiris`, then `/xiris`
-   - **Windower:** `//lua load xiris`, then `//xiris`
+2. Copy the `bootloader` and `addons` folders into your Ashita folder, over the ones you have. If your game loader is not in a `bootloader` folder, copy what is in the download's `bootloader` folder beside it.
+3. Launch the game as usual and log in.
+4. Load the addon and open the settings panel: `/addon load xiris`, then `/xiris`
+
+**If you use Windower,** you can install the Windower version instead: it is in the [original XIris download](https://github.com/KraturLabs/XIris/releases/latest), without this fork's changes.
 
 XIris runs without the addon too, but you need it to open the settings panel.
 
