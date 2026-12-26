@@ -675,7 +675,7 @@ void eyes_publish(const LookOptions &want) {
     }
     // DLSS in the eyes: the mode chosen (an upscaling one draws the eyes smaller: eyes_shift_frame), or DLAA while it is
     // off once asked for (so switching it back on is instant). The result: the headset's size.
-    const uint32_t mode=want.dlss ? want.dlss : helper_sr_armed_ && look_.dlss_last==DlssDlaa ? uint32_t(DlssDlaa) : 0u;
+    const uint32_t mode=helper_dlss_mode(want);
     if (look_dlss_upscales(mode)!=stereo_.scaled()) return;   // (the eyes get their size for this mode first)
     if (stereo_.scaled()) {   // ... the size itself, from one upscaling mode to another (eyes_shift_frame, at the next frame)
         uint32_t rw=0,rh=0;   // (before, DLSS and Ray Reconstruction were made at the eyes' old size, then again a frame later)

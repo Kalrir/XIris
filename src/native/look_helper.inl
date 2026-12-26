@@ -2632,7 +2632,7 @@ void helper_frame_end(const LookOptions &want) {
         if (w!=mw || h!=mh) return;
     }
     const UINT rw=up ? backbuffer_->width() : w, rh=up ? backbuffer_->height() : h;
-    const uint32_t mode=want.dlss ? want.dlss : helper_sr_armed_ && look_.dlss_last==DlssDlaa ? uint32_t(DlssDlaa) : 0u;
+    const uint32_t mode=helper_dlss_mode(want);
     // Path tracing: Ray Reconstruction is made with the pictures (Generation::before's bits), so switching it, or its
     // model, takes new ones, as a DLSS mode does.
     const uint32_t traced_key=want.traced && mode ? 2u | (want.traced_preset&3u)<<4 |
@@ -3415,6 +3415,11 @@ void framegen_present(Image *bb, VrProducer *producer) {
     }
 }
 
+// The upscaling mode the next pictures are made for: the one in use, or DLAA while it is off once asked for (so switching
+// it back on is instant); none from an upscaler that cannot run.
+uint32_t helper_dlss_mode(const LookOptions &want) const {
+    return want.dlss ? want.dlss : helper_sr_armed_ && look_.dlss_last==DlssDlaa && !upscaler_cannot(want.upscaler) ? uint32_t(DlssDlaa) : 0u;
+}
 static constexpr const char *dlss_not_running_="the upscaler is not running (the plain resize meanwhile)";
 // DLSS made in `mode` for the current pictures (opened by the helper; its last evaluate may have been refused).
 bool helper_dlss_made(uint32_t mode) const {
@@ -3467,16 +3472,25 @@ static const std::wstring &nvidia_dir() {
 // Why DLSS cannot run on this machine, found before the helper tries it (read once; "" when nothing stands in its way):
 // not an NVIDIA card (DXGI's vendor id), or NVIDIA's DLL in neither place NGX looks (native.nvidia_dir, beside the
 // helper). A card NVIDIA's NGX itself turns down (no DLSS on it) shows once the helper has tried (look_values_state).
-// ... and whether DLSS cannot run at all: blocked, or NVIDIA's NGX said the card has none (0xBAD00001), kept for the
+// ... and whether DLSS cannot run at all: blocked, or NVIDIA's NGX refused it (look_dlss_refused), kept for the
 // session (asked no more, the answer would lapse, and the mode would come and go with new pictures each time).
-mutable bool dlss_refused_=false;
-bool dlss_impossible() const {
-    if (!dlss_refused_) {
-        long sr=look::PartOff; unsigned code=0;
-        r_.look_link.sr_status(sr,code);
-        dlss_refused_=sr==look::PartFailed && code==0xBAD00001u && helper_upscaler_==UpscalerDlss;
-    }
-    return dlss_refused_ || *dlss_blocked();
+LookUpscalerFaults upscaler_faults_;
+uint32_t upscaler_off_=DlssOff;   // the mode chosen that this frame goes without, its upscaler or the helper not there to run it
+bool dlss_impossible() const { return upscaler_faults_.refused(r_.card) || *dlss_blocked(); }
+// At Present, before the upscaler is chosen: how it went for the newest pictures, once the helper has opened them (it
+// makes the upscaler first, so its word is then about these).
+void upscaler_watch() {
+    upscaler_faults_.asked(look_.helper_serial,r_.card);
+    if (!helper_sr_mode_ || !r_.look_link.acknowledged(helper_tex_.generation)) return;
+    long state=look::PartOff; unsigned code=0;
+    r_.look_link.sr_status(state,code);
+    if (upscaler_faults_.judge(helper_tex_.generation,helper_upscaler_,state==look::PartFailed,code))
+        log("native: look: %s did not start (0x%08X): %s",upscaler_name(helper_upscaler_),code,look_upscaler_refusal(helper_upscaler_,code,r_.card));
+}
+// The helper has stopped and does not come back by itself: its file missing, another version's, or its three new tries used.
+bool helper_given_up() const {
+    const LookLink &link=r_.look_link;
+    return link.state()==LookLink::Dead && (link.missing() || link.other_version() || (helper_auto_tries_>=3 && !helper_rearm_));
 }
 const char *dlss_blocked() const {
     static const char *why=[this] {
@@ -3502,14 +3516,14 @@ const char *fsr_blocked() const {
     }();
     return why;
 }
-// The upscaler that runs the modes, from the choice (LookUpscaler): DLSS or FSR as chosen; automatically DLSS where it can
-// run (dlss_impossible: an NVIDIA card with NVIDIA's file, whose NGX has not said it has none), else FSR.
+// The upscaler that runs the modes, from the choice (LookUpscaler): look_upscaler_for.
 uint32_t upscaler_for(uint32_t choice) const {
-    if (choice==UpscalerDlss || choice==UpscalerFsr) return choice;
-    return dlss_impossible() ? uint32_t(UpscalerFsr) : uint32_t(UpscalerDlss);
+    return look_upscaler_for(choice,dlss_impossible(),upscaler_faults_.failed[UpscalerDlss],!*fsr_blocked());
 }
 // The upscaler in use cannot run here: DLSS's dlss_impossible, or AMD's files missing for FSR (the modes then do nothing).
 bool upscaler_impossible(uint32_t upscaler) const { return upscaler==UpscalerFsr ? *fsr_blocked()!=0 : dlss_impossible(); }
+// ... or it did not start (kept until asked for again).
+bool upscaler_cannot(uint32_t upscaler) const { return upscaler_impossible(upscaler) || upscaler_faults_.failed[upscaler==UpscalerFsr ? UpscalerFsr : UpscalerDlss]; }
 static const char *upscaler_name(uint32_t upscaler) { return upscaler==UpscalerFsr ? "FSR" : "DLSS"; }
 // DLSS 5 (a trial; flat only). Why it cannot run on this machine, found before the helper tries it (read once; "" when
 // nothing stands in its way): not an NVIDIA card, or NVIDIA's file for it in neither place NGX looks. XIris does not ship
@@ -3549,9 +3563,10 @@ bool helper_nvidia_wanted(const LookOptions &want) const {
 }
 static std::wstring helper_note_file() { return dll_dir()+L"\\xiris\\settings\\helper-start.txt"; }   // (the panel's settings folder)
 // Frame generation's makers, the same way. NVIDIA's cannot run here: DLSS cannot (dlss_impossible), NVIDIA's frame
-// generation file is missing, or NGX would not start it this session (no frame generation on this card: an RTX 40 or newer
-// makes it; told by a failure before NGX said how many frames it makes, kept for the session).
+// generation file is missing, or NGX would not start it this session (told by a failure before NGX said how many frames it
+// makes, kept for the session with its code: look_framegen_refusal).
 mutable bool fg_refused_=false;
+mutable unsigned fg_refused_code_=0;
 const char *dlssg_blocked() const {
     static const char *why=[] {
         const auto has=[](const std::wstring &folder) {
@@ -3562,13 +3577,16 @@ const char *dlssg_blocked() const {
     return why;
 }
 const char *framegen_dlss_why() const {
-    if (!fg_refused_ && helper_framegen_by_==UpscalerDlss) {
+    // (Only the word on pictures that asked for NVIDIA's: until they are open, the last one may be about AMD's.)
+    if (!fg_refused_ && (helper_traced_key_&(look::GenerationBetween|look::GenerationBetweenFsr))==look::GenerationBetween &&
+        r_.look_link.acknowledged(helper_tex_.generation)) {
         long state=look::PartOff; unsigned code=0;
         r_.look_link.between_status(state,code);
         fg_refused_=state==look::PartFailed && r_.look_link.between_most()==0;
+        fg_refused_code_=code;
     }
-    return *dlss_blocked() ? dlss_blocked() : *dlssg_blocked() ? dlssg_blocked() : fg_refused_ || dlss_refused_ ?
-        "NVIDIA Frame Generation requires an RTX 40-series or newer GPU" : "";
+    return *dlss_blocked() ? dlss_blocked() : *dlssg_blocked() ? dlssg_blocked() : fg_refused_ ? look_framegen_refusal(fg_refused_code_,r_.card) :
+        upscaler_faults_.refused(r_.card) ? look_framegen_refusal(upscaler_faults_.code[UpscalerDlss],r_.card) : "";
 }
 // AMD's cannot run here: its loader or frame generation file is not beside the helper.
 const char *fsr_fg_blocked() const {
@@ -3674,7 +3692,11 @@ std::string look_values_state(const LookOptions &want) const {
     link.sr_status(sr,sr_code); link.sun_status(sun,sun_code,casters,shapes);
     const char *helper=!want.helper ? "off" : link.state()==LookLink::Ready ? "ready" : link.state()==LookLink::Starting ?
         "starting" : link.state()==LookLink::Dead ? "stopped" : "off";
-    const char *dlss=!want.dlss ? "off" : sr==look::PartFailed ? "failed" : sr==look::PartStalled ? "stalled" :
+    // The upscaler in use did not start, and the frame goes without it: its word stands here until asked for again.
+    const bool sr_failed=want.look && upscaler_off_ && upscaler_faults_.failed[want.upscaler==UpscalerFsr ? UpscalerFsr : UpscalerDlss] &&
+        !upscaler_impossible(want.upscaler) && !helper_given_up();
+    if (sr_failed) sr_code=upscaler_faults_.code[want.upscaler==UpscalerFsr ? UpscalerFsr : UpscalerDlss];
+    const char *dlss=sr_failed ? "failed" : !want.dlss ? "off" : sr==look::PartFailed ? "failed" : sr==look::PartStalled ? "stalled" :
         helper_dlss_output(want.dlss) ? "on" : "making";
     const char *sun_state=!want.sun ? "off" : link.state()==LookLink::Dead ? "stopped" : sun==look::PartFailed ? "unavailable" :
         sun==look::PartReady ? (!strcmp(sun_why_,"active") ? "on" : "waiting") : "starting";
@@ -3684,12 +3706,14 @@ std::string look_values_state(const LookOptions &want) const {
     const unsigned features=link.sun_features();
     const char *rt=sun==look::PartReady ? (features & look::SunRays ? "yes" : "maps") : sun==look::PartFailed ? "no" : "unknown";
     const char *rt_why=sun==look::PartFailed ? "the helper could not start sun shadows" : "";
-    const char *dlss_why=*dlss_blocked() ? dlss_blocked() : dlss_refused_ || (sr==look::PartFailed && sr_code==0xBAD00001u && want.upscaler==UpscalerDlss) ?
-        "NVIDIA's driver refused DLSS on this PC" : "";
-    const char *dlss_available=*dlss_why ? "no" : want.upscaler==UpscalerDlss && (sr==look::PartReady || sr==look::PartStalled) ? "yes" : "unknown";
+    // (One in use that did not start is not "no": the panel then offers it again, with the reason.)
+    const char *dlss_why=*dlss_blocked() ? dlss_blocked() : upscaler_faults_.failed[UpscalerDlss] ?
+        look_upscaler_refusal(UpscalerDlss,upscaler_faults_.code[UpscalerDlss],r_.card) : "";
+    const char *dlss_available=*dlss_why && (want.upscaler!=UpscalerDlss || dlss_impossible()) ? "no" : *dlss_why ? "unknown" : want.upscaler==UpscalerDlss && (sr==look::PartReady || sr==look::PartStalled) ? "yes" : "unknown";
     // FSR the same way (any DirectX 12 card: only AMD's files can stand in its way before the helper tries).
-    const char *fsr_why=*fsr_blocked() ? fsr_blocked() : "";
-    const char *fsr_available=*fsr_why ? "no" : want.upscaler==UpscalerFsr && (sr==look::PartReady || sr==look::PartStalled) ? "yes" : "unknown";
+    const char *fsr_why=*fsr_blocked() ? fsr_blocked() : upscaler_faults_.failed[UpscalerFsr] ?
+        look_upscaler_refusal(UpscalerFsr,upscaler_faults_.code[UpscalerFsr],r_.card) : "";
+    const char *fsr_available=*fsr_why && (want.upscaler!=UpscalerFsr || *fsr_blocked()) ? "no" : *fsr_why ? "unknown" : want.upscaler==UpscalerFsr && (sr==look::PartReady || sr==look::PartStalled) ? "yes" : "unknown";
     // Path tracing: look_.traced is the request (`want` is past look_effective's gate); the last frame's hand-off (Present
     // counted the frame on), else why not. In the headset the gate is on the headset's own DLSS. The bounce view is our
     // scenery's (the helper still traces); every other view stops it (the motion pass's skip the hand-off).
@@ -3703,7 +3727,7 @@ std::string look_values_state(const LookOptions &want) const {
     link.traced_status(traced_part,traced_code);
     const char *traced=!want.look || !look_.traced ? "off" : traced_frame_!=UINT64_MAX && traced_frame_==previous_picture_ ? "on" :
         !strcmp(rt,"maps") ? "this GPU does not support Ray Tracing" :
-        !want.traced ? (needs.empty() ? "starting" : needs.c_str()) :
+        !want.traced ? (!needs.empty() ? needs.c_str() : upscaler_off_ && !helper_given_up() ? "requires DLSS or FSR" : "starting") :
         want.view && want.view!=ViewBounce ? "a diagnostic view is active" : traced_part==look::PartFailed && link.state()==LookLink::Ready &&
         link.acknowledged(helper_tex_.generation) ? "failed" : "starting";   // (a stopped helper's last word is not today's light)
     char s[2048];
@@ -3762,7 +3786,8 @@ std::string look_values_state(const LookOptions &want) const {
     const char *helper_why=link.state()!=LookLink::Dead ? "" : link.missing() ? "missing" : link.other_version() ? "other version" : "";
     // The held time of day: why it cannot run, else whether it does.
     const char *stage_why=!environment_installed_ ? "the zone environment is not running" : environment_.staged_unavailable();
-    return std::string(s)+fg+nr_text+shown+cost_text_+"state_helper_why="+helper_why+"\n"+"state_regen="+regen_state+"\n"+"state_materials="+(scenery_ ? scenery_->color.material_state() : std::string("off"))+"\n"+
+    return std::string(s)+fg+nr_text+shown+cost_text_+"state_helper_why="+helper_why+"\n"+"state_regen="+regen_state+"\n"+
+        "state_traced_why="+(!strcmp(traced,"failed") ? look_traced_refusal(traced_code) : "")+"\n"+"state_materials="+(scenery_ ? scenery_->color.material_state() : std::string("off"))+"\n"+
         "state_timing="+(timing_why ? "off" : "on")+"\nstate_timing_why="+(timing_why ? timing_why : "")+"\n"+
         "state_hdr="+hdr_state()+"\n"+
         "state_smooth="+std::to_string(GameTime::routines_on())+" of "+std::to_string(GameTime::routines_present())+"\n"+
@@ -3973,6 +3998,11 @@ bool look_sun_frame(const SceneRegistry &scene,const DirectX::XMFLOAT3 &eye,cons
     // above are sent meanwhile.)
     if (!link.acknowledged(helper_tex_.generation)) {
         sun_state(link.in_first_run() ? LookLink::first_run_why : sun_opened_link_!=link.serial() ? "waiting for the lighting helper to open its first images" : "waiting for the lighting helper to open new images");
+        return false;
+    }
+    // An upscaler not made for them: the hand-off is refused (helper_usable), so the game's own light this frame too.
+    if (look_dlss_upscales(look_used_.dlss) && !helper_dlss_made(look_used_.dlss)) {
+        sun_state("waiting for the lighting helper to open new images");
         return false;
     }
     sun_opened_link_=link.serial();

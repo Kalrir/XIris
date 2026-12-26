@@ -870,6 +870,50 @@ int main() {
             // Only NVIDIA's "not supported" blames the card; a refused file is named, and every other code still gives a reason.
             CHECK(std::strstr(look_dlss5_refusal(0xBAD00001u), "RTX 50") && std::strstr(look_dlss5_refusal(0xBAD00004u), "patched"));
             CHECK(std::strstr(look_dlss5_refusal(0xBAD0000Cu), "newer NVIDIA driver") && std::strstr(look_dlss5_refusal(0), "xiris-helper.log"));
+            // DLSS and FSR: the true reason. A GTX card is told it needs an RTX one whatever NVIDIA's code; an RTX card is told of
+            // its driver; what is not known points at the log.
+            const std::string gtx = "NVIDIA GeForce GTX 1080 Ti, driver 32.0.15.6094 (560.94)", rtx = "NVIDIA GeForce RTX 4070, driver 32.0.15.6094 (560.94)",
+                              old_rtx = "NVIDIA GeForce RTX 3080", quadro = "Quadro RTX 4000", unnamed;
+            for (unsigned code : {0xBAD00001u, 0xBAD0000Cu, 0xBAD00002u, 0u})
+                CHECK(!std::strcmp(look_upscaler_refusal(UpscalerDlss, code, gtx), "DLSS requires an NVIDIA RTX GPU") && look_dlss_refused(code, gtx));
+            for (const std::string &card : {rtx, old_rtx, quadro, unnamed}) {
+                CHECK(!std::strcmp(look_upscaler_refusal(UpscalerDlss, 0xBAD00001u, card), "NVIDIA's driver refused DLSS on this PC"));
+                CHECK(!std::strcmp(look_upscaler_refusal(UpscalerDlss, 0xBAD0000Cu, card), "DLSS requires a newer NVIDIA driver"));
+                CHECK(look_dlss_refused(0xBAD00001u, card) && look_dlss_refused(0xBAD0000Cu, card) && look_dlss_refused(0xBAD00011u, card));
+                CHECK(!look_dlss_refused(0xBAD0000Du, card) && !look_dlss_refused(0x8007000Eu, card) && !look_dlss_refused(0xBAD00000u, card));
+            }
+            CHECK(std::strstr(look_upscaler_refusal(UpscalerDlss, 0xBAD0000Du, rtx), "video memory") &&
+                  std::strstr(look_upscaler_refusal(UpscalerFsr, 0x8007000Eu, gtx), "video memory"));
+            CHECK(!std::strcmp(look_upscaler_refusal(UpscalerDlss, 0xBAD00000u, rtx), "DLSS failed to start; see xiris-helper.log for details") &&
+                  !std::strcmp(look_upscaler_refusal(UpscalerFsr, 3, gtx), "FSR failed to start; see xiris-helper.log for details"));
+            // Frame generation: an RTX 40 on an old driver is told of the driver, not that it needs an RTX 40.
+            CHECK(!std::strcmp(look_framegen_refusal(0xBAD0000Cu, rtx), "NVIDIA Frame Generation requires a newer NVIDIA driver"));
+            CHECK(!std::strcmp(look_framegen_refusal(0xBAD00001u, rtx), "NVIDIA's driver refused Frame Generation on this PC"));
+            CHECK(std::strstr(look_framegen_refusal(0, rtx), "xiris-helper.log"));
+            for (const std::string &card : {gtx, old_rtx})
+                CHECK(!std::strcmp(look_framegen_refusal(0xBAD00001u, card), "NVIDIA Frame Generation requires an RTX 40-series or newer GPU"));
+            CHECK(std::strstr(look_traced_refusal(0xBAD0000Cu), "newer NVIDIA driver") && !*look_traced_refusal(0x8007000Eu));
+            // Which upscaler: a choice stands; Automatic takes FSR where DLSS cannot run, or did not start and FSR can stand in.
+            for (bool never : {false, true}) for (bool failed : {false, true}) for (bool fsr : {false, true}) {
+                CHECK(look_upscaler_for(UpscalerDlss, never, failed, fsr) == UpscalerDlss && look_upscaler_for(UpscalerFsr, never, failed, fsr) == UpscalerFsr);
+                CHECK(look_upscaler_for(UpscalerAuto, never, failed, fsr) == uint32_t(never || (failed && fsr) ? UpscalerFsr : UpscalerDlss));
+            }
+            // A failure stays over new pictures (no flipping back and forth) until asked for again, and the old pictures' word
+            // does not bring it back while the new ones open.
+            LookUpscalerFaults f;
+            f.asked(3, rtx);
+            CHECK(!f.judge(1, UpscalerDlss, false, 1) && !f.failed[UpscalerDlss]);
+            CHECK(f.judge(2, UpscalerDlss, true, 0xBAD0000Du) && f.failed[UpscalerDlss] && f.code[UpscalerDlss] == 0xBAD0000Du && !f.refused(rtx));
+            CHECK(!f.judge(2, UpscalerDlss, true, 0xBAD0000Du) && !f.judge(3, UpscalerFsr, false, 0) && f.failed[UpscalerDlss] && !f.failed[UpscalerFsr]);
+            CHECK(f.judge(4, UpscalerFsr, true, 3) && f.failed[UpscalerFsr]);
+            f.asked(3, rtx);
+            CHECK(f.failed[UpscalerDlss] && f.failed[UpscalerFsr]);
+            f.asked(4, rtx);
+            CHECK(!f.failed[UpscalerDlss] && !f.failed[UpscalerFsr] && !f.judge(4, UpscalerFsr, true, 3) && !f.failed[UpscalerFsr]);
+            // NVIDIA's refusal stays for the session, also when asked for again.
+            CHECK(f.judge(5, UpscalerDlss, true, 0xBAD0000Cu) && f.refused(rtx));
+            f.asked(5, rtx);
+            CHECK(f.failed[UpscalerDlss] && f.refused(rtx));
             for (auto bad : {"dlss5 preset", "dlss5 preset custom", "dlss5 size", "dlss5 size ultra", "dlss5 keep 2", "dlss5 colors -1",
                              "dlss5 brighten", "dlss5 lights maybe", "dlss5 compare", "dlss5 sky 1.5"}) {
                 LookOptions before = n; CHECK(!look_apply_command(n, bad) && n == before);

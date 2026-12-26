@@ -929,6 +929,69 @@ LookOptions look_start();
 // DLSS 5's limits as the helper takes them: the most a spot's brightness may be multiplied (or divided) by, from the
 // setting's 0 (not at all: 1) to 1 (no limit).
 inline float look_dlss5_limit(float setting) { return setting >= 1.f ? 1e6f : 1.f + 3.f * setting * setting; }
+// Why DLSS or FSR did not start, for the panel: NVIDIA's result code (nvsdk_ngx_defs.h: 1 not supported, 12 the driver is
+// too old, 13 no video memory, 17 not allowed) or Windows' own, with the card's name. A GeForce card without RTX in its
+// name has no DLSS whatever the code; any other name leaves it to the code (the driver can refuse a card that has it).
+inline bool look_card_without_dlss(const std::string &card) {
+    return card.find("GeForce") != std::string::npos && card.find("RTX") == std::string::npos;
+}
+// A refusal of DLSS that no new try mends while the game runs.
+inline bool look_dlss_refused(unsigned code, const std::string &card) {
+    return code == 0xBAD00001u || code == 0xBAD0000Cu || code == 0xBAD00011u || look_card_without_dlss(card);
+}
+inline const char *look_upscaler_refusal(uint32_t upscaler, unsigned code, const std::string &card) {
+    const bool fsr = upscaler == UpscalerFsr;
+    if (!fsr && look_card_without_dlss(card)) return "DLSS requires an NVIDIA RTX GPU";
+    if (code == 0x8007000Eu || (!fsr && code == 0xBAD0000Du))
+        return "not enough video memory; close other programs or lower the resolution, then try again";
+    if (fsr) return "FSR failed to start; see xiris-helper.log for details";
+    if (code == 0xBAD0000Cu) return "DLSS requires a newer NVIDIA driver";
+    if (code == 0xBAD00001u || code == 0xBAD00011u) return "NVIDIA's driver refused DLSS on this PC";
+    return "DLSS failed to start; see xiris-helper.log for details";
+}
+// ... and NVIDIA's frame generation, the same way (an RTX 40 or newer makes it).
+inline const char *look_framegen_refusal(unsigned code, const std::string &card) {
+    if (look_card_without_dlss(card) || card.find("GeForce RTX 20") != std::string::npos || card.find("GeForce RTX 30") != std::string::npos)
+        return "NVIDIA Frame Generation requires an RTX 40-series or newer GPU";
+    if (code == 0xBAD0000Cu) return "NVIDIA Frame Generation requires a newer NVIDIA driver";
+    if (code == 0xBAD00001u || code == 0xBAD00011u) return "NVIDIA's driver refused Frame Generation on this PC";
+    return "NVIDIA Frame Generation failed to start; see xiris-helper.log for details";
+}
+// The upscalers that could not start. A failure is kept, so the picture does not flip between the mode's size and its own
+// with each new set of pictures, until the player asks again (LookOptions::helper_serial: Retry, a mode, an upscaler);
+// a refusal (look_dlss_refused) for the session. Each set of pictures is judged once: after a new try is asked for, the old
+// pictures still say "failed" until the new ones are open.
+struct LookUpscalerFaults {
+    uint64_t judged = 0;   // the last pictures judged (their generation)
+    uint32_t serial = 0;   // the last helper_serial seen
+    bool failed[Upscalers]{};
+    unsigned code[Upscalers]{};
+    bool refused(const std::string &card) const { return failed[UpscalerDlss] && look_dlss_refused(code[UpscalerDlss], card); }
+    void asked(uint32_t now, const std::string &card) {
+        if (now == serial) return;
+        serial = now;
+        failed[UpscalerFsr] = false;
+        if (!refused(card)) failed[UpscalerDlss] = false;
+    }
+    // Pictures the helper has opened, made for `upscaler`: true at a new failure.
+    bool judge(uint64_t generation, uint32_t upscaler, bool bad, unsigned result) {
+        if (generation == judged || upscaler >= Upscalers) return false;
+        judged = generation;
+        failed[upscaler] = bad;
+        code[upscaler] = bad ? result : 0;
+        return bad;
+    }
+};
+// The upscaler that runs the modes, from the choice: DLSS or FSR as chosen. Automatically DLSS, else FSR where DLSS cannot
+// run here (`never`), or did not start and FSR can stand in for it (`fsr`: AMD's files are there).
+inline uint32_t look_upscaler_for(uint32_t choice, bool never, bool failed, bool fsr) {
+    if (choice == UpscalerDlss || choice == UpscalerFsr) return choice;
+    return never || (failed && fsr) ? uint32_t(UpscalerFsr) : uint32_t(UpscalerDlss);
+}
+// Why path tracing did not start, where the code says more than the helper's log ("": it does not).
+inline const char *look_traced_refusal(unsigned code) {
+    return code == 0xBAD0000Cu ? "DLSS Ray Reconstruction requires a newer NVIDIA driver; update it, or choose AMD FSR as the upscaler" : "";
+}
 // Why DLSS 5 did not start, from NVIDIA's result code (nvsdk_ngx_defs.h). NGX takes only a file with NVIDIA's own valid
 // signature: a patched or unsigned one gives "feature not found", as no file does (tried on an RTX 5090, driver 621.47).
 inline const char *look_dlss5_refusal(unsigned code) {

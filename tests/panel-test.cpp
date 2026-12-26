@@ -1599,6 +1599,8 @@ int main() {
           { "state_zone_kind", "cave" }, { "state_zone_by", "light" }, { "traced", "1" }, { "state_traced", "not in caves and indoor zones that keep the game's light" } },
         { { "ready", "1" }, { "state_vr", "0" }, { "state_rt", "yes" }, { "sun", "1" }, { "sun_own", "1" }, { "sun_bounce", "1" }, { "lamps_own", "1" },
           { "traced", "1" }, { "state_traced", "failed" } },
+        { { "ready", "1" }, { "state_vr", "0" }, { "state_rt", "yes" }, { "sun", "1" }, { "state_upscaler", "dlss" }, { "dlss", "2" }, { "state_dlss", "failed" },
+          { "state_dlss_code", "0xBAD00000" }, { "traced", "1" }, { "state_traced", "failed" }, { "state_traced_why", "test" } },
         { { "ready", "1" }, { "state_vr", "0" }, { "state_rt", "yes" }, { "sun", "1" }, { "sun_own", "1" }, { "state_zone_kind", "to_outdoors" },
           { "state_zone_by", "game" }, { "state_zone_change", "60" } },
         { { "ready", "1" }, { "state_vr", "0" }, { "state_rt", "maps" }, { "sun", "1" }, { "sun_own", "1" }, { "state_zone_kind", "cave" }, { "state_zone_by", "game" } },
@@ -1641,6 +1643,19 @@ int main() {
                 return false;
             };
             const std::string nvidia = "NVIDIA GPU required", sun_on = "Sun & Moon Shadow Rendering", pack = "some maps could not be loaded";
+            // Why an upscaler, frame generation or path tracing did not start: every reason the renderer can give is translated.
+            const std::string gtx = "NVIDIA GeForce GTX 1080", rtx = "NVIDIA GeForce RTX 4070";
+            for (const std::string &card : { gtx, rtx })
+                for (const unsigned code : { 0xBAD00000u, 0xBAD00001u, 0xBAD0000Cu, 0xBAD0000Du, 0x8007000Eu })
+                    for (const char *why : { xi12::native::look_upscaler_refusal(xi12::native::UpscalerDlss, code, card),
+                                             xi12::native::look_upscaler_refusal(xi12::native::UpscalerFsr, code, card),
+                                             xi12::native::look_framegen_refusal(code, card), xi12::native::look_traced_refusal(code) })
+                        CHECK(!*why || std::string(tr(why)) != why);
+            CHECK(std::string(tr("requires DLSS or FSR")) != "requires DLSS or FSR");
+            const std::string driver = "DLSS requires a newer NVIDIA driver", ray = xi12::native::look_traced_refusal(0xBAD0000Cu);
+            CHECK(said({ { "state_upscaler", "dlss" }, { "dlss", "2" }, { "state_dlss", "failed" }, { "state_dlss_why", driver } }, tr(driver.c_str())));
+            const std::vector<Row> over = rows("top", { { "state_rt", "yes" }, { "sun", "1" }, { "traced", "1" }, { "state_traced", "failed" }, { "state_traced_why", ray } });
+            CHECK(std::any_of(over.begin(), over.end(), [&](const Row &r) { return r.kind == Kind::State && r.label.find(tr(ray.c_str())) != std::string::npos; }));
             CHECK(tr(nvidia.c_str()) != nvidia && said({ { "state_dlss_available", "no" }, { "state_dlss_why", nvidia } }, tr(nvidia.c_str())));
             const Values holds = { { "check_on", sun_on + ", Path Tracing" } };
             CHECK(said(holds, std::string(tr(sun_on.c_str())) + ", " + tr("Path Tracing")) && !said(holds, sun_on));

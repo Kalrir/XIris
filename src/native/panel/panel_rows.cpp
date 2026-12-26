@@ -205,7 +205,9 @@ std::vector<Row> top(const C &c) {
         state(c.chosen > c.mode ? "Ray Tracing is not supported by this GPU. Using Shadow Maps instead; your selected mode is saved."
             : c.chosen < c.mode ? "Using Ray Tracing because Shadow Maps are unavailable." : ""),
         state(unavailable && c.chosen ? f(tr("Sun and moon shadows are unavailable. %s"), c.said("state_rt_why", "").c_str()) : ""),
-        state(c.pt && pt && *pt == "failed" ? "Path Tracing failed to start. Using Ray Tracing instead. See xiris-helper.log for details."
+        state(c.pt && pt && *pt == "failed" && !c.str("state_traced_why", "").empty()
+            ? f(tr("Path Tracing failed to start: %s. Using Ray Tracing instead."), c.said("state_traced_why").c_str())
+            : c.pt && pt && *pt == "failed" ? "Path Tracing failed to start. Using Ray Tracing instead. See xiris-helper.log for details."
             : c.pt && pt && *pt != "on" && *pt != "off" && *pt != "starting" ? f(tr("Not running: %s"), tr(pt->c_str())) : ""),
         choice("preset", "Quality Preset", { { 1, "Low" }, { 2, "Medium" }, { 3, "High" }, { 4, "Ultra" } },
             "Adjusts rendering quality and performance together, including lighting quality, lamp size and distance, volumetric "
@@ -344,9 +346,11 @@ std::vector<Row> dlss(const C &c) {
     if (!c.vr && c.str("state_fallback", "") != "" && c.num("dlss") >= 2 && !(drawn && tonumber(*drawn, mode) && mode == c.num("dlss")))
         rows.push_back(state(f(tr("Using %s instead because rendering at the selected resolution failed (%s)."),
             tr(u.dlaa), c.said("state_fallback").c_str())));
+    const std::string failed_why = c.said(u.fsr ? "state_fsr_why" : "state_dlss_why", "");
     rows.push_back(state(s == "on" ? "Active."
         : s == "making" ? "Initializing. First-time setup may take a few seconds." : s == "stalled"
-        ? "Temporarily paused. Rendering normally until upscaling recovers." : s == "failed"
+        ? "Temporarily paused. Rendering normally until upscaling recovers." : s == "failed" && !failed_why.empty()
+        ? f(tr("Upscaling failed: %s"), failed_why.c_str()) : s == "failed"
         ? f(tr("Upscaling failed (code %s)."), c.str("state_dlss_code", "?").c_str()) : ""));
     if (s == "failed") {
         const char *key = c.vr ? "vr_dlss" : "dlss";
