@@ -331,6 +331,9 @@ int main(int argc,char **argv) {
         CHECK(lamp_glass_surfaces({glass},{{0,.6f,0}})==0);           // nothing within half a unit of the lamp
         CHECK(lamp_glass_surfaces({hood,glass,far_glass},{{0,0,0},{5,0,0}})==6);   // each lamp its own glass
         CHECK(lamp_glass_surfaces({},{{0,0,0}})==0);
+        const uint64_t mask=1ull|2ull|1ull<<63;   // (a model with more than 64 surfaces: the later ones take no bit of an earlier one)
+        CHECK(lamp_glass_marks(mask,0) && lamp_glass_marks(mask,1) && !lamp_glass_marks(mask,2) && lamp_glass_marks(mask,63));
+        CHECK(!lamp_glass_marks(mask,64) && !lamp_glass_marks(mask,65) && !lamp_glass_marks(mask,127));
     }
     // A dark copy's glass (lit with lamps as our own lights): found around a lamp of ours as around the game's flame; found again when they change.
     {

@@ -1291,7 +1291,7 @@ bool SceneryRenderer::render(const SceneRegistry &scene,const SceneryTarget &tar
             if(sun_own_ && !sun_fixed_ && bounce_.closed_edge>0) c.closed={bounce_.closed_edge,bounce_.closed_light,0,0};
             c.closed.w=bounce_.closed_view;
         }
-        c.closed.z=float(fog_index+((scene.lamp_glass(o,*draw.asset)>>draw.surface)&1?4u:0u));
+        c.closed.z=float(fog_index+(lamp_glass_marks(scene.lamp_glass(o,*draw.asset),draw.surface)?4u:0u));
         // The zone's water (water_on): on our scenery that is not a cut-out (a tree's or a fence's foot under water follows
         // the painted colours' dial, as before). A solid piece's own colour carries its depth under the water, map or none
         // (0: dry). A ship's sea is left to the game's light either way. A picture of the water's surface, cut-out or not.
