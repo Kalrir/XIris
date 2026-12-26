@@ -497,25 +497,26 @@ std::vector<Row> shade(const C &c) {
 }
 
 std::vector<Row> lamps(const C &c) {
-    const bool off = !c.on("lamps_own"), fx_off = off || !c.on("effect_light");
+    const bool off = !c.on("lamps_own"), fx_off = !c.on("effect_light");
     return {
         toggle("lamps_own", "Ray-Traced Lamps", "Adds realistic lighting and shadows to lamps, torches, crystals and other "
-            "glowing things. When off, the original game lamp lighting is used, including light that passes through "
-            "walls."),
+            "glowing things. When off, these use the original game lighting, including light that passes through walls. "
+            "Spells and the light that fills rooms and caves stay ray-traced."),
+        toggle("lamps_dark", "Light Unlit Lanterns", "Lights lanterns, lamps and candles the game leaves dark. When off, they stay "
+            "dark, which suits abandoned places.").indent(1).off(off),
         toggle("lamps_body", "Illuminated Lanterns", "Makes lantern glass glow evenly from within, including surfaces facing away from the light.").indent(1).off(off),
         toggle("lamps_all", "All Lamps in View", "Allows up to 512 lamps within range to illuminate the scene instead of the "
-            "nearest 32. Useful in areas with many lights, but may reduce performance.").indent(1)
-            .off(off && !(c.on("sun_bounce") && c.num("bounce_lamp_strength") > 0)),   // (GI's lamps go by it too)
+            "nearest 32. Useful in areas with many lights, but may reduce performance.").indent(1),
         slider("lamp_strength", "Lamp Intensity", 0, 300, PCT, 100, "Adjusts the brightness of environmental lights. 100% is "
-            "their normal strength.").indent(1).off(off),
+            "their normal strength.").indent(1),
         slider("lamp_reach", "Lamp Range", 100, 400, PCT, 100, "Controls how far environmental lights reach. Higher values "
-            "extend their illumination beyond the game's original range.").indent(1).off(off),
+            "extend their illumination beyond the game's original range.").indent(1),
         slider("lamp_size", "Lamp Shadow Softness", 0, 1, "%.2f", 1, "Controls shadow softness by changing the effective size of "
-            "environmental lights. 0 creates hard-edged lamp shadows, but crystals retain their own softness.").indent(1).off(off),
+            "environmental lights. 0 creates hard-edged lamp shadows, but crystals retain their own softness.").indent(1),
         slider("lamps_far", "Lamp Draw Distance", 100, 500, PCT, 100, "Controls how far away visible lamps, flames, glows and "
             "crystals are drawn.").any_card(),
         // Effect Lighting: its switch here, the rest in its own window (the "effect_lights" layout; panel.cpp's effects_window).
-        toggle("effect_light", "Effect Lighting", "Allows spells, abilities, weapon glows and other effects to cast light and shadows on their surroundings.").indent(1).off(off),
+        toggle("effect_light", "Effect Lighting", "Allows spells, abilities, weapon glows and other effects to cast light and shadows on their surroundings."),
         slider("spell_light", "Spells", 0, 300, PCT, 100, "Adjusts the brightness of light produced by spell effects.").off(fx_off),
         slider("ability_light", "Job Abilities", 0, 300, PCT, 100, "Adjusts the brightness of light produced by job ability "
             "effects, including Dancer and Rune Fencer abilities.")
@@ -867,7 +868,7 @@ const std::vector<Page> &layout() {
             { "Path Tracing", nullptr, { "traced_bounces", "traced_lamps", "traced_preset", "traced_regen" } },
             { "Distance", nullptr, { "draw_light" } } } },
         { "lamps", "Environmental Lighting", nullptr, {
-            { "Lamps", "lamps_own", { "lamp_strength", "bounce_lamp_strength", "lamp_reach", "lamp_size", "lamps_all" } },
+            { "Lamps", "lamps_own", { "lamps_dark", "lamp_strength", "bounce_lamp_strength", "lamp_reach", "lamp_size", "lamps_all" } },
             { "Glows", nullptr, { "lamps_body", "halos" } },
             { "Characters", nullptr, { "traced_bodies", "glow_light" } },
             { "Distance", nullptr, { "lamps_far" } } } },
@@ -1053,8 +1054,8 @@ std::vector<std::vector<Row>> all_rows(const Values &v) {
                 (from == "lamps" && r.key.size() > 6 && !r.key.compare(r.key.size() - 6, 6, "_light"));
             const std::string up = under && (under->off || c.num(under->key.c_str()) == 0) ? under->label
                 : (from == "bounce" || reflections) && !c.on("sun_bounce") ? std::string(tr("Global Illumination (GI)"))
-                : from == "lamps" && !c.on("lamps_own") ? std::string(tr("Ray-Traced Lamps"))
-                : effect && !c.on("effect_light") ? std::string(tr("Effect Lighting")) : std::string();
+                : effect ? (c.on("effect_light") ? std::string() : std::string(tr("Effect Lighting")))
+                : from == "lamps" && !c.on("lamps_own") ? std::string(tr("Ray-Traced Lamps")) : std::string();
             r.needs = c.vr && !r.vr_why.empty() ? r.vr_why
                 : away ? tr("Requires XIris VR.")
                 : graphics_off ? f(tr("Requires %s"), tr("XIris Graphics"))
@@ -1221,7 +1222,7 @@ const std::vector<std::string> &order() {
         "rock_soft", "sun_size", "sun_soft", "sun_maps", "sun_tilt", "night",
         "bounce_strength", "bounce_sky", "bounce_back", "bounce_colour", "bounce_lamp_strength",
         "cave_light", "min_light", "glow_light", "sun_bounce", "lamp_strength", "lamp_reach", "lamp_size", "lamps_far",
-        "lamps_body", "lamps_all", "sky_living", "sky_colour", "sky_glow", "sky_sunlight", "sky_tint", "draw_distance", "draw_fog", "draw_light",
+        "lamps_dark", "lamps_body", "lamps_all", "sky_living", "sky_colour", "sky_glow", "sky_sunlight", "sky_tint", "draw_distance", "draw_fog", "draw_light",
         "lamps_own", "ao_strength", "ao_radius",
         "traced_bounces", "traced_bodies", "traced_lamps", "traced_preset", "traced_shine", "traced_rough",
         "traced", "effect_light", "spell_light", "ability_light", "skill_light", "monster_light", "pet_light", "item_light",

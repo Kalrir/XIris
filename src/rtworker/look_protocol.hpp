@@ -14,6 +14,8 @@
 #include <dxgiformat.h>
 
 namespace xi12::look {
+constexpr uint8_t peak_meters = 254;     // Slot::lamp_peak
+constexpr float effect_direct = 1.75f;   // ... (Lamp Intensity's start value)
 constexpr uint32_t magic = 0x4B4F4F4C, version = 63;   // 32:the effects mask; 33: the true picture; 34: path tracing; 35: each area's fog; 36: the air, the painted colours' dial; 37: the sky's rings; 38: which surfaces mirror, lamp halos, still water; 39: path tracing and streaks in the eyes; 40: frame generation; 41: its answer on a fence of its own ("<mapping>-between"); 42: FSR; 43: FSR frame generation; 44: AMD's Ray Regeneration; 45: sun capabilities; 46: a cave's light; 48: no shared fences under Wine (cpu_fences, look_relay.hpp); 49: DLSS 5; 50: each lamp's own body (lamp_own); 51: the game's sky round the eye; 52: an HDR world (its sunlight and sky dials; NVIDIA's made frames in HDR10's form); 53: DLSS 5's model, its passes, its own skin mask's switch, its amount past 1 on every pixel; 54: the light's parts made at their first use (Generation::sun, bits 1 to 3; XI12_LIGHT_EARLY); 55: the fields nothing read taken out; 56: the plant self-pass (plant_pass), the meters' speed (bounce_speed) and path tracing's sky dial taken out (each was always the same); 57: the eyes that adapt (eye, eye_strength, eye_speed) taken out (never on); 58: each lamp's ceiling (lamp_peak); 59: bounce light's five grids (out past 2,000 units, for Draw Distance); 60: closed-in places' steady light (traced_steady); 61: what the water mirrors (water_sun, water_glow, water_fog); 62: the passes' times while the panel shows them (cost_want); 63: pictures not used for a while let go (bounce_pictures, bounce_opened, published 0)   // 'LOOK'; the parked ray role's block has its own magic
 enum : LONG { Starting = 0, Ready = 1, Failed = 2, Stopped = 3 };
 constexpr DWORD exit_other_version = 4;   // the helper's exit code when this block is another XIris version's
@@ -454,6 +456,8 @@ struct alignas(8) Slot {
     float water_sun[4], water_glow[4], water_fog[4];
     // Each lamp's ceiling (58): the most of its brightest colour a surface takes from it, in 255ths (0: 1, the usual). A
     // job emote's light, a unit over the floor, lit it at its full colour, pure white or solid gold (effect_lights.inl).
+    // Not 0: an effect's light, which the picture takes at `effect_direct`, not at `lamp_direct` (Lamp Intensity);
+    // peak_meters: a light for the meters alone (a lamp the game lights the picture with).
     uint8_t lamp_peak[max_lamps];
     // (The renderer copies a slot only up to its last body in use: nothing follows the bodies.)
     Lamp lamp[max_lamps];

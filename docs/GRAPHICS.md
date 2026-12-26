@@ -77,7 +77,10 @@ With Ray Tracing or Path Tracing, lamps, lanterns and torches illuminate their s
 shining through walls.
 
 - Each lamp's strength follows its height and size, so a tall street lamp reaches further than a low wall lamp.
-- Lamps the game leaves without a light get one.
+- Lamps the game leaves without a light get one. **Light Unlit Lanterns** turns off those the game leaves dark, for all
+  zones or, on the Zones page, for one.
+- With Ray-Traced Lamps off, lamps keep the game's own lighting. Spells and the lights the game places with no lamp, to
+  light a room or a cave, stay ray-traced.
 - Glowing crystals give off light in their own color. These include Home Points, Waypoints, Ethereal Ingresses and
   Veridical Confluxes. So do glowing plants, lava, magic devices, portals and glowing creatures.
 - The game's lit windows are supported too.

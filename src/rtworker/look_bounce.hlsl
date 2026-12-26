@@ -708,7 +708,7 @@ float3 truth_lamps_picked(LampWalk walk, uint picks, float3 p, float3 n, float3 
     for (uint pick = 0; pick < picks; ++pick) {
         const float chosen_weight = pick ? weight_b : weight_a;
         if (chosen_weight > 0 && !truth_lamp_blocked(pick ? b : a, p, face, lift, along, body_gap, rng))
-            sum += (pick ? gives_b : gives_a) * (weight / chosen_weight);
+            sum += (pick ? gives_b : gives_a) * (lamp_dial(pick ? b : a) * weight / chosen_weight);
     }
     return sum / (picks * max(1, max(all.r, max(all.g, all.b)) / 1.5));
 }
@@ -730,12 +730,17 @@ float3 truth_direct(float3 p, float3 n, float3 face, float lift, bool along, flo
     const LampWalk walk = lamp_walk(p);
     float3 lamps = 0;
     if (every && !traced_job.w) {
-        for (uint k = 0; k < walk.count; ++k)
-            lamps += truth_lamp(lamp_of(walk, k), p, n, face, lift, along, body_gap, rng);
-        lamps /= max(1, max(lamps.r, max(lamps.g, lamps.b)) / 1.5);
+        float3 all = 0;
+        for (uint k = 0; k < walk.count; ++k) {
+            const uint i = lamp_of(walk, k);
+            const float3 gives = truth_lamp(i, p, n, face, lift, along, body_gap, rng);
+            all += gives;
+            lamps += gives * lamp_dial(i);
+        }
+        lamps /= max(1, max(all.r, max(all.g, all.b)) / 1.5);
     } else if (walk.count)
         lamps = truth_lamps_picked(walk, every ? traced_job.w : 1, p, n, face, lift, along, body_gap, rng);
-    by_lamps = asfloat(lamp_set.y) * lamps;
+    by_lamps = lamps;   // (each at its dial: lamp_dial)
     return light + by_lamps;
 }
 float3 truth_direct(float3 p, float3 n, float3 face, float lift, bool along, float body_gap, bool every, inout uint rng) {

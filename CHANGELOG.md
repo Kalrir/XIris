@@ -1,5 +1,13 @@
 # Changes
 
+## Unreleased
+
+- **Light Unlit Lanterns**, under Ray-Traced Lamps, turns off the lanterns the game itself leaves dark. It is on at first,
+  and a zone can have its own setting.
+- In the Sacrarium and the Phomiuna Aqueducts, those lanterns now give light in the color of the zone's own lights.
+- **Ray-Traced Lamps off now turns off lamps alone.** Spells and the lights that fill rooms and caves stay ray-traced.
+- Lamp Intensity no longer changes the light of spells and other effects, which have their own settings.
+
 ## 1.0.20
 
 ### Settings for each zone

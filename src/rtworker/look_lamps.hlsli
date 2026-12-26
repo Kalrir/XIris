@@ -15,7 +15,7 @@ cbuffer lamp_job : register(b1) {
     uint4 lamp_more;         // x: checks (look_protocol.hpp's lamp_show: 1 balls, 4 light alone); y: the light meters' dial (a float's bits;
                              // 0: the meters take no lamps); z: how many wide lamps; w: a lamp's own body (within 1 unit
                              // of its light) takes its light whichever way it faces
-    uint4 lamp_columns;      // x, y: the grid's columns across world x and z (0: none)
+    uint4 lamp_columns;      // x, y: the grid's columns across world x and z (0: none); z: the picture's dial on effects' light (a float's bits)
     float4 lamp_grid;        // x, y: the grid's corner (world x, z); z: one over a column's width; w: nothing
     float4 lamp_at[LAMPS_MAX];      // each: its point in the world; w: its reach
     float4 lamp_colour[LAMPS_MAX];  // each: its colour times its power; w: its width in units (soft shadows; below 0: lamp_stop)
@@ -39,6 +39,12 @@ uint lamp_own_body(uint i) { const uint b = (lamp_own[i / 16][(i / 4) & 3] >> (8
 // capped). A job emote's light, a unit over the floor, lit it at its full colour, pure white or solid gold: its ceiling
 // is lower, so the floor under it no longer blows out and what is farther away is lit as before (effect_lights.inl).
 float lamp_most(uint i) { const uint v = (lamp_peak[i / 16][(i / 4) & 3] >> (8 * (i % 4))) & 255; return v ? v / 255.0 : 1; }
+// The picture's dial on lamp `i`: an effect's light has its own (it does not follow Lamp Intensity), and a light for the
+// meters alone (look_protocol.hpp's peak_meters) none.
+float lamp_dial(uint i) {
+    const uint v = (lamp_peak[i / 16][(i / 4) & 3] >> (8 * (i % 4))) & 255;
+    return v == 0 ? asfloat(lamp_set.y) : v == 254 ? 0 : asfloat(lamp_columns.z);
+}
 // Where a lamp's shadow rays stop, in units from its point: 1 (a lamp's own fitting stands around its flame), or half its
 // width where that is more: a crystal's light is as wide as the crystal, so nothing inside the crystal blocks it.
 // Below 0: a light close to walls that are not its own fitting (a fire in a hearth, a window), through which it shone out
@@ -108,6 +114,7 @@ bool lamp_ball(uint2 px, out float3 colour) {
     float nearest_ball = 1e9;
     for (uint i = 0; i < lamp_set.x; ++i) {
         const float3 to = lamp_at[i].xyz - eye;
+        if (lamp_dial(i) == 0) continue;
         const float along = dot(to, way), off2 = dot(to, to) - along * along;
         if (along <= 0 || off2 > 0.35 * 0.35) continue;
         const float t = along - sqrt(0.35 * 0.35 - off2);
@@ -136,7 +143,7 @@ float3 lamp_heat(uint2 px, float3 picture) {
         const uint i = lamp_of(walk, k);
         const float3 to = lamp_at[i].xyz - p;
         const float d2 = dot(to, to), reach = lamp_at[i].w;
-        if (d2 >= reach * reach) continue;
+        if (d2 >= reach * reach || lamp_dial(i) == 0) continue;
         const float3 g = lamp_gives(i, sqrt(d2), d2, reach, 1, false);
         amount += max(g.r, max(g.g, g.b));
     }

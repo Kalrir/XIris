@@ -285,7 +285,9 @@ Controls how far contact shading extends. Smaller values emphasize fine creases;
 
 # ---- Tab: Lamps ----
 Ray-Traced Lamps=光追灯具
-Adds realistic lighting and shadows to lamps, torches, crystals and other glowing things. When off, the original game lamp lighting is used, including light that passes through walls.=为灯具、火把、水晶等发光物体添加逼真的光照与阴影。关闭后使用游戏原版的灯光，包括会穿墙的光。
+Adds realistic lighting and shadows to lamps, torches, crystals and other glowing things. When off, these use the original game lighting, including light that passes through walls. Spells and the light that fills rooms and caves stay ray-traced.=为灯具、火把、水晶等发光物体添加逼真的光照与阴影。关闭后，它们使用游戏原版的光照，包括会穿墙的光。法术的光以及照亮房间和洞穴的光仍使用光线追踪。
+Light Unlit Lanterns=点亮熄灭的灯笼
+Lights lanterns, lamps and candles the game leaves dark. When off, they stay dark, which suits abandoned places.=点亮游戏中没有亮起的灯笼、灯具和蜡烛。关闭后它们保持熄灭，适合废弃的场所。
 Illuminated Lanterns=透亮灯笼
 Makes lantern glass glow evenly from within, including surfaces facing away from the light.=让灯笼玻璃从内部均匀发亮，包括背向光源的表面。
 All Lamps in View=视野内全部灯具发光
