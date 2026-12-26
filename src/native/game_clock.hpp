@@ -52,12 +52,14 @@ struct FrameLimit {
         if (shown > 1 && vsync && !vr && refresh && (setting == 1 || !rate)) rate = refresh;
         // Skipped pictures have no blocking Present to pace the game under V-Sync.
         if (render_rate() && vsync && refresh) rate = rate ? (std::min)(rate, double(refresh)) : refresh;
-        if (!in_front && background) rate = rate ? (std::min)(rate, double(background)) : background;
         // Out of the world (title, character select, between zones) the game counts its waits for the servers in frames
         // (VanaCore: unlocked, FFXI-3001 three or four seconds after the map server's first packet). The timeout is kept to
         // the clock now (WaitClock); never unlimited there all the same.
         if (!in_world) rate = rate ? (std::min)(rate, 1000.0) : 1000.0;
-        return shown > 1 ? rate / shown : rate;
+        if (shown > 1) rate /= shown;
+        // Behind other windows: this one counts the game's updates, not what is shown, so it comes after the frames made.
+        if (!in_front && background) rate = rate ? (std::min)(rate, double(background)) : background;
+        return rate;
     }
 };
 

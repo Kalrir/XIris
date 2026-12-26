@@ -274,6 +274,21 @@ int main() {
         CHECK(g.per_second() == 0);   // the screen not known and no limit: no wait of ours
         g.refresh = 165, g.shown = 4, g.setting = 1;
         CHECK(std::fabs(g.per_second() - (165 - 165 * 165 / 3600.0) / 4) < 1e-9);   // 4x with G-Sync: 39.3 real for 157.4 shown
+        // Background FPS counts the game's updates (docs/FRAME-RATE.md): the frames made do not divide it, Max FPS still caps it.
+        g.setting = 144, g.in_front = false;
+        for (const uint32_t frames : { 1u, 2u, 4u })
+            for (const uint32_t behind : { 5u, 10u, 15u, 30u }) {
+                g.shown = frames, g.background = behind;
+                CHECK(g.per_second() == behind);
+            }
+        g.shown = 2, g.setting = 20, g.background = 15;
+        CHECK(g.per_second() == 10);
+        g.setting = 0, g.refresh = 0;
+        CHECK(g.per_second() == 15);   // no limit and the screen not known: the background's alone
+        g.setting = 144, g.background = 0;
+        CHECK(g.per_second() == 72);   // Same as Max FPS
+        g.background = 15, g.in_front = true;
+        CHECK(g.per_second() == 72);   // in front it says nothing
     }
 
     // The waits counted in frames. A countdown of 60 the game lowers once a frame at 150 frames a second: held to 30 a second.
