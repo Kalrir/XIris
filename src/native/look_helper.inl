@@ -4202,7 +4202,7 @@ bool look_sun_frame(const SceneRegistry &scene,const DirectX::XMFLOAT3 &eye,cons
         if (scenery_ && (scenery_->registry.view_lists_missed[0] || scenery_->registry.view_lists_missed[1] || scenery_->registry.view_lists_missed[2])) {
             auto &missed=scenery_->registry.view_lists_missed;
             log("native: camera lists: %llu lookups since the last line found none at the eye: %llu took the game's own list, "
-                "%llu the last one found, %llu went without (every piece drawn and traced)",
+                "%llu the last one found (the rays only), %llu went without (every piece in range)",
                 static_cast<unsigned long long>(missed[0]+missed[1]+missed[2]),static_cast<unsigned long long>(missed[0]),
                 static_cast<unsigned long long>(missed[1]),static_cast<unsigned long long>(missed[2]));
             missed[0]=missed[1]=missed[2]=0;

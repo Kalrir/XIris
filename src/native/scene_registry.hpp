@@ -333,7 +333,7 @@ struct SceneRegistry {
     uintptr_t view_native_list=0;
     DirectX::XMFLOAT3 view_native_eye{};
     DirectX::XMFLOAT3 view_main_eye{}, view_eye[2]{};
-    uint32_t view_main_list=0, view_eye_list[2]{};
+    uint32_t view_main_list=0, view_eye_list[2]{};   // camera_list at each, the last one found not taken (the picture's)
     // The last camera list found at an eye (its native address), and the eyes that found none since the log's last line:
     // given the game's own list, the last one found, or neither.
     mutable uintptr_t view_list_found=0;
@@ -602,7 +602,13 @@ struct SceneRegistry {
     // The camera list at `eye` (one-based; 0: none). Where the eye finds none (the camera swung over a wall's top or into
     // a gap of the grid), the game's own list this frame, else the last one found: taken as no list, every piece was
     // drawn and traced, and the zone's plainer stand-ins covered and shaded its detailed walls as the camera moved.
-    uint32_t camera_list(const DirectX::XMFLOAT3 &eye) const;
+    // `last_found` false: the game's own list or none. The picture asks so. A zone can have wide places without a list,
+    // where the game draws every piece by distance: the last list found is another place's there, and would leave out
+    // most of the zone. The rays may take it, since they leave out only its stand-ins.
+    uint32_t camera_list(const DirectX::XMFLOAT3 &eye, bool last_found = true) const;
+    // The list the picture of `view` (0 main, 1 and 2 the eyes) is chosen by from `eye`: what Device found for that
+    // view's eye this frame, looked up here only for another spot.
+    uint32_t picture_list(const DirectX::XMFLOAT3 &eye, unsigned view) const;
     // view_admits with no camera list (the game's own distance rule alone), and that rule's limit for the piece: the
     // squared distance from its view origin within which the game draws it (FLT_MAX: none). The sun's cut-outs fade
     // toward it.

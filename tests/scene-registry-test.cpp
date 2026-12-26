@@ -1276,6 +1276,19 @@ int main(int argc,char **argv) {
             r.view_grid.objects[0].subarea=0xffffffffu;   // (now the eye finds nothing)
             r.view_native_list=0x20; CHECK(r.camera_list({0,-2,0})==2 && r.view_lists_missed[0]==1);
             r.view_native_list=0; CHECK(r.camera_list({0,-2,0})==1 && r.view_lists_missed[1]==1);
+            // The picture takes the game's own list there, never the last one found, and leaves out what that list does.
+            r.view_requested=r.view_has_lists=true; r.view_distance_scale=1; r.view_general_distance=100;
+            auto one=std::make_unique<SceneObject>(); auto &piece=*one; piece.admission=SceneryAdmission::Ordinary; piece.view_pool=0; piece.view_index=2;   // (in list 1 alone)
+            const XMFLOAT3 eye{0,-2,0}; r.view_main_eye={9,9,9};
+            CHECK(r.camera_list(eye,false)==0 && r.picture_list(eye,0)==0 && r.view_admits(piece,r.picture_list(eye,0),eye));
+            piece.view_index=3; CHECK(r.view_admits(piece,r.picture_list(eye,0),eye));   // (in neither: the game draws it by distance)
+            r.view_native_list=0x20; piece.view_index=2;
+            CHECK(r.picture_list(eye,0)==2 && !r.view_admits(piece,r.picture_list(eye,0),eye));
+            // ... and each view what was found for its own eye, not looked up again.
+            const auto asked=r.view_lists_missed[0];
+            r.view_main_eye=eye; r.view_main_list=1; r.view_eye[1]=eye; r.view_eye_list[1]=2;
+            CHECK(r.picture_list(eye,0)==1 && r.picture_list(eye,2)==2 && r.view_lists_missed[0]==asked);
+            r.view_native_list=0; r.view_lists_missed[2]=0;
             r.view_list_found=0x30; CHECK(r.camera_list({0,-2,0})==0 && r.view_lists_missed[2]==1);
         }
         // A zone without camera lists: every query answers "no list" without walking the collision grid.

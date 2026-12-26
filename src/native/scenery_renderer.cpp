@@ -830,7 +830,9 @@ const std::vector<SceneryRenderer::Draw> &SceneryRenderer::select(const SceneReg
     auto &opaque=draws_,&blend=blend_; opaque.clear(); blend.clear();
     if(view_id<2) water_.clear();   // (the flat view's or, in the headset, the left eye's: flat scenery is not drawn there)
     if(scene.view_requested && !scene.view_ready) {complete=false;return opaque;}
-    const auto view_list=scene.view_requested?scene_view_query(scene.view_grid,eye).list:0;
+    // The list Device found for this view (SceneRegistry::picture_list), so where the eye's spot has none the picture keeps
+    // to the game's own list, as the game's draws and the rays do. The inspection camera is not the game's: its spot alone.
+    const auto view_list=independent_view_?(scene.view_requested?scene_view_query(scene.view_grid,eye).list:0):scene.picture_list(eye,view_id);
 #ifdef XI12_SCENE_DEBUG
     auto &sample=views_[view_id]; sample={}; sample.frame=r_->frame; sample.epoch=scene.epoch; sample.eye=eye; sample.clip=vp;
 #endif

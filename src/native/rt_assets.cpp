@@ -260,7 +260,9 @@ RtAssets::SunStats RtAssets::publish_sun(const SceneRegistry &scene, RtService &
     missing_.clear();
     // The stand-ins for the camera's list (SceneRegistry::stand_ins): left out of every ray.
     const bool lists = scene.view_requested && scene.view_ready && scene.view_has_lists && !scene.view_grid.lists.empty();
-    const uint32_t list = lists ? scene.camera_list(eye) : 0;
+    // Where the picture has no list the rays take the last one found, for its stand-ins alone.
+    const uint32_t drawn = lists ? scene.picture_list(eye, 0) : 0;
+    const uint32_t list = lists && !drawn ? scene.camera_list(eye) : drawn;
     const auto &stand_in = scene.stand_ins(list);
     for (const auto &[identity, o] : scene.objects) {
         if (!owned_scenery_geometry(o) || switched_off(o))
@@ -372,7 +374,7 @@ RtAssets::SunStats RtAssets::publish_sun(const SceneRegistry &scene, RtService &
         auto &record = frame->placements[frame->count++];
         record = {};
         // (bit 1: water does not mirror what the view leaves out; asked only while our water reads it)
-        record.flags = (o.reverse_cull ? 1u : 0u) | (scene.water_wanted && !scene.view_admits(o, list, eye) ? 2u : 0u);
+        record.flags = (o.reverse_cull ? 1u : 0u) | (scene.water_wanted && !scene.view_admits(o, drawn, eye) ? 2u : 0u);
         record.asset_serial = shared->serial;
         record.pose = c.pose;
         record.fade = 255;   // a cut-out's shadow strength: full
