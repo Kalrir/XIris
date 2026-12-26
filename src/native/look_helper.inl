@@ -282,6 +282,12 @@ float sun_fade_=1.f,sun_ray_[3]{},sun_ray_view_[3]{};
 float night_ambient_=1.f,night_moon_=1.f; int night_clock_=-1;
 float sun_tint_[3]{1.f,1.f,1.f};   // the living sky's colour on our sun's or moon's light (look_sun_frame), with night_moon_
 float sky_tint_[3]{1.f,1.f,1.f};   // ... and on the sky's own light, the ambient (look_sky_tint), with night_ambient_: 1
+// The game's own light again. Its characters take these factors at every lit draw, whether our light runs or not, so they go
+// back wherever it stops: before look_sun_frame sets them, and after a picture without it (look_frame_end).
+void night_clear() {
+    night_ambient_=night_moon_=1.f;
+    for (int i=0;i<3;++i) sun_tint_[i]=sky_tint_[i]=1.f;
+}
 float sky_seen_[3]{};   // the game's sky as a level floor takes it (sky_level_colour): this zone's last, through a frame without the dome
 bool sky_seen_ok_=false;
 bool moon_lit_=false;   // our light this frame the moon's
@@ -3883,7 +3889,7 @@ bool look_sun_frame(const SceneRegistry &scene,const DirectX::XMFLOAT3 &eye,cons
 bool look_sun_frame(const SceneRegistry &scene,const DirectX::XMFLOAT3 &eye,const ZoneLight &light,UINT width,UINT height,
                     LookSunTargets &into,D3D12_CPU_DESCRIPTOR_HANDLE (&targets)[4]) {
     LookLink &link=r_.look_link;
-    sky_tint_[0]=sky_tint_[1]=sky_tint_[2]=1.f;   // (until look_sky_tint: none without our own light this frame)
+    night_clear();   // (until they are set below: none without our own light this frame)
     if (!look_used_.look || !look_used_.sun) {   // off: kept for an instant toggle, let go in another zone
         if (sun_assets_ && scene.epoch!=sun_epoch_) {
             sun_assets_.reset();

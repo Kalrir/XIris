@@ -594,6 +594,7 @@ void look_frame_end() {
     }
     motion_frame_end(want);
     look_used_=want;
+    if (!want.look || !want.sun || sun_light_frame_!=previous_picture_) night_clear();   // (our light is off, or the last picture had none)
     // The world picture's real size: the game's, the window's, or a share of the window (a minimised window keeps it).
     // A picture that stopped being the world picture or its depth goes back to the game's size.
     for (Image *img:std::vector<Image *>(world_group_))
