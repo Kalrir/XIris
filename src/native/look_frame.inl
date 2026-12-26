@@ -179,6 +179,7 @@ bool look_copy_quad(D3DPRIMITIVETYPE type,UINT prims,UINT stride) const {
 // Called from DrawPrimitiveUP ahead of UI batching. Returns true when it drew the call itself.
 bool look_copy_draw(D3DPRIMITIVETYPE type,UINT prims,const void *data,UINT stride,HRESULT &result) {
     replay_flush();   // (spells' haze steps held: distort_replay.inl)
+    if (!backbuffer_) return false;   // (a Reset that failed: no window to make the picture for)
     if (!(final_copy_scope_ || after_final_copy_) || !look_copy_quad(type,prims,stride)) return false;
     Image *src=image_of(tex_[0]);
     const DWORD diffuse=reinterpret_cast<const DWORD *>(static_cast<const uint8_t *>(data)+16)[0];
@@ -373,6 +374,7 @@ void look_route_names(const VertexDecl &decl) {
 // Once per frame, at the first name draw: the layer cleared, and the names depth filled from the world depth.
 bool begin_names_layer() {
     replay_flush();   // (spells' haze steps held: distort_replay.inl)
+    if (!backbuffer_) return false;   // (a Reset that failed)
     if (names_drawn_) return true;
     if (names_failed_) return false;
     const UINT w=backbuffer_->width(), h=backbuffer_->height();
@@ -447,6 +449,7 @@ Microsoft::WRL::ComPtr<IDirect3DTexture8> body_layer_;
 SceneryTarget body_target_{};
 bool body_drawn_=false;
 bool open_body_layer() {
+    if (!backbuffer_) return false;   // (a Reset that failed)
     if (body_drawn_) return true;
     const UINT w=backbuffer_->width(), h=backbuffer_->height();
     if (!distortion_texture(body_layer_,w,h,D3DFMT_A8R8G8B8)) return false;

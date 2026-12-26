@@ -587,7 +587,9 @@ namespace xi12::native
 		}
 
 		// ---- device-level queries ---------------------------------------------------------------------------------
-		HRESULT STDMETHODCALLTYPE TestCooperativeLevel() override { return D3D_OK; }
+		// A Reset that failed left no back buffer: another is asked for, as Direct3D 8 does. (Not on a lost graphics card: a game
+		// that obeys would Reset without end.)
+		HRESULT STDMETHODCALLTYPE TestCooperativeLevel() override { return backbuffer_ ? D3D_OK : r_.lost() ? D3DERR_DEVICELOST : D3DERR_DEVICENOTRESET; }
 		UINT STDMETHODCALLTYPE GetAvailableTextureMem() override { return 0x7FF00000; }
 		HRESULT STDMETHODCALLTYPE ResourceManagerDiscardBytes(DWORD) override { return D3D_OK; }
 		HRESULT STDMETHODCALLTYPE GetDirect3D(IDirect3D8 **pp) override
@@ -739,10 +741,16 @@ namespace xi12::native
 			pp_ = n;
 			*pp = n;
 			// (Either failing, on a lost device for one, leaves no back buffer: Present and GetBackBuffer then say so.)
-			if ((n.BackBufferWidth != r_.width || n.BackBufferHeight != r_.height) && !r_.resize(n.BackBufferWidth, n.BackBufferHeight))
+			const bool sized = (n.BackBufferWidth == r_.width && n.BackBufferHeight == r_.height) || r_.resize(n.BackBufferWidth, n.BackBufferHeight);
+			if (!sized || !make_swap_images())
+			{
+				static int failures = 0;
+				if (failures++ < 10)
+					log("native: Reset to %ux%u failed (%s; the graphics card's state 0x%08X): there is no picture until the game resets it again. "
+						"If it stays so, close the game with /shutdown and start it again", n.BackBufferWidth, n.BackBufferHeight,
+						sized ? "its pictures could not be made" : "the window's picture kept its old size", r_.dev->GetDeviceRemovedReason());
 				return D3DERR_DRIVERINTERNALERROR;
-			if (!make_swap_images())
-				return D3DERR_DRIVERINTERNALERROR;
+			}
 			reset_state();
 			log("native: Reset to %ux%u", n.BackBufferWidth, n.BackBufferHeight);
 			shutdown_diagnostics::checkpoint("reset-complete");
@@ -760,8 +768,21 @@ namespace xi12::native
 			// Close at the frame boundary too, rather than holding its file until another effect appears.
 			if(element_census_file && r_.frame>=element_census_last) { fclose(element_census_file); element_census_file=nullptr; }
 #endif
-			if (!backbuffer_)
-				return D3DERR_DEVICELOST;   // a Reset that failed
+			if (!backbuffer_)   // a Reset that failed: nothing to show
+			{
+				// What was recorded still goes to the card (its upload memory is free again only then), and the game keeps its
+				// speed: XIris holds the only frame limit. With no limit set, the screen's: no Present waits here.
+				r_.submit();
+				FrameLimit limit;
+				limit.setting = look_.fps_limit ? look_.fps_limit : 1; limit.background = look_.fps_background;
+				long player = -1;
+				uint32_t index = 0;
+				const uintptr_t entity = environment_installed_ ? environment_.local_entity(&index) : 0;
+				if (entity) player = long(index);
+				limit.in_world = environment_installed_ && environment_.in_world(entity);
+				game_time_.frame(limit, r_.hwnd, player, entity, look_.cutscene_speed);
+				return D3DERR_DEVICELOST;
+			}
 			replay_flush();   // (spells' haze steps held: distort_replay.inl)
 			draw_panel();
 			flush_ui();
