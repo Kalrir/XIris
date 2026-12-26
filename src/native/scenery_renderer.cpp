@@ -768,20 +768,20 @@ const SceneryRenderer::AssetBuffers *SceneryRenderer::upload(const std::shared_p
     return &assets_.emplace(asset.get(),std::move(cache)).first->second;
 }
 // A map of the zone's as a texture, 32 bits a texel or two (`fill` writes each row): made anew when its generation
-// changes. False: none, or it could not be made.
+// changes. False: none, or it could not be made (short of memory: tried again some ten seconds later).
 bool SceneryRenderer::map_upload(MapTexture &t,uint64_t generation,int width,int height,DXGI_FORMAT format,const std::function<void(uint32_t *row,UINT y)> &fill) {
-    if(t.generation==generation) return t.srv!=UINT_MAX;
-    map_release(t); t.generation=generation;
+    if(t.generation==generation && (t.srv!=UINT_MAX || r_->frame<t.retry)) return t.srv!=UINT_MAX;
+    map_release(t); t.generation=generation; t.retry=UINT64_MAX;
     if(width<=0 || height<=0) return false;
     D3D12_HEAP_PROPERTIES heap{}; heap.Type=D3D12_HEAP_TYPE_DEFAULT;
     D3D12_RESOURCE_DESC desc{}; desc.Dimension=D3D12_RESOURCE_DIMENSION_TEXTURE2D; desc.Width=UINT64(width); desc.Height=UINT(height);
     desc.DepthOrArraySize=1; desc.MipLevels=1; desc.Format=format; desc.SampleDesc.Count=1;
     D3D12_PLACED_SUBRESOURCE_FOOTPRINT foot{}; UINT rows=0; UINT64 row_bytes=0,total=0;
     r_->dev->GetCopyableFootprints(&desc,0,1,0,&foot,&rows,&row_bytes,&total);
-    if(FAILED(r_->dev->CreateCommittedResource(&heap,D3D12_HEAP_FLAG_NONE,&desc,D3D12_RESOURCE_STATE_COPY_DEST,nullptr,IID_PPV_ARGS(&t.res)))) return false;
+    if(FAILED(r_->dev->CreateCommittedResource(&heap,D3D12_HEAP_FLAG_NONE,&desc,D3D12_RESOURCE_STATE_COPY_DEST,nullptr,IID_PPV_ARGS(&t.res)))) { t.retry=r_->frame+600; return false; }
     const UploadAlloc up=r_->upload(total,D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT);
     const UINT srv=up.cpu ? r_->srv_cpu.alloc() : UINT_MAX;
-    if(srv==UINT_MAX) { r_->release_later(t.res.Detach()); return false; }
+    if(srv==UINT_MAX) { r_->release_later(t.res.Detach()); if(up.cpu) t.retry=r_->frame+600; return false; }   // (larger than the upload ring: never)
     r_->ensure_open();   // (a large piece from a full ring ended the list: the copy goes in a new one)
     for(UINT y=0;y<rows;++y) fill(reinterpret_cast<uint32_t *>(up.cpu+foot.Offset+UINT64(foot.Footprint.RowPitch)*y),y);
     D3D12_TEXTURE_COPY_LOCATION to{},from{};
@@ -1021,6 +1021,10 @@ bool SceneryRenderer::render(const SceneRegistry &scene,const SceneryTarget &tar
     // Our own water's: two 32 bits a unit square (the level's bits, and the upper water's or, off the water, the shore's). The game's sea sheets': the
     // height over each 4 units' square, and how much of the sheet shows there (WaterSheets).
     const WaterMap &map=scene.water_map; const WaterSheets &sheets=scene.water_sheets;
+    // Textures of a map that is gone go too: a zone without water and Lighting Off never ask for another, and kept the last
+    // sea's. By the map alone, not by what this pass draws: in the headset a view without our light comes before the eyes.
+    if(map.empty() || water_tex_.generation!=scene.water_generation) { map_release(water_tex_); map_release(inside_tex_); }
+    if(map.empty() || sheets_tex_.generation!=scene.water_sheets_generation) map_release(sheets_tex_);
     const bool wet=sun_own_ && water_on_ && !map.empty() && map_upload(water_tex_,scene.water_generation,map.width,map.height,DXGI_FORMAT_R32G32_UINT,[&](uint32_t *row,UINT y) {
         for(size_t x=0,i=size_t(y)*map.width;x<size_t(map.width);++x,++i) {
             memcpy(row+2*x,&map.level[i],4);
