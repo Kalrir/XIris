@@ -466,6 +466,7 @@ namespace xi12::native
 		std::vector<std::vector<uint8_t>> shadow;   // CPU copy per subresource (face * levels + level)
 		std::vector<uint8_t> dirty;                  // per subresource: CPU copy newer than the GPU
 		bool any_dirty = false;
+		bool card_newer = false;                     // a copy made on the card alone wrote it: its CPU copy is older
 		UINT srv = UINT(-1);                         // index in Renderer::srv_cpu
 		std::vector<UINT> rtv;                       // per subresource, lazily
 		UINT dsv = UINT(-1);
@@ -496,7 +497,8 @@ namespace xi12::native
 		bool reback(Device *d, UINT w, UINT h, bool as_float = false);
 		bool wide() const { return res && res->GetDesc().Format == DXGI_FORMAT_R16G16B16A16_FLOAT; }
 		void upload_dirty(Device *d);                // CPU copy -> GPU for dirty subresources (on the open list)
-		void readback(Device *d, UINT subresource);  // GPU -> CPU copy (waits for the GPU)
+		// GPU -> CPU copy (waits for the GPU). False: not read (no memory for it), the CPU copy is as it was.
+		bool readback(Device *d, UINT subresource);
 		D3D12_CPU_DESCRIPTOR_HANDLE rtv_handle(Device *d, UINT subresource);
 		D3D12_CPU_DESCRIPTOR_HANDLE dsv_handle(Device *d);
 	};
