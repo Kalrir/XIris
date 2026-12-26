@@ -191,6 +191,7 @@ namespace xi12::native
 		// slices and the list stays (stats_upload_slices), a larger one submits the list and opens the next, with
 		// nothing bound (stats_upload_ends): a pass takes its room before it binds, or looks at `epoch` after.
 		UploadAlloc upload(UINT64 size, UINT64 align);
+		UINT64 upload_most() const { return ring_size_; }   // no larger piece ever fits
 		uint64_t stats_upload_waits = 0, stats_upload_slices = 0, stats_upload_ends = 0;
 		// Room for `bytes` more uploads without a submission: submits and waits for older work only when the ring is
 		// fuller than that. For a caller that has just pushed a large burst, at a point where a submission is safe.
