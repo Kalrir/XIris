@@ -469,7 +469,7 @@ std::vector<Row> bounce(const C &c) {
         state(zone_line(c)),
         slider("glow_light", "Avatar & Monster Glow", 0, 100, PCT, 100, "Controls how much of the original glow is retained on "
             "avatars, certain trusts and monsters. At 0%, these creatures receive normal XIris lighting; other "
-            "characters are unaffected."),
+            "characters are unaffected.").off(b),
     };
 }
 
@@ -500,7 +500,8 @@ std::vector<Row> lamps(const C &c) {
             "walls."),
         toggle("lamps_body", "Illuminated Lanterns", "Makes lantern glass glow evenly from within, including surfaces facing away from the light.").indent(1).off(off),
         toggle("lamps_all", "All Lamps in View", "Allows up to 512 lamps within range to illuminate the scene instead of the "
-            "nearest 32. Useful in areas with many lights, but may reduce performance.").indent(1).off(off),
+            "nearest 32. Useful in areas with many lights, but may reduce performance.").indent(1)
+            .off(off && !(c.on("sun_bounce") && c.num("bounce_lamp_strength") > 0)),   // (GI's lamps go by it too)
         slider("lamp_strength", "Lamp Intensity", 0, 300, PCT, 100, "Adjusts the brightness of environmental lights. 100% is "
             "their normal strength.").indent(1).off(off),
         slider("lamp_reach", "Lamp Range", 100, 400, PCT, 100, "Controls how far environmental lights reach. Higher values "

@@ -4,6 +4,7 @@
 #include "vr/vr_settings.hpp"
 #include "panel/panel_rows.hpp"
 #include "helper_start_note.hpp"
+#include <algorithm>
 #include <windows.h>
 #include <cmath>
 #include <cstddef>
@@ -1721,6 +1722,54 @@ int main() {
         game.sun = 0;
         look_always_on(game);
         CHECK(game.sun_own == 0 && look_effective(game).sun_cutouts == 0);   // (Lighting Off: nothing of ours)
+    }
+    {   // The panel's greying (panel_rows.cpp) and look_effective say the same of every row, in each lighting mode with its
+        // switches on and off: a row that can be moved changes what the frame uses, and one that is greyed does not, if
+        // look_effective ever sets its value aside. (Values it always passes on, and the diagnostics, which switch on what
+        // they need, have nothing to compare.)
+        using namespace xi12::panel;
+        struct Seen { std::string state; bool off, acts; };
+        std::map<std::string, std::vector<Seen>> seen;
+        for (int mode = 0; mode < 4; ++mode)
+            for (unsigned on = 0; on < 128; ++on) {
+                LookOptions o = look_start();
+                o.sun = mode != 0, o.sun_maps = mode == 1, o.traced = mode == 3, o.dlss = DlssQuality;
+                o.sun_own = on & 1, o.sun_bounce = on >> 1 & 1, o.lamps_own = on >> 2 & 1, o.ao = on >> 3 & 1;
+                o.bounce_lamp_strength = on & 16 ? 1.f : 0.f, o.cel = on >> 5 & 1, o.ambient = on >> 6 & 1, o.ambient_level = 0.5f;
+                const auto used = [](LookOptions x) { look_always_on(x); return look_effective(x); };   // (as the frame does)
+                Values v = {{"ready", "1"}};
+                for (const LookSetting &s : kLookSettings)
+                    if (s.key && (s.u || s.f)) v[s.key] = s.u ? std::to_string(o.*s.u) : std::to_string(o.*s.f);
+                std::map<std::string, Row> shown;
+                for (const auto &page : all_rows(v)) for (const Row &r : page) if (!r.key.empty()) shown[r.key] = r;
+                for (const LookSetting &s : kLookSettings) {
+                    const auto r = s.key && (s.u || s.f) ? shown.find(s.key) : shown.end();
+                    if (r == shown.end() || r->second.check) continue;
+                    if (mode == 3 && !r->second.why.empty()) continue;   // (path tracing never reads it, and the row says so)
+                    LookOptions a = o, b = o;
+                    if (s.u) a.*s.u = 0, b.*s.u = 1; else a.*s.f = s.lo, b.*s.f = s.hi;
+                    const LookOptions x = used(a), y = used(b);
+                    seen[s.key].push_back({"mode " + std::to_string(mode) + ", switches " + std::to_string(on), r->second.off,
+                                           s.u ? x.*s.u != y.*s.u : x.*s.f != y.*s.f});
+                }
+            }
+        for (const char *key : {"halos", "lamps_all", "glow_light", "lamps_body", "min_light", "ao", "night"}) {
+            const auto found = seen.find(key);   // (these are set aside somewhere: greyed alone, the frame would go on using them)
+            const bool aside = found != seen.end() && std::any_of(found->second.begin(), found->second.end(), [](const Seen &s) { return !s.acts; });
+            if (!aside) std::printf("panel row %s: never set aside by look_effective\n", key);
+            CHECK(aside);
+        }
+        for (const auto &[key, all] : seen) {
+            bool set_aside = false;
+            for (const Seen &s : all) set_aside |= !s.acts;
+            for (const Seen &s : all) {
+                // (Shadow Strength with Lighting Off: kept as it is, with no shadow to scale)
+                const bool agree = s.off ? !s.acts || !set_aside || (key == "sun_strength" && !s.state.compare(0, 6, "mode 0")) : s.acts;
+                if (!agree) std::printf("panel row %s, %s: %s, but look_effective %s it\n", key.c_str(), s.state.c_str(),
+                                        s.off ? "greyed" : "live", s.acts ? "keeps" : "sets aside");
+                CHECK(agree);
+            }
+        }
     }
     {   // The settings' table (look_settings.hpp): every setting has every part it needs. Its typed command takes its words
         // with a value in its range (a switch's two words) and sets it, and refuses one outside; its xiris.ini key sets it, and

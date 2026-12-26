@@ -788,7 +788,9 @@ inline LookOptions look_effective(const LookOptions &o) {
     } else e.sun_strength = 1.f;   // with our own light, Shadow darkness sets the shade (strength would split it in two)
     if (e.sun_rock == RockFlat) e.rock_soft = 0.f;   // flat lights each face by its own facing: no cut to soften
     if (!e.lamps_own) e.lamps_balls = e.lamps_heat = 0;   // they shape and show our own lamp light
-    if (!e.lamps_own) e.lamps_body = 0;
+    if (!e.lamps_own) { e.lamps_body = 0; e.halos = 0.f; }   // (nor halos round the crystals GI's lamps still hold)
+    if (!e.lamps_own && !(e.sun_bounce && e.bounce_lamp_strength > 0.f)) e.lamps_all = 0;   // no lamps of ours, nor any in GI
+    if (!e.sun_bounce) e.glow_light = 0.f;   // it keeps a share of the light GI takes the place of
     if (!e.sun_bounce && ((e.view >= ViewBounce && e.view <= ViewBounceRays) || e.view == ViewTruth)) e.view = ViewPicture;   // nothing to show
     if (!e.sun || !e.sun_own || !e.sun_bounce) e.lamps_enclosed = e.bounce_ours = 0;   // (the meters tell where no sky is seen)
     // Path tracing starts from our own light's surfaces, the lamps' and the meters (the game's light made ours), with an
