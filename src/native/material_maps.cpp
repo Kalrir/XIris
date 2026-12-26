@@ -161,13 +161,16 @@ void prepare_material_grids(Image &atlas, Device *device) {
 }
 
 void MaterialMaps::open(Renderer &r, const std::wstring &dir) {
-    if (dir == dir_ && tried_)
+    if (dir == dir_ && tried_ && (!open_again_ || GetTickCount64() < open_again_))
         return;
     close(r);
     dir_ = dir;
     tried_ = true;
     std::vector<uint8_t> file;
-    if (!material_read_file(dir + L"\\index.bin", file) || !index_.read(file)) {
+    bool again = false;
+    if (!material_read_file(dir + L"\\index.bin", file, &again) || !index_.read(file)) {
+        if (again)   // (no memory just now, or another program holds it)
+            open_again_ = GetTickCount64() + 10000;
         log("native: material maps: no pack in %s (index.bin missing or unreadable)", narrow(dir.substr(dir.find_last_of(L"\\/") + 1)).c_str());
         return;
     }
@@ -196,6 +199,7 @@ std::string MaterialMaps::state() const {
 void MaterialMaps::begin(Renderer &r, bool active) {
     spent_ = 0;
     frame_ = r.frame;
+    now_ = GetTickCount64();
     const int publish = material_publish(frame_, active, published_, active_);
     MaterialReader::Read got;
     while (publish && (publish < 0 || spent_ < kBudget) && reader_.take(got)) {
@@ -204,15 +208,25 @@ void MaterialMaps::begin(Renderer &r, bool active) {
         Map m;
         if (publish < 0)
             continue;   // (maps off: the file is let go)
-        if (!got.ok || !mat.read(got.file)) {
+        // Not had for a reason that may pass: asked again later, not every frame (MaterialRetry).
+        const auto later = [&](const char *why) {
+            retry_.failed(got.key, now_);
+            if (!retry_said_)
+                log("native: material maps: %s could not be loaded just now (%s); it is tried again later", narrow(material_path(dir_, got.key)).c_str(), why);
+            retry_said_ = true;
+        };
+        if (!got.ok && got.again)
+            later("no memory left, or another program holds the file");
+        else if (!got.ok || !mat.read(got.file)) {
             bad_.insert(got.key);   // (the pack's file is missing or broken: textures that need it draw without)
             if (!failed_++)
                 log("native: material maps: %s missing or unreadable (textures that need it draw without)", narrow(material_path(dir_, got.key)).c_str());
         } else if (!maps_.count(got.key)) {
             if (!upload(r, mat, m)) {
-                bad_.insert(got.key);
+                later("no room on the graphics card");
                 continue;
             }
+            retry_.done(got.key);
             m.used = frame_;
             maps_.emplace(got.key, m);
             spent_ += got.file.size();
@@ -265,8 +279,8 @@ bool MaterialMaps::prepare(Renderer &r, Image &image, D3D12_CPU_DESCRIPTOR_HANDL
     auto found = maps_.find(image.material_map);
     if (found == maps_.end()) {
         if (bad_.count(image.material_map))
-            image.material_state = 1;   // (the pack's file is broken, or the GPU had no room: drawn without)
-        else if (may_read && asked_.insert(image.material_map).second)
+            image.material_state = 1;   // (the pack's file is missing or broken: drawn without)
+        else if (may_read && !retry_.waits(image.material_map, now_) && asked_.insert(image.material_map).second)
             reader_.ask(image.material_map, material_path(dir_, image.material_map));
         return false;
     }
@@ -350,6 +364,9 @@ void MaterialMaps::close(Renderer &r) {
     reader_.stop();
     asked_.clear();
     bad_.clear();
+    retry_.clear();
+    retry_said_ = false;
+    open_again_ = 0;
     for (auto &[key, m] : maps_)
         drop(r, m);
     maps_.clear();

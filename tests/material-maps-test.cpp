@@ -144,6 +144,78 @@ int main() {
         CHECK(!reader.take(r));
         reader.ask(5, (dir / "good.vmat").wstring());   // (left running: the destructor stops it)
     }
+
+    // Fifty files of 4 MB asked for and none taken: the reader stops at what it may hold (one file more at most), goes on
+    // as they are taken, and ends while it waits for room.
+    {
+        std::vector<uint8_t> large{'V', 'M', 'A', 'T'};
+        for (uint32_t v : {1u, 2048u, 1024u, 1u}) put32(large, v);
+        large.resize(20 + 2 * MaterialFile::level_bytes(2048, 1024));
+        put_file("large.vmat", large);
+        MaterialReader reader;
+        const auto full = [&] {
+            for (int tries = 0; reader.held() < MaterialReader::kHeld && tries < 10000; ++tries)
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            std::this_thread::sleep_for(std::chrono::milliseconds(200));   // (time to read more, if it would)
+            return reader.held() >= MaterialReader::kHeld && reader.held() < MaterialReader::kHeld + large.size();
+        };
+        const auto ask = [&] {
+            for (uint64_t k = 0; k < 50; ++k)
+                reader.ask(k, (dir / "large.vmat").wstring());
+        };
+        ask();
+        CHECK(full());
+        MaterialReader::Read r;
+        uint64_t taken = 0;
+        for (int tries = 0; taken < 50 && tries < 20000; ++tries)
+            if (reader.take(r)) {
+                CHECK(r.ok && r.key == taken && r.file.size() == large.size());
+                ++taken;
+            } else
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        CHECK(taken == 50 && !reader.held());
+        ask();
+        CHECK(full());
+        reader.stop();
+        CHECK(!reader.held() && !reader.take(r));
+    }
+
+    // Why a file could not be had: another program holding it passes; a missing or a broken one does not. What passes is
+    // asked for again ten seconds later, then after twice as long each time, to 320 seconds.
+    {
+        std::vector<uint8_t> bytes;
+        bool again = true;
+        CHECK(!material_read_file((dir / "missing.vmat").wstring(), bytes, &again) && !again);
+        const HANDLE other = CreateFileW((dir / "good.vmat").c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+        CHECK(other != INVALID_HANDLE_VALUE);
+        CHECK(!material_read_file((dir / "good.vmat").wstring(), bytes, &again) && again);
+        MaterialReader reader;
+        MaterialReader::Read r;
+        const auto one = [&](const char *name) {
+            reader.ask(1, (dir / name).wstring());
+            for (int tries = 0; tries < 5000; ++tries, std::this_thread::sleep_for(std::chrono::milliseconds(1)))
+                if (reader.take(r))
+                    return true;
+            return false;
+        };
+        CHECK(one("good.vmat") && !r.ok && r.again);
+        CloseHandle(other);
+        CHECK(one("good.vmat") && r.ok && !r.again);
+        CHECK(one("broken.vmat") && !r.ok && !r.again && r.file.empty());
+        CHECK(one("missing.vmat") && !r.ok && !r.again);
+
+        MaterialRetry retry;
+        CHECK(!retry.waits(1, 0));
+        retry.failed(1, 1000);
+        CHECK(retry.waits(1, 1000) && retry.waits(1, 10999) && !retry.waits(1, 11000) && !retry.waits(2, 1000));
+        retry.failed(1, 11000);
+        CHECK(retry.waits(1, 30999) && !retry.waits(1, 31000));
+        for (int i = 0; i < 40; ++i)
+            retry.failed(1, 0);
+        CHECK(retry.waits(1, 319999) && !retry.waits(1, 320000));
+        retry.done(1);
+        CHECK(!retry.waits(1, 0));
+    }
     fs::remove_all(dir);
     std::printf("material maps: %u checks passed\n", checks);
     return 0;

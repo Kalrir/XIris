@@ -141,11 +141,17 @@ std::wstring material_path(const std::wstring &dir, uint64_t key) {
     return dir + L"\\maps\\" + std::wstring(k, 2) + L"\\" + k + L".vmat";
 }
 
-bool material_read_file(const std::wstring &path, std::vector<uint8_t> &out) {
+bool material_read_file(const std::wstring &path, std::vector<uint8_t> &out, bool *again) {
+    if (again)
+        *again = false;
     // MSVC's filebuf splits even binary reads into 4095-byte chunks. The first scene needs the whole label table.
     HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
-    if (file == INVALID_HANDLE_VALUE)
+    if (file == INVALID_HANDLE_VALUE) {
+        const DWORD why = GetLastError();
+        if (again)
+            *again = why != ERROR_FILE_NOT_FOUND && why != ERROR_PATH_NOT_FOUND;
         return false;
+    }
     LARGE_INTEGER size;
     bool ok = false;
     if (GetFileSizeEx(file, &size) && size.QuadPart > 0 && size.QuadPart <= (64ll << 20)) {
@@ -155,6 +161,8 @@ bool material_read_file(const std::wstring &path, std::vector<uint8_t> &out) {
             ok = ReadFile(file, out.data(), size.LowPart, &got, nullptr) && got == size.LowPart;
         } catch (const std::bad_alloc &) {   // (the 32-bit game's address space)
         }
+        if (again)
+            *again = !ok;
     }
     CloseHandle(file);
     return ok;
@@ -164,8 +172,21 @@ MaterialReader::Read MaterialReader::read(const Ask &a) {
     Read r;
     r.key = a.key;
     MaterialFile mat;
-    r.ok = material_read_file(a.path, r.file) && mat.read(r.file);
+    r.ok = material_read_file(a.path, r.file, &r.again) && mat.read(r.file);
+    if (!r.ok)
+        std::vector<uint8_t>().swap(r.file);   // (nobody reads what is left of it)
     return r;
+}
+
+void MaterialRetry::failed(uint64_t key, uint64_t now_ms) {
+    Later &l = later_[key];
+    l.at = now_ms + (10000ull << (std::min)(l.times, 5u));
+    ++l.times;
+}
+
+bool MaterialRetry::waits(uint64_t key, uint64_t now_ms) const {
+    const auto found = later_.find(key);
+    return found != later_.end() && now_ms < found->second.at;
 }
 
 void MaterialReader::ask(uint64_t key, std::wstring path) {
@@ -175,7 +196,14 @@ void MaterialReader::ask(uint64_t key, std::wstring path) {
         try {
             thread_ = std::thread([this] { run(); });
         } catch (const std::system_error &) {   // (no thread to be had: read here, in the frame, as before)
-            read_.push_back(read({key, std::move(path)}));
+            Read r;
+            r.key = key;
+            if (held_ < kHeld)
+                r = read({key, std::move(path)});
+            else   // (as much read as it holds: asked again later)
+                r.again = true;
+            held_ += r.file.size();
+            read_.push_back(std::move(r));
             return;
         }
     }
@@ -189,13 +217,20 @@ bool MaterialReader::take(Read &out) {
         return false;
     out = std::move(read_.front());
     read_.pop_front();
+    held_ -= out.file.size();
+    wake_.notify_one();   // (it may be waiting for the room)
     return true;
+}
+
+size_t MaterialReader::held() {
+    std::lock_guard lock(mutex_);
+    return held_;
 }
 
 void MaterialReader::run() {
     std::unique_lock lock(mutex_);
     for (;;) {
-        wake_.wait(lock, [this] { return stop_ || !asked_.empty(); });
+        wake_.wait(lock, [this] { return stop_ || (!asked_.empty() && held_ < kHeld); });
         if (stop_)
             return;
         const Ask a = std::move(asked_.front());
@@ -203,6 +238,7 @@ void MaterialReader::run() {
         lock.unlock();
         Read r = read(a);
         lock.lock();
+        held_ += r.file.size();
         read_.push_back(std::move(r));
     }
 }
@@ -228,5 +264,6 @@ void MaterialReader::stop() {
     std::lock_guard lock(mutex_);
     asked_.clear();
     read_.clear();
+    held_ = 0;
 }
 } // namespace xi12::native
