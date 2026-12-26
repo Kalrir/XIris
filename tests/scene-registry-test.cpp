@@ -13,6 +13,7 @@
 #include "cpu_deform.hpp"
 #endif
 #include "scene_view_query.hpp"
+#include "scene_wind.hpp"
 #include "vr_sky_card.hpp"
 #include "effect_texcoords.hpp"
 #include "effect_coordinates.hpp"
@@ -299,6 +300,14 @@ int main(int argc,char **argv) {
         CHECK(scenery_texture_ready(0x60,w));                               // cannot be read
         SceneryLayout l{}; l.instance=4; uint64_t textures=1;
         CHECK(scenery_asset_revision_guarded(0x60,w,l,textures,false)==0 && textures==0);
+        // ... and the wind takes such a model for one that does not sway.
+        WindCasterLayout sway{}; w.cutout.asset_kind=0; sway.asset_wind=4;
+        uint32_t model[2]{2,1};
+        CHECK(wind_sways(uintptr_t(model),w,sway));
+        model[1]=0; CHECK(!wind_sways(uintptr_t(model),w,sway));
+        model[0]=1; model[1]=1; CHECK(!wind_sways(uintptr_t(model),w,sway));
+        if(void *freed=VirtualAlloc(nullptr,4096,MEM_RESERVE,PAGE_NOACCESS)) { CHECK(!wind_sways(uintptr_t(freed),w,sway)); VirtualFree(freed,0,MEM_RELEASE); }
+        CHECK(!wind_sways(0,w,sway));
         SceneRegistry r; r.layout.placement_step=1; r.layout.pool_step=16;
         ZoneLight light{}; light.player=1; light.renderer=0x60;
         CHECK(!r.begin_guarded(&light,1) && r.read_faults==1 && !r.in_world);

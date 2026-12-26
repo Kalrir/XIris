@@ -2763,7 +2763,7 @@ namespace xi12::native
             HitchScope hitch_snapshot(g_hitch.snapshot);
             scene_wind_.hold(look_used_.view==ViewTruth);   // (the true picture adds its frames up: the wind stands still)
             scene_wind_.prepare_scene(light,previous_picture_);
-			{ HitchScope hitch(g_hitch.registry); s.registry.begin_guarded(&light,r_.frame); } s.snapshot_frame=r_.frame;
+			{ HitchScope hitch(g_hitch.registry); if(!s.registry.begin_guarded(&light,r_.frame)) scene_wind_.forget(); } s.snapshot_frame=r_.frame;
 #ifdef XI12_SCENE_DEBUG
             // Loading-frame evidence only: three same-frame pairs after each full resource snapshot.
             // Synchronous image readbacks are deliberately excluded from cost runs.

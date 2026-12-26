@@ -122,7 +122,7 @@ void SceneWind::prepare(uintptr_t renderer, const std::vector<uintptr_t> &placem
             if (rd<uint8_t>(placement + layout_.placement_active) <= 1 || (!initialized && !initialize_))
                 continue;
             const auto asset = rd<uintptr_t>(placement + layout_.placement_lod);
-            if (!asset || rd<uint32_t>(asset + layout_.cutout.asset_kind) != 2 || !rd<uint32_t>(asset + wind_.asset_wind))
+            if (!wind_sways(asset, layout_, wind_))
                 continue;
             if (!initialized) {
                 // The added off-camera initializations never call rand().
