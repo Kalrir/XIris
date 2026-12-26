@@ -244,6 +244,11 @@ struct LookOptions {
     // The air, with light shafts or ground mist: `air_fog` (0 to 1) lets the air's thickness follow the game's fog range
     // (thick on a foggy day, thin on a clear one); 0: the same air everywhere, as before.
     float air_fog = 0.f;
+    // (local zonecull weather) The weather's own effects: `weather_fx` all of them (wet ground, rain, snow, lightning, the air
+    // by the weather), and how much rain falls, how much snow, and how strong lightning's flashes and bolts are (0 to 1).
+    uint32_t weather_fx = 1;
+    // (step 3) `weather_wind`: the leaves and dust a strong wind carries, and how far trees bend in it.
+    float weather_rain = 1.f, weather_snow = 1.f, weather_lightning = 1.f, weather_wind = 1.f;
     // Contact shading (ambient occlusion), with our own sun light:
     // corners, creases and the ground at a character's feet lose `ao_strength` (0 to 1) of their light other than the
     // sun's and the lamps', by how closed-in they are within `ao_radius` units (0.25 to 4). `ao_view`: the shading
@@ -266,7 +271,7 @@ struct LookOptions {
     uint32_t traced_view = 0;
     // ... `traced_lamps`: how many lamps and torches a pixel picks at random each frame, by how much each would give (0:
     // a ray to every lamp in reach, as today's lamp pass; 1 or 2: the cost no longer grows with the lamps). `traced_preset`:
-    // Ray Reconstruction's model (0 NVIDIA's default, 1 D, 2 E, 3 F). E at first: NVIDIA's default (F) drops about half of
+    // Ray Reconstruction's model (0 NVIDIA's default, 1 D, 2 E, 3 F), or our own grain remover, then DLSS: 4 with its model K (fastest), 5 with M (smoother edges on what moves). E at first: NVIDIA's default (F) drops about half of
     // the night's small stars, whole patches of sky at a time, where E keeps them, with the same grain.
     uint32_t traced_lamps = 1, traced_preset = 2;
     // ... surface shine: our scenery mirrors what is around it, by `traced_shine` (0: matte, as the game draws it; to 1:
@@ -479,7 +484,7 @@ inline constexpr LookSetting kLookSettings[] = {
     look_number("ambient_level", "ambient level", "native.ambient_level", &LookOptions::ambient_level, 0, 1),
     look_switch("smooth_text", "aniso text", "native.smooth_text", &LookOptions::smooth_text).whole(),   // (no row: Diagnostics' Paste a Setting)
     look_number("sun_tilt", "sun tilt", "native.rt_sun_tilt", &LookOptions::sun_tilt, -45, 45),   // (the slider: 0 to 45)
-    look_number("night", "night", "native.night", &LookOptions::night, 0, 1),
+    look_number("night", "night", "native.night", &LookOptions::night, -0.5f, 1),   // (local: as xiris-night-patch.py)
     look_number("mist", "mist", "native.mist", &LookOptions::mist, 0, 1),
     look_number("bounce_lamp_strength", "bounce lampstrength", "native.rt_bounce_lamp_strength", &LookOptions::bounce_lamp_strength, 0, 3),
     look_switch("lamps_own", "lamps", "native.rt_lamps", &LookOptions::lamps_own),
@@ -519,6 +524,11 @@ inline constexpr LookSetting kLookSettings[] = {
     look_number("traced_rough", "traced rough", "native.rt_traced_rough", &LookOptions::traced_rough, 0.05f, 1),
     look_number("paint_shade", "sun paintshade", "native.rt_paint_shade", &LookOptions::paint_shade, 0, 1),
     look_number("air_fog", "shafts fog", "native.air_fog", &LookOptions::air_fog, 0, 1),
+    look_switch("weather_fx", "weather", "native.weather_fx", &LookOptions::weather_fx),   // (local zonecull weather)
+    look_number("weather_rain", "weather rain", "native.weather_rain", &LookOptions::weather_rain, 0, 1),
+    look_number("weather_snow", "weather snow", "native.weather_snow", &LookOptions::weather_snow, 0, 1),
+    look_number("weather_lightning", "weather lightning", "native.weather_lightning", &LookOptions::weather_lightning, 0, 1),
+    look_number("weather_wind", "weather wind", "native.weather_wind", &LookOptions::weather_wind, 0, 1),
     look_switch("gear_shine", "sun gearshine", "native.gear_shine", &LookOptions::gear_shine),
     look_number("streaks", "shafts streaks", "native.rt_streaks", &LookOptions::streaks, 0, 1),
     look_number("halos", "lamps halos", "native.rt_halos", &LookOptions::halos, 0, 1),

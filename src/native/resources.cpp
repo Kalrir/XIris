@@ -174,6 +174,7 @@ namespace xi12::native
 			sd.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
 			sd.Texture2D.MipLevels = 1;
 			r.dev->CreateShaderResourceView(res, &sd, r.srv_cpu.at(srv));
+			r.srv_cpu.touch(srv);   // (gpu_srv_table_kept)
 		}
 		for (UINT i : rtv)
 			r.rtv_cpu.release(i);
@@ -463,7 +464,7 @@ namespace xi12::native
 				vd.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2D;
 				vd.Texture2D.MipSlice = s % levels;
 			}
-			r.dev->CreateRenderTargetView(res, &vd, r.rtv_cpu.at(rtv[s]));
+			list_thread::views(r.dev)->CreateRenderTargetView(res, &vd, r.rtv_cpu.at(rtv[s]));
 		}
 		return r.rtv_cpu.at(rtv[s]);
 	}
@@ -477,7 +478,7 @@ namespace xi12::native
 			D3D12_DEPTH_STENCIL_VIEW_DESC vd = {};
 			vd.Format = dsv_format(format_info(format).srv);
 			vd.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2D;
-			r.dev->CreateDepthStencilView(res, &vd, r.dsv_cpu.at(dsv));
+			list_thread::views(r.dev)->CreateDepthStencilView(res, &vd, r.dsv_cpu.at(dsv));
 		}
 		return r.dsv_cpu.at(dsv);
 	}

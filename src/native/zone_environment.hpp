@@ -72,6 +72,9 @@ public:
     // The zone's light through the day (zone_light_day): false where it cannot be read (not found, between zones).
     bool zone_day(ZoneLightDay &out) const { return sets_.day && sets_.zone && active_ == this && zone_light_day(*reinterpret_cast<const uint32_t *>(sets_.zone), out); }
     const ZoneLight *light() const { return fresh_ ? &light_ : nullptr; }
+    // (local zonecull weather) The game's weather id now (weather_state.hpp's ids: the word's low byte, as the add-ons
+    // read it; `raw`: the whole 16-bit word), -1 where its read was not found (discover_weather) or could not be read.
+    int weather_id(uint32_t *raw = nullptr) const;
     const PlayerPresence &players() const { return player_; }
     // Your character's entity (0: none) and its index (local_player): the light's centre, Invisible, smooth motion's
     // cutscene help and the spell lights all go by it. `local_index`: the last found, UINT32_MAX before any.
@@ -104,6 +107,7 @@ private:
     ZoneLightSets sets_{};
     const char *sets_reason_ = "the zone environment did not start";
     uint32_t sun_way_ = 0;   // the zone object's sun way (discover_sun_way); 0: not found
+    uintptr_t weather_ = 0;  // (local zonecull weather) the game's weather word (discover_weather); 0: not found
     int staged_want_ = -1, staged_ = -1;
     CelestialFrame celestial_frame_{}, window_{}, recent_{};
     unsigned window_frames_ = 0;

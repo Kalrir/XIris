@@ -63,6 +63,7 @@ class LookLink {
     // The recorder (native.frame_times, once at the renderer's start): each helper starts with XI12_LOOK_TIMES=1, its
     // per-pass timestamps on (look-times.flag beside it writes look-times.csv, a row a hand-off by n).
     void times(bool on) { times_ = on; }
+    const look::FenceRelay &relay() const { return relay_; }   // (zonecull timeline: the relay's QPC stamps)
     // native.fsr_framegen (once at the renderer's start): each helper starts with XI12_FSR_FG set to it, the AMD frame
     // generation version to take (look_fsr.cpp); empty: AMD's loader picks.
     void fsr_framegen(const std::wstring &version) { fsr_framegen_ = version; }
@@ -134,6 +135,8 @@ class LookLink {
     // Its path tracing's (look::PartOff until asked for, PartReady, PartFailed: today's light instead), and why.
     void traced_status(long &state, unsigned &result) const;
     // The frames between two NVIDIA allows on this card (0 until the helper first made frame generation).
+    // (local zonecull weather) The last hand-off whose finished result got the helper's own rain or snow (its low 32 bits).
+    unsigned weather_drawn() const { return control_ ? unsigned(InterlockedCompareExchange(&control_->weather_drawn, 0, 0)) : 0; }
     unsigned between_most() const { return control_ ? unsigned(InterlockedCompareExchange(&control_->between_most, 0, 0)) : 0; }
     // AMD's Ray Regeneration (path tracing's grain with FSR, where asked for): look::PartOff / PartReady / PartFailed.
     long regen_state() const { return control_ ? InterlockedCompareExchange(&control_->regen_state, 0, 0) : look::PartOff; }

@@ -8,6 +8,9 @@
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
+#ifdef XI12_OMM
+#include "look_omm_cs.h"   // look_omm.hlsl, compiled at build time
+#endif
 
 namespace xi12::look {
 namespace {
@@ -21,6 +24,8 @@ constexpr uint64_t kRetry = 120;   // renderer frames before a shape built short
 constexpr uint64_t kUnused = 1800;
 constexpr UINT64 kAlign = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BYTE_ALIGNMENT;
 UINT64 aligned(UINT64 size) { return (size + kAlign - 1) & ~(kAlign - 1); }
+// (local zonecull wx16) An opacity micromap's fineness: each triangle in 4^4 = 256 small ones, 64 bytes a triangle.
+constexpr UINT kLeafLevel = 4;
 }
 
 bool LookScene::fail(const char *what, HRESULT hr) {
@@ -68,6 +73,8 @@ bool LookScene::open(const wchar_t *mapping, ID3D12Device *device, ID3D12Command
     if (GetEnvironmentVariableW(L"XI12_NO_RAYS", no_rays, 4) == 1 && no_rays[0] == L'1')
         rays_ = false;
     maps_wanted_ = !rays_;
+    if (rays_)
+        open_leaf_maps();
     const D3D12_DESCRIPTOR_HEAP_DESC views{D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, kViews, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0};
     if (FAILED(hr = dev_->CreateDescriptorHeap(&views, IID_PPV_ARGS(&heap_))))
         return fail("the scene's views could not be made", hr);
@@ -123,6 +130,7 @@ void LookScene::retire(ComPtr<ID3D12DeviceChild> object) {
 
 void LookScene::retire(Shape &&s) {
     retire(std::move(s.blas));
+    retire(std::move(s.leaf_map));
     retire(std::move(s.source));
     for (auto &t : s.textures)
         retire(std::move(t));
@@ -176,6 +184,129 @@ HRESULT LookScene::unmirror(Pending &asset) {
     return S_OK;
 }
 
+// (local zonecull wx16) The maker of the cut-outs' opacity micromaps, where the card reads them (ray tracing tier 1.2) and its
+// driver takes the programs that ask for them (shader model 6.9). Without it (leaf_maps() false) nothing else changes.
+void LookScene::open_leaf_maps() {
+#ifdef XI12_OMM
+    D3D12_FEATURE_DATA_D3D12_OPTIONS5 o5{};
+    D3D12_FEATURE_DATA_SHADER_MODEL model{D3D_SHADER_MODEL_6_9};
+    wchar_t off[4];   // XI12_NO_OMM=1 at our start: without them, to compare
+    if (FAILED(dev_->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS5, &o5, sizeof o5)) || o5.RaytracingTier < D3D12_RAYTRACING_TIER_1_2 ||
+        FAILED(dev_->CheckFeatureSupport(D3D12_FEATURE_SHADER_MODEL, &model, sizeof model)) || model.HighestShaderModel < D3D_SHADER_MODEL_6_9 ||
+        (GetEnvironmentVariableW(L"XI12_NO_OMM", off, 4) == 1 && off[0] == L'1'))
+        return;
+    D3D12_DESCRIPTOR_RANGE ranges[2] = {{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, UINT_MAX, 0, 1, 0}, {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, UINT_MAX, 0, 2, 0}};
+    D3D12_ROOT_PARAMETER params[4]{};
+    params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+    params[0].Constants.Num32BitValues = 5;
+    params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+    params[1].DescriptorTable = {2, ranges};
+    params[2].ParameterType = params[3].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;
+    params[3].Descriptor.ShaderRegister = 1;
+    D3D12_STATIC_SAMPLER_DESC wrap{};   // (as the sun pass's)
+    wrap.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
+    wrap.AddressU = wrap.AddressV = wrap.AddressW = D3D12_TEXTURE_ADDRESS_MODE_WRAP;
+    wrap.MaxLOD = D3D12_FLOAT32_MAX;
+    D3D12_ROOT_SIGNATURE_DESC rd{};
+    rd.NumParameters = 4;
+    rd.pParameters = params;
+    rd.NumStaticSamplers = 1;
+    rd.pStaticSamplers = &wrap;
+    ComPtr<ID3DBlob> blob, errors;
+    HRESULT hr = D3D12SerializeRootSignature(&rd, D3D_ROOT_SIGNATURE_VERSION_1, &blob, &errors);
+    if (SUCCEEDED(hr))
+        hr = dev_->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&omm_root_));
+    D3D12_COMPUTE_PIPELINE_STATE_DESC d{};
+    d.pRootSignature = omm_root_.Get();
+    d.CS = {kLookOmmCs, sizeof kLookOmmCs};
+    if (SUCCEEDED(hr))
+        hr = dev_->CreateComputePipelineState(&d, IID_PPV_ARGS(&omm_pso_));
+    if (FAILED(hr)) {
+        omm_pso_.Reset();
+        omm_root_.Reset();
+        failed(hr, "opacity micromaps are off: their maker could not be made");
+    }
+#endif
+}
+
+// One cut-out shape's opacity micromap, recorded ahead of its structures (its buffer readable, its views at `views`).
+HRESULT LookScene::make_leaf_map(const rt::AssetSlot &slot, const Views &views, ID3D12GraphicsCommandList4 *list, LeafMap &out) {
+    uint32_t triangles = 0;
+    for (uint32_t i = 0; i < slot.geometry_count; ++i) {
+        out.base.push_back(triangles);
+        triangles += slot.geometry[i].index_count / 3;
+    }
+    if (!triangles)
+        return E_INVALIDARG;
+    constexpr UINT kBytes = 1u << (2 * kLeafLevel) >> 2;   // two bits a small triangle
+    const D3D12_RAYTRACING_OPACITY_MICROMAP_HISTOGRAM_ENTRY all{triangles, kLeafLevel, D3D12_RAYTRACING_OPACITY_MICROMAP_FORMAT_OC1_4_STATE};
+    D3D12_RAYTRACING_OPACITY_MICROMAP_ARRAY_DESC array{};
+    array.NumOmmHistogramEntries = 1;
+    array.pOmmHistogram = &all;
+    D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC build{};
+    build.Inputs.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_OPACITY_MICROMAP_ARRAY;
+    build.Inputs.Flags = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE;
+    build.Inputs.NumDescs = 1;
+    build.Inputs.DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY;
+    build.Inputs.pOpacityMicromapArrayDesc = &array;
+    D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO sizes{};
+    dev_->GetRaytracingAccelerationStructurePrebuildInfo(&build.Inputs, &sizes);
+    if (!sizes.ResultDataMaxSizeInBytes)
+        return E_INVALIDARG;
+    HRESULT hr = buffer(UINT64(triangles) * kBytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON, out.states);   // (promoted on use)
+    if (SUCCEEDED(hr))
+        hr = buffer(UINT64(triangles) * 4, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON, out.indices);
+    if (SUCCEEDED(hr))
+        hr = buffer(UINT64(triangles) * sizeof(D3D12_RAYTRACING_OPACITY_MICROMAP_DESC), D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ, out.descs);
+    if (SUCCEEDED(hr))
+        hr = buffer(aligned(sizes.ResultDataMaxSizeInBytes), D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE, out.result);
+    if (SUCCEEDED(hr))
+        hr = buffer(aligned(sizes.ScratchDataSizeInBytes ? sizes.ScratchDataSizeInBytes : 1), D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON, out.scratch);
+    D3D12_RAYTRACING_OPACITY_MICROMAP_DESC *descs = nullptr;
+    if (SUCCEEDED(hr))
+        hr = out.descs->Map(0, nullptr, reinterpret_cast<void **>(&descs));
+    if (FAILED(hr))
+        return hr;
+    for (uint32_t t = 0; t < triangles; ++t) {
+        D3D12_RAYTRACING_OPACITY_MICROMAP_DESC one{};
+        one.ByteOffset = t * kBytes;
+        one.SubdivisionLevel = kLeafLevel;
+        one.Format = D3D12_RAYTRACING_OPACITY_MICROMAP_FORMAT_OC1_4_STATE;
+        descs[t] = one;
+    }
+    out.descs->Unmap(0, nullptr);
+    ID3D12DescriptorHeap *heaps[] = {heap_.Get()};
+    list->SetDescriptorHeaps(1, heaps);
+    list->SetComputeRootSignature(omm_root_.Get());
+    list->SetPipelineState(omm_pso_.Get());
+    list->SetComputeRootDescriptorTable(1, heap_->GetGPUDescriptorHandleForHeapStart());
+    list->SetComputeRootUnorderedAccessView(2, out.states->GetGPUVirtualAddress());
+    list->SetComputeRootUnorderedAccessView(3, out.indices->GetGPUVirtualAddress());
+    for (uint32_t i = 0; i < slot.geometry_count; ++i)
+        for (uint32_t start = 0, count = slot.geometry[i].index_count / 3; start < count; start += D3D12_CS_DISPATCH_MAX_THREAD_GROUPS_PER_DIMENSION) {
+            const UINT job[5] = {views.first, i, out.base[i], start, kLeafLevel};
+            list->SetComputeRoot32BitConstants(0, 5, job, 0);
+            list->Dispatch(std::min<UINT>(count - start, D3D12_CS_DISPATCH_MAX_THREAD_GROUPS_PER_DIMENSION), 1, 1);
+        }
+    D3D12_RESOURCE_BARRIER b[2]{};
+    for (int k = 0; k < 2; ++k) {
+        b[k].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+        b[k].Transition = {k ? out.indices.Get() : out.states.Get(), D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,
+                           D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE};
+    }
+    list->ResourceBarrier(2, b);
+    array.InputBuffer = out.states->GetGPUVirtualAddress();
+    array.PerOmmDescs = {out.descs->GetGPUVirtualAddress(), sizeof(D3D12_RAYTRACING_OPACITY_MICROMAP_DESC)};
+    build.DestAccelerationStructureData = out.result->GetGPUVirtualAddress();
+    build.ScratchAccelerationStructureData = out.scratch->GetGPUVirtualAddress();
+    list->BuildRaytracingAccelerationStructure(&build, 0, nullptr);
+    D3D12_RESOURCE_BARRIER u{};
+    u.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+    u.UAV.pResource = out.result.Get();
+    list->ResourceBarrier(1, &u);
+    return S_OK;
+}
+
 HRESULT LookScene::build_asset(Pending &asset) {
     const rt::AssetSlot &slot = asset.slot;
     const bool alpha = slot.alpha_test != 0;
@@ -210,9 +341,18 @@ HRESULT LookScene::build_asset(Pending &asset) {
     shape.pose_count = slot.pose_count;
     std::memcpy(shape.bounds, slot.bounds, sizeof shape.bounds);
     shape.parts.assign(slot.geometry, slot.geometry + slot.geometry_count);
+    // What a ray reads of a surface: the buffer (raw), then an alpha-tested shape's textures (its cut-out test), and each
+    // part's place in the buffer (as many views as parts, so a part's entry is the first view's plus its index). An
+    // opaque shape without them (the heap full, or a buffer that is no whole number of words) still blocks. (Made below;
+    // a cut-out's micromap is made through them, so they are written before its list is submitted.)
+    if (alpha || width % 4 == 0)
+        shape.views = take_views(std::max<uint32_t>(1 + (textured ? slot.texture_count : 0), slot.geometry_count));
+    if (alpha && shape.views.first == UINT32_MAX)
+        return failed(E_OUTOFMEMORY, "no room for cut-out shape %u's views (the heap is full)", slot.serial);
     ComPtr<ID3D12Resource> scratch;
     ComPtr<ID3D12CommandAllocator> allocator;
     ComPtr<ID3D12GraphicsCommandList4> list;
+    LeafMap leaves;
     HRESULT hr = S_OK;
     if (rays_) {   // (without rays the shape is kept for the shadow maps alone: no structure)
         // Alpha-tested parts are the ray's candidates (its own cut-out test); the rest is solid.
@@ -237,35 +377,59 @@ HRESULT LookScene::build_asset(Pending &asset) {
         build.Inputs.NumDescs = slot.geometry_count;
         build.Inputs.pGeometryDescs = geometry.data();
         build.Inputs.Flags = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE;
+        hr = dev_->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&allocator));
+        if (SUCCEEDED(hr))
+            hr = dev_->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, allocator.Get(), nullptr, IID_PPV_ARGS(&list));
+        if (FAILED(hr)) {
+            give_back(shape.views);
+            return failed(hr, "shape %u's command list could not be made", slot.serial);
+        }
+        D3D12_RESOURCE_BARRIER t{};
+        t.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+        t.Transition = {asset.source.Get(), D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_STATE_COMMON,
+                        D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE};
+        list->ResourceBarrier(1, &t);
+        // (local zonecull wx16) A cut-out's opacity micromap, one for all its poses (a leaf's picture does not move on it).
+        // Without one (short of memory, refused) the rays test its triangles one by one, as before.
+        std::vector<D3D12_RAYTRACING_GEOMETRY_TRIANGLES_DESC> triangles(slot.geometry_count);
+        std::vector<D3D12_RAYTRACING_GEOMETRY_OMM_LINKAGE_DESC> links(slot.geometry_count);
+        const bool mapped = alpha && omm_pso_ && SUCCEEDED(make_leaf_map(slot, shape.views, list.Get(), leaves));
+        if (mapped) {
+            for (uint32_t i = 0; i < slot.geometry_count; ++i) {
+                triangles[i] = geometry[i].Triangles;
+                links[i].OpacityMicromapIndexBuffer = {leaves.indices->GetGPUVirtualAddress() + UINT64(leaves.base[i]) * 4, 4};
+                links[i].OpacityMicromapIndexFormat = DXGI_FORMAT_R32_UINT;
+                links[i].OpacityMicromapArray = leaves.result->GetGPUVirtualAddress();
+                geometry[i].Type = D3D12_RAYTRACING_GEOMETRY_TYPE_OMM_TRIANGLES;
+                geometry[i].OmmTriangles = {&triangles[i], &links[i]};
+            }
+            build.Inputs.Flags |= D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_ALLOW_DISABLE_OMMS;
+            shape.leaf_map = leaves.result;
+        }
         // One structure per pose, the same size each (only the positions differ), side by side in one buffer; built at
         // once, each with its own share of one scratch buffer.
         D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO sizes{};
         dev_->GetRaytracingAccelerationStructurePrebuildInfo(&build.Inputs, &sizes);
-        if (!sizes.ResultDataMaxSizeInBytes)
+        if (!sizes.ResultDataMaxSizeInBytes) {
+            give_back(shape.views);
             return failed(E_INVALIDARG, "the driver gave shape %u's structure no size (%u parts)", slot.serial, slot.geometry_count);
+        }
         const UINT64 each = aligned(sizes.ResultDataMaxSizeInBytes),
                      each_scratch = aligned(sizes.ScratchDataSizeInBytes ? sizes.ScratchDataSizeInBytes : 1);
         hr = buffer(each * slot.pose_count, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE,
                     shape.blas);
         if (SUCCEEDED(hr))
             hr = buffer(each_scratch * slot.pose_count, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON, scratch);   // promoted on use
-        if (SUCCEEDED(hr))
-            hr = dev_->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&allocator));
-        if (SUCCEEDED(hr))
-            hr = dev_->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, allocator.Get(), nullptr, IID_PPV_ARGS(&list));
-        if (FAILED(hr))
-            return failed(hr, "shape %u's structure (%llu bytes for %u poses) or its command list could not be made", slot.serial,
+        if (FAILED(hr)) {
+            give_back(shape.views);
+            return failed(hr, "shape %u's structure (%llu bytes for %u poses) could not be made", slot.serial,
                           (unsigned long long)(each * slot.pose_count), slot.pose_count);
-        D3D12_RESOURCE_BARRIER t{};
-        t.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-        t.Transition = {asset.source.Get(), D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_STATE_COMMON,
-                        D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE};
-        list->ResourceBarrier(1, &t);
+        }
         shape.poses.resize(slot.pose_count);
         for (uint32_t k = 0; k < slot.pose_count; ++k) {   // pose k: the parts with poses read its block
             for (uint32_t i = 0; i < slot.geometry_count; ++i)
                 if (const rt::Geometry &s = slot.geometry[i]; s.pose_offset)
-                    geometry[i].Triangles.VertexBuffer.StartAddress = base + s.pose_offset + UINT64(k) * s.vertex_count * 12;
+                    (mapped ? triangles[i] : geometry[i].Triangles).VertexBuffer.StartAddress = base + s.pose_offset + UINT64(k) * s.vertex_count * 12;
             build.DestAccelerationStructureData = shape.poses[k] = shape.blas->GetGPUVirtualAddress() + k * each;
             build.ScratchAccelerationStructureData = scratch->GetGPUVirtualAddress() + k * each_scratch;
             list->BuildRaytracingAccelerationStructure(&build, 0, nullptr);
@@ -277,13 +441,6 @@ HRESULT LookScene::build_asset(Pending &asset) {
         std::swap(t.Transition.StateBefore, t.Transition.StateAfter);
         list->ResourceBarrier(1, &t);
     }
-    // What a ray reads of a surface: the buffer (raw), then an alpha-tested shape's textures (its cut-out test), and each
-    // part's place in the buffer (as many views as parts, so a part's entry is the first view's plus its index). An
-    // opaque shape without them (the heap full, or a buffer that is no whole number of words) still blocks.
-    if (alpha || width % 4 == 0)
-        shape.views = take_views(std::max<uint32_t>(1 + (textured ? slot.texture_count : 0), slot.geometry_count));
-    if (alpha && shape.views.first == UINT32_MAX)
-        return failed(E_OUTOFMEMORY, "no room for cut-out shape %u's views (the heap is full)", slot.serial);
     if (shape.views.first != UINT32_MAX) {
         for (uint32_t i = 0; i < slot.geometry_count; ++i) {
             const rt::Geometry &s = slot.geometry[i];
@@ -316,6 +473,10 @@ HRESULT LookScene::build_asset(Pending &asset) {
     if (list) {
         hr = submit(list.Get());
         retire(std::move(scratch));   // only the build reads these
+        retire(std::move(leaves.states));
+        retire(std::move(leaves.indices));
+        retire(std::move(leaves.descs));
+        retire(std::move(leaves.scratch));
         retire(std::move(allocator));
         retire(std::move(list));
     }
@@ -411,7 +572,14 @@ HRESULT LookScene::build_tlas(const rt::FrameSlot &frame, uint64_t completed) {
         if (next_.size() + (sways ? 2 : 1) > rt::max_placements)
             break;   // (the structures are made for max_placements)
         const UINT unseen = p.flags & 2 ? 4 : 0;
-        d.InstanceMask = (sways ? 5 : 0xFF) & ~unseen;
+        // (A plant bent by the weather's wind comes as two placements, flags bits 2 and 3, for the same reason.)
+        const bool still = (p.flags & 4) != 0, blown = (p.flags & 8) != 0;
+        d.InstanceMask = still ? 2 : (sways || blown ? 5 : 7) & ~unseen;
+        // (local zonecull wx16) Bits 8, 16 and 32: the same three for a ray that passes every leaf (SOLID_RAYS,
+        // look_common.hlsli), which then never walks a cut-out's structure at all.
+        const UINT solid = s->alpha ? 0 : 9;
+        if (solid)
+            d.InstanceMask |= d.InstanceMask << 3;
         d.AccelerationStructure = s->poses[p.pose];
         // Which side of a triangle is its front, for bounce light (the sun's rays take either side): the side our raster
         // draws. The game's faces are wound counter-clockwise in their own space as seen from outside (first seen in
@@ -425,6 +593,9 @@ HRESULT LookScene::build_tlas(const rt::FrameSlot &frame, uint64_t completed) {
             d.InstanceID = s->views.first;
             d.InstanceContributionToHitGroupIndex = p.fade < 255 ? p.fade : 255;
             d.Flags = D3D12_RAYTRACING_INSTANCE_FLAG_TRIANGLE_CULL_DISABLE | front;
+            // (A fading one is tested at every triangle: its strength is in the shaders' test, not in its micromap.)
+            if (s->leaf_map && p.fade < 255)
+                d.Flags |= D3D12_RAYTRACING_INSTANCE_FLAG_DISABLE_OMMS;
         } else {   // (bounce light finds its parts by InstanceID)
             d.InstanceID = s->views.first != UINT32_MAX ? s->views.first : no_parts;
             d.Flags = D3D12_RAYTRACING_INSTANCE_FLAG_TRIANGLE_CULL_DISABLE | D3D12_RAYTRACING_INSTANCE_FLAG_FORCE_OPAQUE | front;
@@ -432,8 +603,8 @@ HRESULT LookScene::build_tlas(const rt::FrameSlot &frame, uint64_t completed) {
         next_.push_back(d);
         const uint64_t fill = p.fill | uint64_t(p.fill_light) << 32;
         next_fills_.push_back(fill);
-        if (sways) {
-            d.InstanceMask = 2;
+        if (sways && !still && !blown) {
+            d.InstanceMask = solid ? 2 | 16 : 2;
             d.AccelerationStructure = s->poses[0];
             next_.push_back(d);
             next_fills_.push_back(fill);
@@ -547,6 +718,8 @@ LookScene::MapCasters LookScene::map_casters(const rt::FrameSlot &frame) {
     out->reserve(count);
     for (uint32_t n = 0; n < count; ++n) {
         const rt::Placement &p = frame.placements[n];
+        if (p.flags & 4)
+            continue;   // (a plant without its wind: the light meters' alone)
         const Shape *s = shape(p.asset_serial, frame.frame);
         if (!s || !s->source || p.pose >= s->pose_count || (s->alpha && !p.fade))
             continue;

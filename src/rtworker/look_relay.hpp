@@ -35,6 +35,11 @@ class FenceRelay {
     FenceRelay(const FenceRelay &) = delete;
     FenceRelay &operator=(const FenceRelay &) = delete;
     ~FenceRelay() { stop(); }
+    // zonecull timeline: QueryPerformanceCounter when out fence i was first seen at value v (by this thread, after its
+    // wake-up), and when in fence i was signalled to v from the CPU; 0 when that value is no longer (or not yet) kept.
+    static constexpr unsigned kStamps = 1024;
+    int64_t seen_qpc(unsigned i, uint64_t v) const { return i < 2 ? stamp(seen_[i][v % kStamps], v) : 0; }
+    int64_t signalled_qpc(unsigned i, uint64_t v) const { return i < 2 ? stamp(signalled_[i][v % kStamps], v) : 0; }
     // `out`: our fences (two at most) whose progress goes across, then `tell` is set; `in`: the other side's values (two at
     // most), read whenever `heard` is set, each signalled on its fence once above it. The caller keeps the fences, the
     // values and both events alive until stop(). False when the thread cannot be made.
@@ -77,6 +82,21 @@ class FenceRelay {
     }
 
   private:
+    struct Stamp { volatile LONG64 v = -1, q = 0; };
+    static int64_t stamp(const Stamp &s, uint64_t v) {
+        if (read64(s.v) != v) return 0;
+        const int64_t q = int64_t(read64(s.q));
+        return read64(s.v) == v ? q : 0;
+    }
+    static void put(Stamp (&ring)[kStamps], uint64_t from, uint64_t to, int64_t q) {   // values (from, to]
+        if (to - from > 8) from = to - 8;
+        for (uint64_t v = from + 1; v <= to; ++v) {
+            Stamp &s = ring[v % kStamps];
+            write64(s.v, UINT64_MAX); write64(s.q, uint64_t(q)); write64(s.v, v);
+        }
+    }
+    static int64_t qpc_now() { LARGE_INTEGER q; QueryPerformanceCounter(&q); return q.QuadPart; }
+    Stamp seen_[2][kStamps]{}, signalled_[2][kStamps]{};
     void run() {
         uint64_t sent[2]{}, armed[2]{};
         for (;;) {
@@ -84,6 +104,7 @@ class FenceRelay {
             for (unsigned i = 0; i < n_out_; ++i) {
                 const uint64_t v = out_[i].fence->GetCompletedValue();
                 if (v != sent[i]) {
+                    if (v != UINT64_MAX && v > sent[i]) put(seen_[i], sent[i], v, qpc_now());
                     write64(*out_[i].value, v);
                     sent[i] = v;
                     told = true;
@@ -97,8 +118,10 @@ class FenceRelay {
                 SetEvent(tell_);
             for (unsigned i = 0; i < n_in_; ++i) {
                 const uint64_t v = read64(*in_[i].value);
-                if (v > in_[i].fence->GetCompletedValue())
+                if (const uint64_t had = in_[i].fence->GetCompletedValue(); v > had) {
+                    if (v != UINT64_MAX && had != UINT64_MAX) put(signalled_[i], had, v, qpc_now());
                     in_[i].fence->Signal(v);
+                }
             }
             HANDLE waits[4] = {stop_, heard_, reached_[0], reached_[1]};
             const DWORD woke = WaitForMultipleObjects(2 + n_out_, waits, FALSE, INFINITE);

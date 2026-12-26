@@ -164,6 +164,11 @@ const char *discover_zone_clock_reader(ClientText text, const CelestialClockHook
 // The effects' time of day: a float share of the day (0 to 1) that the clock's producer writes each frame, from the timer
 // or from the clock, and the effect programs read (the lamps' clock tracks among them: lit at night, out by day).
 const char *discover_effect_day(ClientText text, const CelestialClockHooks &arc, uintptr_t &share);
+// (local zonecull weather) The game's weather id: FFXiMain's `mov ax,[weather]; cmp ax,imm16; jb` (the signature the
+// HorizonXI add-ons weatherwatch and GlamourUI read it by, "66 A1 ?? ?? ?? ?? 66 3D ?? ?? 72": the address at +2, the id its
+// low byte). `matches`: the places that hold the pattern; `distinct`: the different addresses they read. The add-ons take
+// the first place's; so does this (its address in the game's data), and the log says how many there were.
+const char *discover_weather(ClientText text, uintptr_t &address, unsigned &matches, unsigned &distinct);
 
 struct PlayerPresence {
     uintptr_t user_handle, control_handle, entries;

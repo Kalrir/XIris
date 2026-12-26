@@ -66,6 +66,8 @@ Old saved settings, settings codes and commands that name these still work and s
 - **Ray Tracing and Path Tracing cost less at the same settings.** On an RTX 5090 at 5120 x 2160 with everything at its
   highest and DLSS Quality, a frame took up to 21 % less time under Ray Tracing and up to 10 % less under Path Tracing.
 - **Crowds gain most:** 32 % less time a frame under Ray Tracing and 20 % under Path Tracing in a busy Jeuno.
+- **Wide outdoor views take less work from the processor.** The sky that water mirrors is redrawn a part at a time, and
+  finding what casts a shadow and what is hidden is shared between processor cores.
 - **Less stutter after a zone change.** The old zone is cleared away in the background, and so is the new one's water map
   made. Enhanced Water Rendering starts a few frames after you arrive.
 - **Loading screens, the title screen and character select follow Max FPS**, up to 1000, instead of 60 (#326). Zone

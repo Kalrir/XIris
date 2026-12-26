@@ -3,22 +3,29 @@
 #include "native.hpp"
 #include "crash_record.hpp"
 #include "driver_keys.hpp"
+#include "list_thread.hpp"   // (local zonecull p8)
 #include "left_models.hpp"
 #include "panel/report.hpp"
+#include "weather_state.hpp"   // (local zonecull weather: weather_name)
 #include "vr_producer.hpp"
 #include "xi.hpp"
 #include <algorithm>
 #include <unordered_map>
 #include <vector>
+#include <cstdlib>   // (local zonecull n1: strtof)
 #include <dxcapi.h>
 
 #pragma comment(lib, "d3d12.lib")
 #pragma comment(lib, "dxgi.lib")
+#pragma comment(lib, "synchronization.lib")   // (local zonecull w1: WaitOnAddress)
 
 namespace xi12::native
 {
 	std::mutex g_alloc_mutex;
 	HitchTimes g_hitch;
+	// (local zonecull n2) the names layer's glyph filter: 0 the sampler's, else pipeline.cpp emit_name_filter's mode
+	static constexpr int kZcNameFilterDefault = 7;   // (area + sharpen 1.5: CPU-notes "Name sharpness: resampling filter")
+	static const char *const kZcNameFilterNames[9] = {"off: the sampler's", "area", "area + sharpen 0.5", "Catmull-Rom", "Lanczos-2", "Lanczos-3", "area + sharpen 1", "area + sharpen 1.5", "Catmull-Rom unstretched"};
 	static long long hitch_now() { LARGE_INTEGER n; QueryPerformanceCounter(&n); return n.QuadPart; }
 	static double hitch_ms(long long ticks)
 	{
@@ -33,6 +40,179 @@ namespace xi12::native
 	// the log (the next line counts the ones left out).
 	void hitch_frame_end(unsigned long long frame, FrameTimes *times)
 	{
+		if (frame % 30 == 0)   // (local zonecull A/B: zc-ab.off beside d3d8.dll; called once per Present in every path)
+		{
+			static const std::wstring ab_path = dll_dir() + L"\\zc-ab.off";
+			const int off = GetFileAttributesW(ab_path.c_str()) != INVALID_FILE_ATTRIBUTES;
+			if (off != zc_ab_off)
+				log("zonecull: local changes %s (frame %llu)", off ? "off" : "on", frame);
+			zc_ab_off = off;
+			static const std::wstring occ_path = dll_dir() + L"\\zc-occ.flag";
+			if (GetFileAttributesW(occ_path.c_str()) != INVALID_FILE_ATTRIBUTES) { DeleteFileW(occ_path.c_str()); zc_occ_request = 1; }
+			static const std::wstring cull_path = dll_dir() + L"\\zc-cull.off";
+			const int cull_off = GetFileAttributesW(cull_path.c_str()) != INVALID_FILE_ATTRIBUTES;
+			if (cull_off != zc_cull_off)
+				log("zonecull: occlusion culling %s (frame %llu)", cull_off ? "off" : "on", frame);
+			zc_cull_off = cull_off;
+			static const std::wstring move_path = dll_dir() + L"\\zc-cullmove.off";
+			const int move_off = GetFileAttributesW(move_path.c_str()) != INVALID_FILE_ATTRIBUTES;
+			if (move_off != zc_cullmove_off)
+				log("zonecull: moving-camera culling %s (frame %llu)", move_off ? "off" : "on", frame);
+			zc_cullmove_off = move_off;
+			static const std::wstring orbit_path = dll_dir() + L"\\zc-orbit.flag";
+			static const std::wstring fast_path = dll_dir() + L"\\zc-orbitfast.flag";
+			const int orbit = GetFileAttributesW(orbit_path.c_str()) == INVALID_FILE_ATTRIBUTES ? 0 : GetFileAttributesW(fast_path.c_str()) != INVALID_FILE_ATTRIBUTES ? 3 : 1;
+			if (orbit != zc_orbit)
+				log("zonecull: test orbit %s (frame %llu)", orbit ? "on" : "off", frame);
+			zc_orbit = orbit;
+			static const std::wstring audit_path = dll_dir() + L"\\zc-audit.flag";
+			if (GetFileAttributesW(audit_path.c_str()) != INVALID_FILE_ATTRIBUTES) zc_audit_request = 1;
+			// (local zonecull p2: native.hpp zc_p2_off)
+			static const struct { const wchar_t *file; const char *name; int bit; } p2[] = {
+				{ L"\\zc-p2sun.off", "sun casters list", 1 }, { L"\\zc-p2cb.off", "constants copy", 4 },
+				{ L"\\zc-p2hiz.off", "occlusion test once per piece", 32 },
+				{ L"\\zc-p3sort.off", "draws grouped by piece", 512 }, { L"\\zc-p3box.off", "occlusion boxes eight corners at once", 1024 },
+				{ L"\\zc-p4call.off", "covered pieces' own routine left out", 2048 },
+				{ L"\\zc-p5area.off", "areas' light once a pool", 4096 },
+				{ L"\\zc-p6split.off", "scenery recorded by two workers", 8192 },
+				{ L"\\zc-p7ui.off", "flat pictures past Ashita", 16384 },
+				{ L"\\zc-p8rec.off", "command lists on their own thread", 32768 },
+				{ L"\\zc-p9skin.off", "bodies skinned together before the frame", 65536 },
+				{ L"\\zc-p10same.off", "same state bound again left out", 131072 },
+				{ L"\\zc-p11vis.off", "characters tested for sight every 4th frame", 262144 },
+				{ L"\\zc-p12queue.off", "submissions on the lists' thread", 524288 },
+				{ L"\\zc-p13sky.off", "sky round the eye one face a frame", 1048576 },
+				{ L"\\zc-p14see.off", "pieces in view tested six planes at once", 2097152 },
+				{ L"\\zc-p15crew.off", "casters and occlusion tests with two helping threads", 4194304 } };
+			static const std::wstring p2_dir = dll_dir();
+			const bool p2_all = GetFileAttributesW((p2_dir + L"\\zc-p2.off").c_str()) != INVALID_FILE_ATTRIBUTES;
+			int p2_bits = 0;
+			for (const auto &f : p2)
+				if (p2_all || GetFileAttributesW((p2_dir + f.file).c_str()) != INVALID_FILE_ATTRIBUTES) p2_bits |= f.bit;
+			for (const auto &f : p2)
+				if ((p2_bits ^ zc_p2_off) & f.bit) log("zonecull: p2 %s %s (frame %llu)", f.name, (p2_bits & f.bit) ? "off" : "on", frame);
+			zc_p2_off = p2_bits;
+			list_thread::enable(!(p2_bits & 32768));   // (local zonecull p8)
+			const int verify = GetFileAttributesW((p2_dir + L"\\zc-sunverify.flag").c_str()) != INVALID_FILE_ATTRIBUTES;
+			if (verify != zc_sun_verify) log("zonecull: p2 sun verify %s (frame %llu)", verify ? "on" : "off", frame);
+			zc_sun_verify = verify;
+			static const std::wstring worker_path = dll_dir() + L"\\zc-worker.off";   // (local zonecull w1)
+			const int worker_off = GetFileAttributesW(worker_path.c_str()) != INVALID_FILE_ATTRIBUTES;
+			if (worker_off != zc_worker_off) log("zonecull: worker %s (frame %llu)", worker_off ? "off" : "on", frame);
+			zc_worker_off = worker_off;
+			static const std::wstring w2_path = dll_dir() + L"\\zc-w2.off", w2a_path = dll_dir() + L"\\zc-w2a.off";   // (local zonecull w2)
+			const int w2a = GetFileAttributesW(w2a_path.c_str()) != INVALID_FILE_ATTRIBUTES;
+			const int w2 = w2a || GetFileAttributesW(w2_path.c_str()) != INVALID_FILE_ATTRIBUTES;
+			if (w2 != zc_w2_off || w2a != zc_w2a_off)
+				log("zonecull: w2 scenery worker %s, texture pre-pass %s (frame %llu)", w2 ? "off" : "on", w2a ? "off" : "on", frame);
+			zc_w2_off = w2;
+			zc_w2a_off = w2a;
+			static const std::wstring w2d_path = dll_dir() + L"\\zc-w2d.off";   // (local zonecull w2d)
+			const int w2d = GetFileAttributesW(w2d_path.c_str()) != INVALID_FILE_ATTRIBUTES;
+			if (w2d != zc_w2d_off) log("zonecull: w2d sun frames on the worker %s (frame %llu)", w2d ? "off" : "on", frame);
+			zc_w2d_off = w2d;
+			static const std::wstring proxy_path = dll_dir() + L"\\zc-proxy.off";   // (local zonecull g1)
+			const int proxy = GetFileAttributesW(proxy_path.c_str()) != INVALID_FILE_ATTRIBUTES;
+			if (proxy != zc_proxy_off) log("zonecull: g1 proxy depth %s (frame %llu)", proxy ? "whole" : "by parts", frame);
+			zc_proxy_off = proxy;
+			static const std::wstring snap_path = dll_dir() + L"\\zc-namesnap.off";   // (local zonecull n1)
+			const int snap = GetFileAttributesW(snap_path.c_str()) != INVALID_FILE_ATTRIBUTES;
+			if (snap != zc_namesnap_off) log("zonecull: n1 names on whole pixels %s (frame %llu)", snap ? "off" : "on", frame);
+			zc_namesnap_off = snap;
+			static const std::wstring frac_path = dll_dir() + L"\\zc-namesnap.frac";   // (test aid: "fx fy")
+			float frac[2] = {0.f, 0.5f};
+			const HANDLE ff = CreateFileW(frac_path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
+			if (ff != INVALID_HANDLE_VALUE) {
+				char text[64] = {}; DWORD got = 0;
+				if (ReadFile(ff, text, sizeof(text) - 1, &got, nullptr) && got) {
+					text[got] = 0;
+					char *end = nullptr;
+					frac[0] = std::strtof(text, &end);
+					frac[1] = end ? std::strtof(end, nullptr) : 0.f;
+					for (float &f : frac) if (!(f >= 0.f && f < 1.f)) f = 0.f;   // (a bad number: 0)
+				}
+				CloseHandle(ff);
+			}
+			if (frac[0] != zc_namesnap_frac[0] || frac[1] != zc_namesnap_frac[1])
+				log("zonecull: n1 names' first vertex at pixel fraction %.3f, %.3f (frame %llu)", frac[0], frac[1], frame);
+			zc_namesnap_frac[0] = frac[0]; zc_namesnap_frac[1] = frac[1];
+			static const std::wstring namelog_path = dll_dir() + L"\\zc-namelog.flag";
+			if (GetFileAttributesW(namelog_path.c_str()) != INVALID_FILE_ATTRIBUTES) { DeleteFileW(namelog_path.c_str()); zc_namelog_request = 1; }
+			static const std::wstring many_path = dll_dir() + L"\\zc-namelog.many";
+			if (GetFileAttributesW(many_path.c_str()) != INVALID_FILE_ATTRIBUTES) { DeleteFileW(many_path.c_str()); zc_namelog_request = 2; }
+			static const std::wstring nohyst_path = dll_dir() + L"\\zc-namesnap.nohyst";
+			const int nohyst = GetFileAttributesW(nohyst_path.c_str()) != INVALID_FILE_ATTRIBUTES;
+			if (nohyst != zc_namesnap_nohyst) log("zonecull: n1 names keep last frame's pixel %s (frame %llu)", nohyst ? "off" : "on", frame);
+			zc_namesnap_nohyst = nohyst;
+			static const std::wstring nf_path = dll_dir() + L"\\zc-namefilter.off";   // (local zonecull n2)
+			static const std::wstring nfm_path = dll_dir() + L"\\zc-namefilter.mode";   // (test aid: one digit)
+			int nf = kZcNameFilterDefault;
+			const HANDLE mf = CreateFileW(nfm_path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
+			if (mf != INVALID_HANDLE_VALUE) {
+				char text[8] = {}; DWORD got = 0;
+				if (ReadFile(mf, text, sizeof(text) - 1, &got, nullptr) && got && text[0] >= '1' && text[0] <= '8') nf = text[0] - '0';
+				CloseHandle(mf);
+			}
+			if (GetFileAttributesW(nf_path.c_str()) != INVALID_FILE_ATTRIBUTES) nf = 0;
+			if (nf != zc_namefilter_mode) log("zonecull: n2 names filter %d (%s) (frame %llu)", nf, kZcNameFilterNames[nf], frame);
+			zc_namefilter_mode = nf;
+			static const std::wstring fd_path = dll_dir() + L"\\zc-fontdump.flag";
+			if (GetFileAttributesW(fd_path.c_str()) != INVALID_FILE_ATTRIBUTES) { DeleteFileW(fd_path.c_str()); zc_fontdump_request = 1; }
+			static const std::wstring gd_path = dll_dir() + L"\\zc-glowdepth.off";   // (local zonecull glowdepth)
+			const int gd = GetFileAttributesW(gd_path.c_str()) != INVALID_FILE_ATTRIBUTES;
+			if (gd != zc_glowdepth_off) log("zonecull: glowdepth glow cards' depth %s (frame %llu)", gd ? "kept (off)" : "dropped (on)", frame);
+			zc_glowdepth_off = gd;
+			if (zc_summary_due(6)) log("zonecull: glowdepth: %llu added effect draws written without depth (%s)", zc_glowdepth_draws, zc_glowdepth_off > 0 ? "off" : "on");
+			static const std::wstring gl_path = dll_dir() + L"\\zc-glowlog.flag";
+			if (GetFileAttributesW(gl_path.c_str()) != INVALID_FILE_ATTRIBUTES) {
+				zc_glowlog_request = 1;
+				const HANDLE gf = CreateFileW(gl_path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
+				if (gf != INVALID_HANDLE_VALUE) { char c = 0; DWORD got = 0; if (ReadFile(gf, &c, 1, &got, nullptr) && got && (c == '2' || c == '3')) zc_glowlog_request = c - '0'; CloseHandle(gf); }
+				DeleteFileW(gl_path.c_str());
+			}
+			// (local zonecull weather) wet surfaces' switch, the weather log, a forced weather id (test aid)
+			static const std::wstring ww_path = dll_dir() + L"\\zc-weather-wet.off", wl_path = dll_dir() + L"\\zc-weather-log.flag",
+				wf_path = dll_dir() + L"\\zc-weather-force.txt";
+			const int ww = GetFileAttributesW(ww_path.c_str()) != INVALID_FILE_ATTRIBUTES, wl = GetFileAttributesW(wl_path.c_str()) != INVALID_FILE_ATTRIBUTES;
+			if (ww != zc_weather_wet_off) log("zonecull: weather wet surfaces %s (frame %llu)", ww ? "off" : "on", frame);
+			if (wl != zc_weather_log) log("zonecull: weather log %s (frame %llu)", wl ? "on" : "off", frame);
+			zc_weather_wet_off = ww; zc_weather_log = wl;
+			{	// (step 2) the falling weather's parts
+				static const std::wstring files[10] = {dll_dir() + L"\\zc-weather-rain.off", dll_dir() + L"\\zc-weather-snow.off", dll_dir() + L"\\zc-weather-flash.off",
+					dll_dir() + L"\\zc-weather-bolt.off", dll_dir() + L"\\zc-weather-curtain.off", dll_dir() + L"\\zc-weather-ripples.off",
+					dll_dir() + L"\\zc-weather-fog.off", dll_dir() + L"\\zc-weather-hidegame.off", dll_dir() + L"\\zc-weather-dust.flag",
+					dll_dir() + L"\\zc-weather-wind.off"};
+				// (all at first, then one each time round: a change is seen within 300 frames, and a look costs one file's asking)
+				static unsigned next = 10;
+				static bool said = false;
+				unsigned parts = zc_weather_parts;
+				for (unsigned i = next == 10 ? 0 : next; i < (next == 10 ? 10 : next + 1); ++i)
+					parts = GetFileAttributesW(files[i].c_str()) != INVALID_FILE_ATTRIBUTES ? parts | 1u << i : parts & ~(1u << i);
+				next = next >= 9 ? 0 : next + 1;
+				if (parts != zc_weather_parts || !said) said = true, log("zonecull: weather parts: rain %s, snow %s, flash %s, bolt %s, curtain %s, ripples %s, fog %s, the game's own %s, lying snow %s, wind %s (frame %llu)",
+					parts & ZcRainOff ? "off" : "on", parts & ZcSnowOff ? "off" : "on", parts & ZcFlashOff ? "off" : "on", parts & ZcBoltOff ? "off" : "on",
+					parts & ZcCurtainOff ? "off" : "on", parts & ZcRipplesOff ? "off" : "on", parts & ZcFogOff ? "off" : "on",
+					parts & ZcHideGameOff ? "left on" : "hidden under ours", parts & ZcDustOn ? "on" : "off", parts & ZcWindOff ? "off" : "on", frame);
+				zc_weather_parts = parts;
+			}
+			int wf = -1;
+			const HANDLE wfh = CreateFileW(wf_path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
+			if (wfh != INVALID_HANDLE_VALUE) {
+				char text[16] = {}; DWORD got = 0;
+				if (ReadFile(wfh, text, sizeof(text) - 1, &got, nullptr) && got) {
+					text[got] = 0;
+					char *end = nullptr;
+					const long id = std::strtol(text, &end, 10);
+					if (end != text && id >= 0 && id <= 19) wf = int(id);
+				}
+				CloseHandle(wfh);
+			}
+			if (wf != zc_weather_force) {
+				if (wf >= 0) log("zonecull: weather forced to %d (%s) (frame %llu)", wf, weather_name(wf), frame);
+				else log("zonecull: weather not forced: the game's (frame %llu)", frame);
+			}
+			zc_weather_force = wf;
+		}
 		if (!g_hitch.on) return;
 		const auto now = hitch_now();
 		const double total = g_hitch.last ? hitch_ms(now - g_hitch.last) : 0;
@@ -60,6 +240,98 @@ namespace xi12::native
 
 	template <class T> static void safe_release(T *&p) { if (p) { p->Release(); p = nullptr; } }
 
+	// ---- (local zonecull w1) the present thread -------------------------------------------------------------------
+	int zc_worker_off = 0;
+	int zc_w2_off = 0, zc_w2a_off = 0;   // (local zonecull w2)
+	int zc_w2d_off = 0;   // (local zonecull w2d)
+	int zc_proxy_off = -1;   // (local zonecull g1; -1 until first read, so the first read logs)
+	int zc_namesnap_off = -1, zc_namelog_request = 0;   // (local zonecull n1; -1 until first read)
+	float zc_namesnap_frac[2] = {0.f, 0.5f};   // (the first quad's left edge on a pixel edge, its middle row on a pixel centre)
+	int zc_namesnap_nohyst = 0;
+	int zc_namefilter_mode = -1, zc_fontdump_request = 0;
+	int zc_glowdepth_off = -1, zc_glowlog_request = 0;
+	int zc_weather_wet_off = -1, zc_weather_log = -1, zc_weather_force = -2;   // (local zonecull weather; -1/-2 until first read, so the first read logs)
+	unsigned zc_weather_parts = 0;
+	unsigned long long zc_glowdepth_draws = 0;   // (local zonecull glowdepth; -1 until first read, so the first read logs)
+	bool zc_summary_due(unsigned site)   // (local zonecull n1: the periodic diagnostics at most once in 5 minutes a site)
+	{
+		static ULONGLONG last[8] = {};
+		if (site >= 8) return false;
+		const ULONGLONG now = GetTickCount64();
+		if (!last[site]) { last[site] = now; return false; }   // (the first summary 5 minutes in)
+		if (now - last[site] < 300000) return false;
+		last[site] = now;
+		return true;
+	}
+
+	DWORD WINAPI Renderer::present_thread_main(void *self)
+	{
+		Renderer &r = *static_cast<Renderer *>(self);
+		LONG seen = r.pt_done_;
+		for (;;)
+		{
+			LONG now;
+			while ((now = r.pt_seq_) == seen)
+				WaitOnAddress(&r.pt_seq_, &seen, sizeof(LONG), INFINITE);
+			if (r.pt_quit_)
+				break;
+			PresentJob &j = r.pjob_;
+			list_thread::passed(j.after);   // (the frame's lists on the queue first)
+			j.q_begin = FrameTimes::qpc_now();
+			j.hr = j.swap->Present(j.sync, j.flags);
+			j.q_end = FrameTimes::qpc_now();
+			seen = now;
+			InterlockedExchange(&r.pt_done_, now);
+			WakeByAddressSingle(const_cast<LONG *>(&r.pt_done_));
+		}
+		return 0;
+	}
+
+	void Renderer::present_gate()
+	{
+		if (!pt_posted_)
+			return;
+		const LONG target = pt_seq_;
+		LONG d = pt_done_;
+		if (d != target)
+		{
+			const long long t0 = hitch_now();
+			while ((d = pt_done_) != target)
+				WaitOnAddress(&pt_done_, &d, sizeof(LONG), INFINITE);
+			const double ms = hitch_ms(hitch_now() - t0);
+			++stats_gate_waits;
+			stats_gate_ms += ms;
+			if (frame_times) frame_times->gate(ms);
+		}
+		pt_posted_ = false;
+		if (frame_times) frame_times->present_qpc(pjob_.frame, pjob_.q_begin, pjob_.q_end);
+		present_finish(pjob_.hr);
+	}
+
+	void Renderer::present_finish(HRESULT hr)
+	{
+		static int failures = 0;
+		if (FAILED(hr) && !lost_ && failures++ < 10)   // (a lost device is said once, in check_removed)
+			log("native: Present failed 0x%08X", hr);
+		check_removed(hr, "Present");
+	}
+
+	void Renderer::present_thread_stop()
+	{
+		present_gate();
+		if (!pt_thread_)
+			return;
+		pt_quit_ = 1;
+		InterlockedIncrement(&pt_seq_);
+		WakeByAddressSingle(const_cast<LONG *>(&pt_seq_));
+		WaitForSingleObject(pt_thread_, 5000);
+		CloseHandle(pt_thread_);
+		pt_thread_ = nullptr;
+		pt_done_ = pt_seq_;   // (a new thread starts from here)
+		pt_quit_ = 0;
+		log("zonecull: present thread stopped (%llu gate waits, %.1f ms in all)", static_cast<unsigned long long>(stats_gate_waits), stats_gate_ms);
+	}
+
 	UINT DescriptorHeapCpu::alloc()
 	{
 		std::lock_guard<std::mutex> lock(g_alloc_mutex);
@@ -67,10 +339,16 @@ namespace xi12::native
 		{
 			const UINT i = free_list.back();
 			free_list.pop_back();
+			if (i < version.size())
+				++version[i];
 			return i;
 		}
 		if (next < capacity)
+		{
+			if (next < version.size())
+				++version[next];
 			return next++;
+		}
 		if (!full_said)
 		{
 			full_said = true;
@@ -84,6 +362,8 @@ namespace xi12::native
 		if (i == UINT(-1))
 			return;
 		std::lock_guard<std::mutex> lock(g_alloc_mutex);
+		if (i < version.size())
+			++version[i];
 		free_list.push_back(i);
 	}
 
@@ -96,6 +376,7 @@ namespace xi12::native
 			return false;
 		h.inc = dev->GetDescriptorHandleIncrementSize(type);
 		h.capacity = n;
+		h.version.assign(n + 1, 0);
 		return true;
 	}
 
@@ -136,6 +417,7 @@ namespace xi12::native
 		if (cfg_int("native.frame_times", 0)) {
 			frame_times = std::make_unique<FrameTimes>(dll_dir());
 			look_link.times(true);   // the helper's per-pass timestamps too (look-times.csv)
+			frame_times->relay(&look_link.relay());   // (zonecull timeline)
 		}
 		// AMD's frame generation version, e.g. "3.1" (default "auto": AMD's loader picks; on a Radeon RX 9000 its newest).
 		if (const std::string fg = cfg("native.fsr_framegen", "auto"); fg != "auto" && !fg.empty() && fg.size() < 16)
@@ -248,6 +530,7 @@ namespace xi12::native
 			for (auto &a : allocators)
 				made = made && SUCCEEDED(dev->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&a)));
 			made = made && SUCCEEDED(dev->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, allocators[0], nullptr, IID_PPV_ARGS(&l))) && SUCCEEDED(l->Close());
+			if (made) list_thread::wrap(l);   // (local zonecull p8)
 		};
 		closed_list(alloc_, list);
 		closed_list(eye_alloc_, eye_list_);
@@ -298,7 +581,10 @@ namespace xi12::native
 		// descriptor heaps
 		D3D12_DESCRIPTOR_HEAP_DESC gd = {};
 		gd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
-		gd.NumDescriptors = srv_cap_ = 262144;
+		gd.NumDescriptors = 262144;
+		srv_cap_ = 262144 - 32768 - 2 * 16384;   // the ring; then 16384 for each scenery worker (local zonecull w2, zc_rec_srv_table);
+		kept_base_ = 262144 - 32768;          // the last 32768 places hold kept tables (gpu_srv_table_kept)
+		kept_cap_ = 32768;
 		gd.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
 		D3D12_DESCRIPTOR_HEAP_DESC sampler_heap = gd;
 		sampler_heap.Type = D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER;
@@ -312,6 +598,9 @@ namespace xi12::native
 		}
 		srv_inc_ = dev->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
 		smp_inc_ = dev->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER);
+		srv_cpu_start_ = srv_cpu.heap->GetCPUDescriptorHandleForHeapStart().ptr;
+		srv_gpu_cpu_start_ = srv_gpu->GetCPUDescriptorHandleForHeapStart().ptr;
+		srv_gpu_gpu_start_ = srv_gpu->GetGPUDescriptorHandleForHeapStart().ptr;
 
 		// null SRVs for unbound stages
 		D3D12_SHADER_RESOURCE_VIEW_DESC nd = {};
@@ -511,15 +800,17 @@ namespace xi12::native
 				QueryPerformanceCounter(&now);
 			} while (now.QuadPart - t0.QuadPart < limit);
 		}
+		list_thread::before_sleep();
 		LookLink::wait(&look_link, fence_, event_, value);
 	}
 
 	bool Renderer::hand_off(look::Slot &slot)
 	{
 		if (frame_times) frame_times->gpu_mark(last_list(), FrameTimes::InputsReady);
+		if (frame_times) frame_times->cpu_handoff_submit();
 		submit();   // the inputs' copies
 		++handoffs_;
-		return look_link.hand_off(queue, slot, fence_value + 1);
+		return look_link.hand_off(list_thread::queue(queue), slot, fence_value + 1);
 	}
 
 	void Renderer::let_go_wait()
@@ -532,11 +823,15 @@ namespace xi12::native
 		// A start that failed before the queue and fence were made has no GPU work to wait for.
 		if (!queue || !fence_)
 			return;
+		if (zc_job_out_ && zc_join_fn_)
+			zc_join_fn_(zc_join_ctx_);   // (local zonecull w2)
+		present_gate();   // (local zonecull w1: the posted Present on the queue first)
 		if (open_)
 			submit();
 		// Present queues work after submit's fence. Include that work before releasing or resizing its buffers.
-		queue->Signal(fence_, ++fence_value);
+		list_thread::queue(queue)->Signal(fence_, ++fence_value);
 		wait(fence_value);
+		list_thread::finish();   // (a lost card's fence says done at once)
 		retire();
 	}
 
@@ -544,7 +839,7 @@ namespace xi12::native
 	{
 		if (open_)
 			return;
-		alloc_index_ = (alloc_index_ + 1) % (headset_ahead ? kAllocators : kFlatAllocators);
+		alloc_index_ = (alloc_index_ + 1) % (headset_ahead ? kAllocators : zc_flat_allocators_);
 		wait(alloc_fence_[alloc_index_]);
 		alloc_[alloc_index_]->Reset();
 		list->Reset(alloc_[alloc_index_], nullptr);
@@ -628,13 +923,80 @@ namespace xi12::native
 			dyn_free_[size_class].emplace_back(pending_value(), a);
 	}
 
+	void Renderer::zc_fill_new(ID3D12Resource *res, const UploadAlloc &from, UINT64 bytes, D3D12_RESOURCE_STATES to)
+	{
+		ID3D12GraphicsCommandList *l = pre();
+		D3D12_RESOURCE_BARRIER b = {};
+		b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+		b.Transition = { res, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST };
+		l->ResourceBarrier(1, &b);
+		l->CopyBufferRegion(res, 0, from.res, from.offset, bytes);
+		b.Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST;
+		b.Transition.StateAfter = to;
+		l->ResourceBarrier(1, &b);
+	}
+
+	void Renderer::zc_skin_flush()
+	{
+		if (zc_skins.empty())
+			return;
+		ID3D12GraphicsCommandList *l = pre();
+		constexpr auto kCopy = D3D12_RESOURCE_STATE_COPY_DEST, kWrite = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+		static std::vector<D3D12_RESOURCE_BARRIER> bars;
+		const auto bar = [](ID3D12Resource *res, D3D12_RESOURCE_STATES from, D3D12_RESOURCE_STATES to) {
+			if (from == to) return;
+			D3D12_RESOURCE_BARRIER b = {};
+			b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+			b.Transition = { res, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, from, to };
+			bars.push_back(b);
+		};
+		const auto send = [l] { if (!bars.empty()) l->ResourceBarrier(UINT(bars.size()), bars.data()); bars.clear(); };
+		for (const ZcSkin &s : zc_skins)
+			bar(s.out, s.from, s.copies ? kCopy : kWrite);
+		send();
+		if (!zc_skin_copies.empty())
+		{
+			for (const ZcSkinCopy &c : zc_skin_copies)
+				l->CopyBufferRegion(c.out, c.at, c.from, c.offset, c.bytes);
+			for (const ZcSkin &s : zc_skins)
+				if (s.copies && s.count) bar(s.out, kCopy, kWrite);
+			send();
+		}
+		bool bound = false;
+		for (const ZcSkin &s : zc_skins)
+		{
+			if (!s.count) continue;
+			if (!bound)
+			{
+				l->SetPipelineState(s.pso);   // (one pipeline for every body)
+				l->SetComputeRootSignature(s.root);
+				bound = true;
+			}
+			l->SetComputeRoot32BitConstant(0, s.count, 0);
+			l->SetComputeRootShaderResourceView(1, s.bind);
+			l->SetComputeRootShaderResourceView(2, s.palette);
+			l->SetComputeRootShaderResourceView(3, s.work);
+			l->SetComputeRootUnorderedAccessView(4, s.to);
+			l->Dispatch((s.count + 63) / 64, 1, 1);
+		}
+		for (const ZcSkin &s : zc_skins)
+			bar(s.out, s.count || !s.copies ? kWrite : kCopy, D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER);
+		send();
+		zc_skins.clear();
+		zc_skin_copies.clear();
+	}
+
 	uint64_t Renderer::submit()
 	{
+		if (zc_job_out_ && zc_join_fn_)
+			zc_join_fn_(zc_join_ctx_);   // (local zonecull w2: the scenery worker's list goes in this submission)
 		if (!open_)
 			return fence_value;
+		present_gate();   // (local zonecull w1: the last frame's Present goes on the queue before these lists)
+		zc_skin_flush();   // (local zonecull p9)
 		if (frame_cost.begun()) frame_cost.end(last_list());
 		list->Close();
-		ID3D12CommandList *lists[3];
+		ID3D12CommandList *lists[6];
 		UINT count = 0;
 		if (pre_open_)
 		{
@@ -663,6 +1025,12 @@ namespace xi12::native
 			lists[count++] = pre_list_;
 			pre_open_ = false;
 		}
+		if (zc_parked_)
+			lists[count++] = zc_parked_;   // (local zonecull w2: the list closed at the split, then the worker's)
+		if (zc_l2_)
+			lists[count++] = zc_l2_;
+		if (zc_l3_)
+			lists[count++] = zc_l3_;
 		lists[count++] = list;
 		if (eye_open_)
 		{
@@ -673,19 +1041,34 @@ namespace xi12::native
 		// MB a minute until the game's address space runs out (issue 87).
 		if (!lost_ && fence_->GetCompletedValue() == UINT64_MAX)
 			check_removed(DXGI_ERROR_DEVICE_REMOVED, "submit");
+		if (frame_times) frame_times->cpu_submit();
+		ID3D12CommandQueue *const to = list_thread::queue(queue);   // (local zonecull p8, wx36: after the lists, on their thread)
+		for (UINT i = 0; i < count; ++i)
+			lists[i] = list_thread::real(lists[i]);
 		if (!lost_)
-			queue->ExecuteCommandLists(count, lists);
+			to->ExecuteCommandLists(count, lists);
 		eye_open_ = false;
 		eye_commands = 0;
 		eye_refs_.clear();
-		queue->Signal(fence_, ++fence_value);
+		to->Signal(fence_, ++fence_value);
+		if (kept_full_ && !kept_reset_fence_)
+			kept_reset_fence_ = fence_value;   // the last work that can read the kept tables
 		for (ID3D12Fence *f : signal_after_)
 		{
-			queue->Signal(f, 1);
+			to->Signal(f, 1);
 			f->Release();
 		}
 		signal_after_.clear();
 		alloc_fence_[alloc_index_] = fence_value;
+		if (zc_parked_)
+		{
+			if (zc_split_fence_ != fence_value)
+				++stats_zc_fence_mismatch;
+			alloc_fence_[zc_parked_slot_] = fence_value;
+			zc_spare_ = zc_parked_;
+			zc_parked_ = nullptr;
+		}
+		zc_l2_ = zc_l3_ = nullptr;
 		ring_marks_.emplace_back(fence_value, ring_head_);
 		srv_marks_.emplace_back(fence_value, srv_head_);
 		open_ = false;
@@ -706,6 +1089,15 @@ namespace xi12::native
 		{
 			srv_tail_ = srv_marks_.front().second;
 			srv_marks_.pop_front();
+		}
+		if (kept_reset_fence_ && done >= kept_reset_fence_ && !zc_job_out_)   // (local zonecull w2: not under the worker)
+		{
+			log("zonecull: kept view tables full (%u places, %llu hits, %llu misses): starting again", kept_next_,
+				(unsigned long long)stats_kept_hits, (unsigned long long)stats_kept_misses);
+			kept_tables_.clear();
+			kept_next_ = 0;
+			kept_full_ = false;
+			kept_reset_fence_ = 0;
 		}
 		// What the card is past is released: a large batch on a thread of its own. A zone change frees the old zone's hundreds
 		// of textures and buffers at once, 50 to 90 ms of Release calls in one frame of the game's thread: a long frame right
@@ -1028,6 +1420,161 @@ namespace xi12::native
 		}
 	}
 
+	// ---- (local zonecull w2) the scenery worker's recording ----------------------------------------------------------
+	// Its own allocators and list, a 16 MB upload ring and 16384 places of the shader-visible heap, each piece held until
+	// the submission that carries the job's list (rec.fence) is done. The worker never submits: a full ring waits for an
+	// older job's submission (at most 500 ms, then the piece fails and the job is incomplete).
+	bool Renderer::zc_rec_init(ZcRec &rec, UINT part)
+	{
+		if (rec.ok || rec.tried)
+			return rec.ok;
+		rec.tried = true;
+		bool made = true;
+		for (auto &a : rec.alloc)
+			made = made && SUCCEEDED(dev->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&a)));
+		made = made && SUCCEEDED(dev->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, rec.alloc[0], nullptr, IID_PPV_ARGS(&rec.list))) && SUCCEEDED(rec.list->Close());
+		if (made && !zc_spare_)
+			made = SUCCEEDED(dev->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, rec.alloc[0], nullptr, IID_PPV_ARGS(&zc_spare_))) && SUCCEEDED(zc_spare_->Close());
+		if (made && zc_spare_) list_thread::wrap(zc_spare_);   // (local zonecull p8: once; the second worker finds it wrapped)
+		rec.ring_size = 16ull << 20;   // (wx19: 32 before it was shared by two)
+		if (made)
+			made = (rec.ring = mapped_upload(dev, rec.ring_size, rec.ring_cpu)) != nullptr;
+		if (made)
+			rec.ring_gpu = rec.ring->GetGPUVirtualAddress();
+		if (made)
+			made = (rec.event = CreateEventW(nullptr, FALSE, FALSE, nullptr)) != nullptr;
+		rec.srv_base = srv_cap_ + part * 16384;
+		rec.srv_cap = 16384;
+		rec.ok = made;
+		if (made)
+			zc_flat_allocators_ = 6;
+		log("zonecull: w2 scenery worker recording %s (upload ring %llu MB, %u view places from %u)", made ? "made" : "could not be made",
+			(unsigned long long)(rec.ring_size >> 20), rec.srv_cap, rec.srv_base);
+		return made;
+	}
+
+	bool Renderer::zc_rec_wait(ZcRec &rec, uint64_t value)
+	{
+		if (fence_->GetCompletedValue() >= value)
+			return true;
+		++rec.waits;
+		if (FAILED(fence_->SetEventOnCompletion(value, rec.event)))
+			return false;
+		return WaitForSingleObject(rec.event, 500) == WAIT_OBJECT_0 || fence_->GetCompletedValue() >= value;
+	}
+
+	bool Renderer::zc_rec_begin(ZcRec &rec)
+	{
+		rec.ai = (rec.ai + 1) % 4;
+		if (!zc_rec_wait(rec, rec.alloc_fence[rec.ai]))
+		{
+			++rec.fails;
+			return false;
+		}
+		const uint64_t done = fence_->GetCompletedValue();
+		while (!rec.ring_marks.empty() && rec.ring_marks.front().first <= done)
+		{
+			rec.tail = rec.ring_marks.front().second;
+			rec.ring_marks.pop_front();
+		}
+		while (!rec.srv_marks.empty() && rec.srv_marks.front().first <= done)
+		{
+			rec.srv_tail = rec.srv_marks.front().second;
+			rec.srv_marks.pop_front();
+		}
+		if (FAILED(rec.alloc[rec.ai]->Reset()) || FAILED(rec.list->Reset(rec.alloc[rec.ai], nullptr)))
+		{
+			++rec.fails;
+			return false;
+		}
+		ID3D12DescriptorHeap *heaps[] = { srv_gpu, sampler_gpu };
+		rec.list->SetDescriptorHeaps(2, heaps);
+		return true;
+	}
+
+	void Renderer::zc_rec_end(ZcRec &rec)
+	{
+		rec.list->Close();
+		rec.alloc_fence[rec.ai] = rec.fence;
+		rec.ring_marks.emplace_back(rec.fence, rec.head);
+		rec.srv_marks.emplace_back(rec.fence, rec.srv_head);
+	}
+
+	UploadAlloc Renderer::zc_rec_upload(ZcRec &rec, UINT64 size, UINT64 align)
+	{
+		UploadAlloc a;
+		if (size > rec.ring_size)
+		{
+			++rec.fails;
+			return a;
+		}
+		for (;;)
+		{
+			UINT64 pos = (rec.head + align - 1) / align * align;
+			if (pos % rec.ring_size + size > rec.ring_size)
+				pos = (pos / rec.ring_size + 1) * rec.ring_size;   // don't straddle the end
+			if (pos + size - rec.tail <= rec.ring_size)
+			{
+				rec.head = pos + size;
+				a.res = rec.ring;
+				a.offset = pos % rec.ring_size;
+				a.cpu = rec.ring_cpu + a.offset;
+				a.gpu = rec.ring_gpu + a.offset;
+				return a;
+			}
+			if (rec.ring_marks.empty() || !zc_rec_wait(rec, rec.ring_marks.front().first))
+			{
+				++rec.fails;
+				return a;
+			}
+			rec.tail = rec.ring_marks.front().second;
+			rec.ring_marks.pop_front();
+		}
+	}
+
+	D3D12_GPU_DESCRIPTOR_HANDLE Renderer::zc_rec_srv_table(ZcRec &rec, const D3D12_CPU_DESCRIPTOR_HANDLE *src, UINT count)
+	{
+		UINT64 pos = rec.srv_head;
+		if (pos % rec.srv_cap + count > rec.srv_cap)
+			pos = (pos / rec.srv_cap + 1) * rec.srv_cap;
+		while (pos + count - rec.srv_tail > rec.srv_cap)
+		{
+			if (rec.srv_marks.empty() || !zc_rec_wait(rec, rec.srv_marks.front().first))
+			{
+				++rec.fails;
+				break;
+			}
+			rec.srv_tail = rec.srv_marks.front().second;
+			rec.srv_marks.pop_front();
+		}
+		rec.srv_head = pos + count;
+		const UINT slot = rec.srv_base + static_cast<UINT>(pos % rec.srv_cap);
+		for (UINT i = 0; i < count; ++i)
+		{
+			D3D12_CPU_DESCRIPTOR_HANDLE d;
+			d.ptr = srv_gpu_cpu_start_ + SIZE_T(slot + i) * srv_inc_;
+			dev->CopyDescriptorsSimple(1, d, src[i], D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+		}
+		D3D12_GPU_DESCRIPTOR_HANDLE g;
+		g.ptr = srv_gpu_gpu_start_ + UINT64(slot) * srv_inc_;
+		return g;
+	}
+
+	// The game thread at the scenery job's start: what is recorded so far runs first in the next submission.
+	void Renderer::zc_split()
+	{
+		ensure_open();
+		list->Close();
+		zc_parked_ = list;
+		zc_parked_slot_ = alloc_index_;
+		list = zc_spare_;
+		zc_spare_ = nullptr;
+		open_ = false;
+		zc_split_fence_ = pending_value();
+		zc_job_out_ = true;
+		ensure_open();
+	}
+
 	D3D12_GPU_DESCRIPTOR_HANDLE Renderer::gpu_srv_table(const D3D12_CPU_DESCRIPTOR_HANDLE *src, UINT count)
 	{
 		UINT64 pos = srv_head_;
@@ -1054,6 +1601,7 @@ namespace xi12::native
 		const UINT slot = static_cast<UINT>(pos % srv_cap_);
 		D3D12_CPU_DESCRIPTOR_HANDLE dst = srv_gpu->GetCPUDescriptorHandleForHeapStart();
 		dst.ptr += SIZE_T(slot) * srv_inc_;
+		// (one at a time: a single CopyDescriptors for the table takes three times as long in vkd3d-proton, measured 2026-12-24)
 		for (UINT i = 0; i < count; ++i)
 		{
 			D3D12_CPU_DESCRIPTOR_HANDLE d = dst;
@@ -1062,6 +1610,68 @@ namespace xi12::native
 		}
 		D3D12_GPU_DESCRIPTOR_HANDLE g = srv_gpu->GetGPUDescriptorHandleForHeapStart();
 		g.ptr += UINT64(slot) * srv_inc_;
+		return g;
+	}
+
+	D3D12_GPU_DESCRIPTOR_HANDLE Renderer::gpu_srv_table_kept(const D3D12_CPU_DESCRIPTOR_HANDLE *src, UINT count, ZcRec *rec)
+	{
+		if (count > 4 || kept_full_ || !kept_cap_ || zc_ab_off)
+			return rec ? zc_rec_srv_table(*rec, src, count) : gpu_srv_table(src, count);
+		KeptKey key;
+		for (UINT i = 0; i < 4; ++i)
+		{
+			key.slot[i] = UINT_MAX;
+			key.version[i] = 0;
+		}
+		for (UINT i = 0; i < count; ++i)
+		{
+			if (src[i].ptr < srv_cpu_start_)
+				return rec ? zc_rec_srv_table(*rec, src, count) : gpu_srv_table(src, count);
+			const SIZE_T at = (src[i].ptr - srv_cpu_start_) / srv_cpu.inc;
+			if (at >= srv_cpu.version.size())
+				return rec ? zc_rec_srv_table(*rec, src, count) : gpu_srv_table(src, count);
+			key.slot[i] = UINT(at);
+			key.version[i] = srv_cpu.version[at];
+		}
+		UINT slot;
+		if (rec)   // (local zonecull wx19: the two workers ask at once; hits not counted)
+		{
+			std::shared_lock<std::shared_mutex> lock(kept_lock_);
+			const auto known = kept_tables_.find(key);
+			if (known != kept_tables_.end())
+			{
+				D3D12_GPU_DESCRIPTOR_HANDLE g;
+				g.ptr = srv_gpu_gpu_start_ + UINT64(known->second) * srv_inc_;
+				return g;
+			}
+		}
+		std::unique_lock<std::shared_mutex> lock(kept_lock_);
+		const auto found = kept_tables_.find(key);
+		if (found != kept_tables_.end())
+		{
+			slot = found->second;
+			++stats_kept_hits;
+		}
+		else
+		{
+			if (kept_next_ + 4 > kept_cap_)
+			{
+				kept_full_ = true;   // the kept tables stay as they are until the work that reads them is done (retire)
+				return rec ? zc_rec_srv_table(*rec, src, count) : gpu_srv_table(src, count);
+			}
+			slot = kept_base_ + kept_next_;
+			kept_next_ += 4;
+			for (UINT i = 0; i < count; ++i)
+			{
+				D3D12_CPU_DESCRIPTOR_HANDLE d;
+				d.ptr = srv_gpu_cpu_start_ + SIZE_T(slot + i) * srv_inc_;
+				dev->CopyDescriptorsSimple(1, d, src[i], D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+			}
+			kept_tables_.emplace(key, slot);
+			++stats_kept_misses;
+		}
+		D3D12_GPU_DESCRIPTOR_HANDLE g;
+		g.ptr = srv_gpu_gpu_start_ + UINT64(slot) * srv_inc_;
 		return g;
 	}
 
@@ -1122,6 +1732,8 @@ namespace xi12::native
 
 	void Renderer::present(ID3D12Resource *backbuffer, D3D12_RESOURCE_STATES &bb_state, VrProducer *producer, bool display)
 	{
+		if (frame_times) frame_times->stamp(FrameTimes::StRPresent);   // (local zonecull w0)
+		present_gate();   // (local zonecull w1: the last Present done, so GetCurrentBackBufferIndex names this frame's buffer)
 		if (!display && !open_) {
 			if (frame_times) frame_times->submitted(frame, stats_readback_waits, stats_readback_us, stats_submits);
 			retire();
@@ -1156,18 +1768,43 @@ namespace xi12::native
 		if (display && frame_cost.timing()) frame_cost.finish(last_list(), fence_value + 1);
 		submit();
 		if (producer)
+		{
+			list_thread::finish();
 			producer->publish_copy();
+		}
+		// (local zonecull w1) the Present on the present thread: not in VR (the producer's signal order), not on a lost card
+		const UINT present_flags = (sync_interval == 0 && tearing) ? DXGI_PRESENT_ALLOW_TEARING : 0;
+		bool threaded = swap && !lost_ && !producer && !zc_worker_off;
+		if (threaded && !pt_thread_)
+		{
+			pt_quit_ = 0;
+			pt_thread_ = CreateThread(nullptr, 0, present_thread_main, this, 0, nullptr);
+			log("zonecull: present thread %s (frame %llu)", pt_thread_ ? "started" : "could not start", static_cast<unsigned long long>(frame));
+			threaded = pt_thread_ != nullptr;
+		}
+		if (frame_times) frame_times->worker(threaded ? 1 : 0);
 		if (frame_times) frame_times->submitted(frame, stats_readback_waits, stats_readback_us, stats_submits);
 		// Resource uploads, queries and fence retirement still run on game-only ticks.
 		if (!display) { frame_end(true, false); return; }
+		if (threaded)
+		{
+			pjob_.swap = swap; pjob_.sync = UINT(sync_interval); pjob_.flags = present_flags; pjob_.frame = frame;
+			pjob_.after = list_thread::mark();
+			pjob_.hr = S_OK; pjob_.q_begin = pjob_.q_end = 0;
+			pt_posted_ = true;
+			InterlockedIncrement(&pt_seq_);
+			WakeByAddressSingle(const_cast<LONG *>(&pt_seq_));
+			frame_end();
+			return;
+		}
 		// Not on a lost device either: an overlay hooked into Present would still send it work each frame, and the driver
 		// keeps that (about 450 KB a frame, issue 294).
-		const HRESULT hr = swap && !lost_ ? swap->Present(sync_interval, (sync_interval == 0 && tearing) ? DXGI_PRESENT_ALLOW_TEARING : 0)
+		list_thread::finish();
+		const int64_t zc_present_begin = frame_times ? FrameTimes::qpc_now() : 0;
+		const HRESULT hr = swap && !lost_ ? swap->Present(sync_interval, present_flags)
 		                                  : DXGI_ERROR_DEVICE_REMOVED;   // (no swap chain: swap_onto could not make one)
-		static int failures = 0;
-		if (FAILED(hr) && !lost_ && failures++ < 10)   // (a lost device is said once, in check_removed)
-			log("native: Present failed 0x%08X", hr);
-		check_removed(hr, "Present");
+		if (frame_times) frame_times->present_qpc(frame, zc_present_begin, FrameTimes::qpc_now());
+		present_finish(hr);
 		frame_end();
 	}
 

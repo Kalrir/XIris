@@ -189,7 +189,7 @@ bool LookMotion::make(Picture &p, UINT w, UINT h, DXGI_FORMAT format, DXGI_FORMA
     s.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING; s.Texture2D.MipLevels = 1;
     p.srv = r_->srv_cpu.alloc();
     r_->dev->CreateShaderResourceView(p.res.Get(), &s, r_->srv_cpu.at(p.srv));
-    if (target) { p.rtv = r_->rtv_cpu.alloc(); r_->dev->CreateRenderTargetView(p.res.Get(), nullptr, r_->rtv_cpu.at(p.rtv)); }
+    if (target) { p.rtv = r_->rtv_cpu.alloc(); list_thread::views(r_->dev)->CreateRenderTargetView(p.res.Get(), nullptr, r_->rtv_cpu.at(p.rtv)); }
     p.width = w; p.height = h; p.format = format;
     return true;
 }
@@ -231,7 +231,7 @@ bool LookMotion::take(Picture &p, ID3D12Resource *res, UINT w, UINT h, DXGI_FORM
     p.srv = r_->srv_cpu.alloc();
     r_->dev->CreateShaderResourceView(res, &s, r_->srv_cpu.at(p.srv));
     p.rtv = r_->rtv_cpu.alloc();
-    r_->dev->CreateRenderTargetView(res, nullptr, r_->rtv_cpu.at(p.rtv));
+    list_thread::views(r_->dev)->CreateRenderTargetView(res, nullptr, r_->rtv_cpu.at(p.rtv));
     p.width = w; p.height = h; p.format = format; p.shared = true;
     return true;
 }
@@ -344,7 +344,7 @@ bool LookMotion::rings(const std::vector<MotionDraw> &draws, const XMFLOAT4X4 &v
             release_rings(); return false;
         }
         rings_dsv_ = r_->dsv_cpu.alloc();
-        r_->dev->CreateDepthStencilView(rings_z_.Get(), nullptr, r_->dsv_cpu.at(rings_dsv_));
+        list_thread::views(r_->dev)->CreateDepthStencilView(rings_z_.Get(), nullptr, r_->dsv_cpu.at(rings_dsv_));
     }
     // Uploads first (one may submit the list): this frame's constants with the window's size in jitter.zw (the kept
     // picture's shift, which the rings do not read: look_motion.hlsl vs_rings), then a block per run of surfaces with the

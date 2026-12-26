@@ -827,7 +827,7 @@ bool LookPasses::make(Picture &p, UINT w, UINT h, DXGI_FORMAT format, bool write
     r_->dev->CreateShaderResourceView(p.res.Get(), nullptr, r_->srv_cpu.at(p.srv));
     p.writes = writes;
     if (writes) { p.view = r_->srv_cpu.alloc(); r_->dev->CreateUnorderedAccessView(p.res.Get(), nullptr, nullptr, r_->srv_cpu.at(p.view)); }
-    else { p.view = r_->rtv_cpu.alloc(); r_->dev->CreateRenderTargetView(p.res.Get(), nullptr, r_->rtv_cpu.at(p.view)); }
+    else { p.view = r_->rtv_cpu.alloc(); list_thread::views(r_->dev)->CreateRenderTargetView(p.res.Get(), nullptr, r_->rtv_cpu.at(p.view)); }
     p.width = w; p.height = h;
     return true;
 }

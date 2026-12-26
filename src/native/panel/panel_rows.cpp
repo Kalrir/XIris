@@ -84,7 +84,7 @@ const std::unordered_map<std::string, Form> &commands() {
             { "dlss5_preset", cmd("dlss5 preset", word(1, { "faithful", "balanced", "strong", "nvidia", "full" }, "full")) },
             { "dlss5_model", cmd("dlss5 model", word(0, { "default", "a", "b", "c", "d" }, "default")) },
             { "dlss5_size", cmd("dlss5 size", word(0, { "full", "high", "balanced", "performance" }, "full")) },
-            { "traced_preset", cmd("traced preset", word(0, { "default", "d", "e", "f" }, "default")) },
+            { "traced_preset", cmd("traced preset", word(0, { "default", "d", "e", "f", "own", "ownedges" }, "default")) },
             { "traced_view", cmd("traced view", word(0, { "off", "direct", "bounced", "least", "meters", "albedo", "normal" }, "off")) },
         };
         for (const native::LookSetting &k : native::kLookSettings) {
@@ -408,7 +408,7 @@ std::vector<Row> sun(const C &c) {
         slider("sun_tilt", "Sun & Moon Light Angle", 0, 45, "%.0f°", 1, "Tilts the direction of sunlight and moonlight southward, "
             "changing the angle of shadows without moving the visible sun or moon.")
             .indent(1).off(!own),
-        slider("night", "Night Darkness", 0, 100, PCT, 100, "Adjusts how dark outdoor areas become at night while preserving "
+        slider("night", "Night Darkness", -50, 100, PCT, 100, "Adjusts how dark outdoor areas become at night while preserving "
             "lamp lighting.").indent(1).off(!own),
         toggle("sun_soft", "Soft Shadows", "Makes shadows soften farther from the objects casting them, rather than retaining hard edges.").indent(1).off(!own),
         slider("sun_size", "Sun & Moon Shadow Softness", 0.1, 2, "%.2f°", 1, "Controls the apparent size of the sun and moon as light "
@@ -551,10 +551,19 @@ std::vector<Row> traced(const C &c) {
         choice("traced_lamps", "Lamp Sampling", { { 0, "Every Lamp in Range" }, { 1, "1 per Pixel" },
             { 2, "2 per Pixel" } }, "Limits how many lamps Path Tracing evaluates per pixel. Sampling fewer lights reduces the "
                 "performance cost in areas with many lamps; evaluating every lamp is more demanding.").indent(1).off(off),
+#ifdef XIRIS_OWN_REMOVER   // (our own grain remover: a test build's, until it is as clean as Preset E)
+        choice("traced_preset", "Noise Reduction", { { 4, "XIris (Faster)" }, { 5, "XIris (Smoother Edges)" }, { 0, "NVIDIA Default" },
+            { 1, "Preset D" }, { 2, "Preset E" }, { 3, "Preset F" } }, "Selects what removes the noise of path-traced lighting before "
+                "DLSS. XIris's own filter is faster and keeps more detail; Smoother Edges costs a little more and draws moving "
+                "characters with cleaner outlines. The others are models of NVIDIA Ray Reconstruction. Requires DLSS; switching "
+                "may take a moment.")
+            .indent(1).off(off || u.fsr),
+#else
         choice("traced_preset", "Ray Reconstruction Model", { { 0, "NVIDIA Default" }, { 1, "Preset D" }, { 2, "Preset E" },
             { 3, "Preset F" } }, "Selects the NVIDIA Ray Reconstruction model used to reduce noise in path-traced lighting. "
                 "Requires DLSS; switching models may take a moment.")
             .indent(1).off(off || u.fsr),
+#endif
         toggle("traced_regen", "AMD Ray Regeneration", "Uses AMD's noise reduction technology instead of XIris's built-in filter "
             "with FSR. Requires a supported Radeon RX 9000-series or newer GPU and Windows 11; currently untested on "
             "that hardware.").indent(1).off(off || !u.fsr),
@@ -677,6 +686,14 @@ std::vector<Row> effects(const C &c) {
             "fog.").off(!sun),
         slider("streaks", "God Rays", 0, 100, PCT, 100, "Adjusts the streaks of light around the sun when it is in front of the "
             "camera. This screen-space effect is separate from Volumetric Lighting.").off(!sun),
+        toggle("weather_fx", "Weather Effects", "Adds rain, snow, lightning and wet ground that follow the game's weather. Requires "
+            "Ray Tracing or Path Tracing; wet ground requires Path Tracing.").off(!sun),   // (local zonecull weather)
+        slider("weather_rain", "Rain", 0, 100, PCT, 100, "Adjusts how much rain falls. At 0%, there is none, and the ground stays dry.").off(!sun || !c.on("weather_fx")),
+        slider("weather_snow", "Snow", 0, 100, PCT, 100, "Adjusts how much snow falls. At 0%, there is none.").off(!sun || !c.on("weather_fx")),
+        slider("weather_lightning", "Lightning", 0, 100, PCT, 100, "Adjusts the strength of lightning flashes and bolts during thunderstorms. "
+            "At 0%, there are none.").off(!sun || !c.on("weather_fx")),
+        slider("weather_wind", "Wind", 0, 100, PCT, 100, "Adjusts the leaves and dust blown about in windy weather and how far trees and grass bend. "
+            "At 0%, they move as in the original game.").off(!sun || !c.on("weather_fx")),
         heading("Cel Shading"),
         toggle("cel", "Cel Shading (Toon)", "Gives the game an illustrated look with outlines and flat shading. Menus and nameplates are unaffected.").vr_why(CEL_VR).any_card(),
         slider("cel_outline", "Outline Strength", 0, 100, PCT, 100, "Controls how dark and prominent outlines appear around "
@@ -875,7 +892,8 @@ const std::vector<Page> &layout() {
             { "Range & Performance", nullptr, { "spell_reach", "spell_most" } } } },
         { "sky", "Atmosphere", nullptr, {
             { "Atmospheric Lighting", nullptr, { "shaft_strength", "streaks" } },
-            { "Fog & Mist", nullptr, { "mist", "air_fog", "draw_fog" } } } },
+            { "Fog & Mist", nullptr, { "mist", "air_fog", "draw_fog" } },
+            { "Weather", "weather_fx", { "weather_rain", "weather_snow", "weather_lightning", "weather_wind" } } } },
         { "surfaces", "Surfaces & Water", nullptr, {
             { "Materials", nullptr, { "material_maps" } },
             { "Reflections", nullptr, { "traced_shine", ">traced_rough" } },
@@ -1217,7 +1235,7 @@ const std::vector<std::string> &order() {
         "lamps_own", "ao_strength", "ao_radius",
         "traced_bounces", "traced_bodies", "traced_lamps", "traced_preset", "traced_shine", "traced_rough",
         "traced", "effect_light", "spell_light", "ability_light", "skill_light", "monster_light", "pet_light", "item_light",
-        "craft_light", "weapon_light", "emote_light", "effect_mine", "effect_players", "effect_others", "spell_reach", "spell_most", "paint_shade", "air_fog", "streaks", "halos", "mist",
+        "craft_light", "weapon_light", "emote_light", "effect_mine", "effect_players", "effect_others", "spell_reach", "spell_most", "paint_shade", "air_fog", "weather_rain", "weather_snow", "weather_lightning", "weather_wind", "weather_fx", "streaks", "halos", "mist",
         "traced_water", "traced_regen", "material_maps", "ao", "shaft_strength",
         "sun_own",
         "sun_strength", "sun_darkness", "sun_characters_shade", "sun", "upscaler", "dlss", "vr_dlss", "vr_edge", "vr_spacewarp", "vr_ahead", "framegen_by",

@@ -43,15 +43,17 @@ bool Sr::start(Ngx &ngx) {
 }
 
 bool Sr::create(ID3D12GraphicsCommandList *list, unsigned render_w, unsigned render_h, unsigned output_w, unsigned output_h,
-                unsigned mode, bool hdr) {
+                unsigned mode, bool hdr, bool edges) {
     if (!params_)
         return fail("NGX not started", result_);
     NVSDK_NGX_Parameter *p = P(params_);
     // The preset for every mode, explicitly (an over-the-air update cannot change the look): K, the transformer, for
-    // DLAA, Quality and Balanced; M for Performance (NVIDIA's defaults in SDK 310.9.16).
-    NVSDK_NGX_Parameter_SetUI(p, NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_DLAA, NVSDK_NGX_DLSS_Hint_Render_Preset_K);
-    NVSDK_NGX_Parameter_SetUI(p, NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_Quality, NVSDK_NGX_DLSS_Hint_Render_Preset_K);
-    NVSDK_NGX_Parameter_SetUI(p, NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_Balanced, NVSDK_NGX_DLSS_Hint_Render_Preset_K);
+    // DLAA, Quality and Balanced; M for Performance (NVIDIA's defaults in SDK 310.9.16), and for all of them where the
+    // player picked our own grain remover with smoother edges (K draws a runner's outline rough, M cleaner).
+    const unsigned model = edges ? NVSDK_NGX_DLSS_Hint_Render_Preset_M : NVSDK_NGX_DLSS_Hint_Render_Preset_K;
+    NVSDK_NGX_Parameter_SetUI(p, NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_DLAA, model);
+    NVSDK_NGX_Parameter_SetUI(p, NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_Quality, model);
+    NVSDK_NGX_Parameter_SetUI(p, NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_Balanced, model);
     NVSDK_NGX_Parameter_SetUI(p, NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_Performance, NVSDK_NGX_DLSS_Hint_Render_Preset_M);
     NVSDK_NGX_Parameter_SetI(p, NVSDK_NGX_Parameter_FreeMemOnReleaseFeature, 1);
     // NVIDIA's own sizes for this mode at this output, logged against ours (Stage 6 computes the render size itself).
@@ -84,8 +86,9 @@ bool Sr::create(ID3D12GraphicsCommandList *list, unsigned render_w, unsigned ren
     handle_ = handle;
     mode_ = mode;
     hdr_ = hdr;
+    edges_ = edges;
     render_w_ = render_w, render_h_ = render_h, output_w_ = output_w, output_h_ = output_h;
-    preset_ = mode == SrPerformance ? NVSDK_NGX_DLSS_Hint_Render_Preset_M : NVSDK_NGX_DLSS_Hint_Render_Preset_K;
+    preset_ = mode == SrPerformance ? NVSDK_NGX_DLSS_Hint_Render_Preset_M : model;
     result_ = unsigned(r);
     return true;
 }

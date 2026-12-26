@@ -13,6 +13,8 @@ namespace xi12::native {
 //
 // Flat-rule note (accepted limit): the original advances a piece only when it draws it; here every loaded swaying
 // piece advances every frame, so a tree that was off screen returns at another point of its sway than in the original.
+struct SceneObject;
+struct SceneRegistry;
 class SceneWind {
 public:
     // Installs the draw-site hook and the seed hook for pieces never drawn yet (once).
@@ -20,16 +22,28 @@ public:
     void stop();
     bool active() const { return active_ == this; }
     bool initializes() const { return initialize_; }
+    // Whether the game's draw of a piece has no sway left to advance: its model has none, or prepare_scene did it this frame.
+    bool advanced(uintptr_t asset, uintptr_t placement) const;
     // The ordinary scene, once per frame: every loaded swaying piece of the current zone.
     void prepare_scene(const ZoneLight &light);
     void log_stats() const;
     // The true picture adds frames up: while it is held, no piece's sway advances (each keeps the pose it has).
     void hold(bool on) { hold_ = on; }
+    // (local zonecull weather, step 3) The weather's wind over the pieces' sway, for the next prepare_scene: fronts that
+    // pass over the land and bend what stands there (weather_sway). `ours` 0: the game's own sway alone.
+    struct Gusts { double moved[3]{}, clock = 0.; float bend = 0.f, ours = 0.f, down[2]{}; };   // (down: the way it blows)
+    void gusts(const Gusts &g) { gusts_ = g; }
+    // The other plants (the game sways 33 of Jugner Forest's 3617 cut-outs): each leans whole from its foot
+    // (SceneObject::lean), within some hundred units of `near_to`. Once a frame, after the registry has read the zone.
+    void sway(SceneRegistry &scene, const DirectX::XMFLOAT3 &near_to, bool list);
+    // (the weather log) How many pieces sway, by how many poses each, and how far they stand bent now.
+    void log_sway() const;
 
 private:
     void prepare(uintptr_t renderer, const std::vector<uintptr_t> &placements);
     void build_groups();
     void advance_groups(uintptr_t renderer);
+    void blow();
     static void __fastcall wind_at_draw(uintptr_t renderer, void *, uintptr_t placement);
     static int __cdecl wind_seed();
     static SceneWind *active_;
@@ -41,6 +55,15 @@ private:
     WindCasterLayout wind_{};
     std::vector<uintptr_t> prepared_, members_, scene_placements_;
     std::vector<size_t> groups_;
+    Gusts gusts_{};
+    struct Place { float x, z, own; };
+    std::vector<Place> places_;   // (each prepared piece's: it stands still)
+    struct Plant { SceneObject *object; float x, z, own, tall, foot; };
+    std::vector<Plant> plants_;
+    uint64_t plants_key_[6]{}, plants_frame_ = 0;
+    size_t plants_leaning_ = 0;
+    float near_x_ = 0.f, near_z_ = 0.f, nearest_ = 0.f;   // (the weather log: where the last sway was taken from, the nearest plant)
+    void find_plants(SceneRegistry &scene, bool list);
     WorldCasterPools scene_pools_{};
     bool scene_listed_ = false, initialize_ = false, grouping_ = false, hold_ = false;
     uintptr_t renderer_object_ = 0;

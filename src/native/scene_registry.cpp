@@ -473,20 +473,21 @@ void SceneRegistry::observe_lamp_slots(uintptr_t p) {
 }
 bool SceneRegistry::view_admits(const SceneObject &o,uint32_t list,const XMFLOAT3 &eye) const {
     if(!view_requested || o.view_pool==UINT32_MAX) return true;
-    if(o.admission==SceneryAdmission::Fixed) {
-        // The game's fixed-list (door/lever) routine has no camera list and keeps the smaller of the general limit
-        // and the piece's own limit, unlike the scenery routine, which uses the own limit alone when it is set.
-        const float x=eye.x-o.view_origin.x,y=eye.y-o.view_origin.y,z=eye.z-o.view_origin.z;
-        const float own=o.view_distance_squared*view_distance_scale;
-        return x*x+y*y+z*z<=(o.view_own_distance && own<view_general_distance?own:view_general_distance);
-    }
+    // The game's distance rule, asked once for all the ways in below: its own limit alone where the piece has one, else the
+    // general one. The fixed-list (door/lever) routine has no camera list and keeps the smaller of the two.
+    const float x=eye.x-o.view_origin.x,y=eye.y-o.view_origin.y,z=eye.z-o.view_origin.z,d=x*x+y*y+z*z;
+    const float own=o.view_distance_squared*view_distance_scale;
+    if(o.admission==SceneryAdmission::Fixed) return d<=(o.view_own_distance && own<view_general_distance?own:view_general_distance);
     const bool listed=o.view_pool==0 && view_has_lists && list;
-    if(scene_view_admits(view_grid,listed?list:0,o.view_index,o.view_own_distance,o.view_distance_squared,view_distance_scale,
-        view_general_distance,eye,o.view_origin)) return true;
-    if(listed && lamp_pieces && lamp_piece_live(o) && scene_view_admits(view_grid,0,o.view_index,o.view_own_distance,
-        o.view_distance_squared,view_distance_scale,view_general_distance,eye,o.view_origin)) return true;
+    if(d<=(o.view_own_distance?own:view_general_distance)) {
+        if(!listed) return true;
+        if(list<=view_grid.lists.size()) if(const auto &members=view_grid.lists[list-1].members; o.view_index<members.size() && members[o.view_index]) return true;
+        if(lamp_pieces && lamp_piece_live(o)) return true;
+    }
+    if(far_distance<=kFarNear || d<=kFarNear*kFarNear || d>far_distance*far_distance) return false;
     return far_admits(o,listed?list:0,eye);
 }
+
 uint64_t lamp_glass_surfaces(const std::vector<std::vector<XMFLOAT3>> &surfaces,const std::vector<XMFLOAT3> &lamps) {
     constexpr float kLocal=1.5f,kNearest=0.5f;
     const auto d2=[](const XMFLOAT3 &a,const XMFLOAT3 &b) { const float x=a.x-b.x,y=a.y-b.y,z=a.z-b.z; return x*x+y*y+z*z; };
@@ -721,12 +722,16 @@ void SceneRegistry::record_view_stage(const SceneObject &o,uint8_t stage) const 
     if(index<view_owned_stage.size()) view_owned_stage[index]=stage;
 }
 #endif
-bool SceneRegistry::selected_for_view(const SceneObject &o,unsigned view) const {
+bool SceneRegistry::drawn_for_view(const SceneObject &o,unsigned view) const {
     if(!view_requested) return true;
     if(!view_ready || view>2 || o.view_pool>=pools.size()) return false;
     const auto index=(o.view_pool?pools[0].count:0)+o.view_index;
     const auto &selected=view?view_eye_drawn[view-1]:view_owned_drawn;
-    if(index<selected.size() && selected[index]!=0) return true;
+    return index<selected.size() && selected[index]!=0;
+}
+bool SceneRegistry::selected_for_view(const SceneObject &o,unsigned view) const {
+    if(drawn_for_view(o,view)) return true;
+    if(!view_ready || view>2 || o.view_pool>=pools.size()) return false;
     // Not visited piece by piece (its whole cell lay outside the view): decided all the same when the view's rules
     // admit it and it lies wholly outside, as a visited piece outside the view is.
 #ifdef XI12_SCENE_DEBUG

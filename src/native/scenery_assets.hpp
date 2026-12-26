@@ -21,6 +21,18 @@ struct SceneryLayout {
     int32_t light_record_bias = 0;
     uint32_t light_record_stride = 0, light_data = 0;
     std::array<uintptr_t,4> calls{};
+    // The routine's two mesh draws (packed, plain), their calls of the game's own draw routine, and what lets that routine
+    // draw a mesh twice, once more into its second picture: a byte in the game's device object, and that picture itself
+    // (a field of the object draw_second points at). One of them 0: it only passes the draw on. No routine: not found.
+    std::array<uintptr_t,2> draws{};
+    uintptr_t draw_routine = 0, draw_second = 0;
+    uint32_t draw_twice = 0, draw_second_picture = 0;
+    uintptr_t draw_device = 0;   // where the game keeps its device object
+    // What the routine set last and sets again only for another: the four lamps' ids and the area (renderer fields; 0: not found).
+    uint32_t current_lights = 0, current_area = 0;
+    // Where the game has gone through a pool's pieces (the pieces it kept for last too), before it sets anything back:
+    // cmp dword ptr [ebp+field],1, seven bytes, ebp its renderer. 0: not found.
+    uintptr_t pool_end = 0;
 };
 struct SceneryInputLayout {
     uintptr_t directional = 0, dual_directional = 0, ambient = 0, ambient_float = 0, fog = 0, tint = 0;
@@ -56,6 +68,12 @@ uint8_t scenery_detail_original(uintptr_t select, unsigned offset);   // offset 
 unsigned scenery_pose(unsigned count, float phase);
 unsigned scenery_lod(const float (&distance)[2], const DirectX::XMFLOAT3 &eye, const DirectX::XMFLOAT3 &origin);
 bool scenery_visible(const CasterBounds &bounds, const DirectX::XMFLOAT4X4 &world_to_clip);
+// (local zonecull A/B) 1 while the file zc-ab.off is in the game folder: the local changes step aside (Renderer::present
+// looks every 30 frames).
+extern int zc_ab_off;
+extern int zc_occ_request;
+extern int zc_cullmove_off, zc_orbit, zc_audit_request;   // (local zonecull: zc-cullmove.off, zc-orbit.flag (test only), zc-audit.flag)
+extern int zc_cull_off;   // (local zonecull: occlusion culling off while zc-cull.off is beside d3d8.dll)   // (local zonecull: occlusion census, zc-occ.flag; scenery_renderer.cpp)
 
 struct SceneryVertex {
     DirectX::XMFLOAT3 position, normal;

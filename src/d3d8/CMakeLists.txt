@@ -17,10 +17,16 @@ set(D3D8TO9_SOURCE
   ../front/game.cpp
   ../front/texture_memory.hpp
   ../front/texture_memory.cpp
+  ../front/mip_blocks.hpp
+  ../front/mip_blocks.cpp
+  ../front/game_mips.hpp
+  ../front/game_mips.cpp
   ../native/native.hpp
   ../native/pipeline.hpp
   ../native/formats.cpp
   ../native/renderer.cpp
+  ../native/list_thread.hpp
+  ../native/list_thread.cpp
   ../native/rt_assets.cpp
   ../native/rt_pack.cpp
   ../native/crash_record.cpp
@@ -48,6 +54,7 @@ set(D3D8TO9_SOURCE
   ../native/panel/panel_rows.cpp
   ../native/panel/panel_zones.cpp
   ../native/panel/report.cpp
+  ../native/tool_draws.cpp
   ../native/panel/update_check.cpp
   ../../third_party/imgui/imgui.cpp
   ../../third_party/imgui/imgui_draw.cpp
@@ -160,6 +167,11 @@ target_sources(d3d8to9 PRIVATE ${XI12_FXC_HEADERS})
 target_compile_definitions(d3d8to9 PRIVATE _CRT_SECURE_NO_WARNINGS)
 target_link_libraries(d3d8to9 d3d12 dxgi d3dcompiler psapi dxguid version winhttp)
 
+option(XIRIS_OWN_REMOVER "Offer our own grain remover before DLSS (a trial, not clean enough yet)" OFF)
+if(XIRIS_OWN_REMOVER)
+  add_compile_definitions(XIRIS_OWN_REMOVER)
+endif()
+
 option(XI12_SCENE_DEBUG "Build M1 registry inspection and detached flat camera" OFF)
 if(XI12_SCENE_DEBUG)
   target_compile_definitions(d3d8to9 PRIVATE XI12_SCENE_DEBUG)
@@ -184,7 +196,7 @@ if(XI12_SCENE_DEBUG)
   target_include_directories(vr-settings-tests PRIVATE ../native ../native/vr)
   target_compile_definitions(vr-settings-tests PRIVATE _CRT_SECURE_NO_WARNINGS)
   #: the settings panel: its tabs and rows, and what it saves, sends at login and brings over, on a stand-in renderer, offline.
-  add_executable(panel-tests ../../tests/panel-test.cpp ../native/panel/panel.cpp ../native/panel/panel_i18n.cpp ../native/panel/panel_keys.cpp ../native/panel/panel_rows.cpp ../native/panel/panel_zones.cpp ../native/panel/report.cpp ../../third_party/imgui/imgui.cpp
+  add_executable(panel-tests ../../tests/panel-test.cpp ../native/panel/panel.cpp ../native/panel/panel_i18n.cpp ../native/panel/panel_keys.cpp ../native/panel/panel_rows.cpp ../native/panel/panel_zones.cpp ../native/panel/report.cpp ../native/tool_draws.cpp ../../third_party/imgui/imgui.cpp
     ../../third_party/imgui/imgui_draw.cpp ../../third_party/imgui/imgui_tables.cpp ../../third_party/imgui/imgui_widgets.cpp)
   target_link_libraries(panel-tests psapi version)
   target_include_directories(panel-tests PRIVATE source ../front ../native ../../third_party/imgui)
@@ -267,4 +279,7 @@ if(XI12_SCENE_DEBUG)
   #: which of the game's effects give light (spells and abilities, crafting by its crystal effect), offline.
   add_executable(effect-kinds-tests ../../tests/effect-kinds-test.cpp)
   target_include_directories(effect-kinds-tests PRIVATE ../native)
+  #: (local zonecull weather) the weather's profile and the ground's soak/dry timers, offline.
+  add_executable(weather-state-tests ../../tests/weather-state-test.cpp)
+  target_include_directories(weather-state-tests PRIVATE ../native)
 endif()

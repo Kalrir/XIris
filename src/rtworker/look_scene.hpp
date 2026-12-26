@@ -31,10 +31,14 @@ class LookScene {
     // the shadow maps alone (rays() false).
     bool open(const wchar_t *mapping, ID3D12Device *device, ID3D12CommandQueue *queue, ID3D12Fence *fence, uint64_t *fence_value);
     bool rays() const { return rays_; }
+    // (local zonecull wx16) Cut-out shapes carry an opacity micromap (look_omm.hlsl): the programs that trace them must be
+    // built to read it (the card needs ray tracing tier 1.2 and shader model 6.9).
+    bool leaf_maps() const { return omm_pso_ != nullptr; }
     // A shape as the shadow maps draw it (its buffer, its parts, its textures' views at views.first + 1 + texture).
     struct Shape {
         ComPtr<ID3D12Resource> blas;                   // every pose's structure, one after another (none without rays)
         std::vector<D3D12_GPU_VIRTUAL_ADDRESS> poses;  // each pose's in it
+        ComPtr<ID3D12Resource> leaf_map;               // a cut-out's opacity micromap, which every pose's structure reads
         ComPtr<ID3D12Resource> source;                 // what a ray reads of a surface it met; alpha-tested: and its textures
         std::vector<ComPtr<ID3D12Resource>> textures;
         Views views;
@@ -140,6 +144,12 @@ class LookScene {
     static constexpr unsigned kSaid = 20;
     HRESULT failed(HRESULT hr, const char *format, ...);   // a shape's or scene's failure put in words for failures()
     HRESULT build_asset(Pending &asset);
+    struct LeafMap {   // what one shape's micromap is made with, until the GPU is past the build
+        ComPtr<ID3D12Resource> states, indices, descs, scratch, result;
+        std::vector<uint32_t> base;   // each part's first triangle among the shape's
+    };
+    void open_leaf_maps();
+    HRESULT make_leaf_map(const rt::AssetSlot &slot, const Views &views, ID3D12GraphicsCommandList4 *list, LeafMap &out);
     HRESULT build_tlas(const rt::FrameSlot &frame, uint64_t completed);
     MapCasters map_casters(const rt::FrameSlot &frame);
     HRESULT make_top(Top &top);
@@ -172,6 +182,8 @@ class LookScene {
     std::vector<Built> built_;                     // the last few frames', oldest first
     std::vector<Retired> retired_;
     std::vector<std::future<void>> letting_go_;   // large batches of them, each released on a thread of its own (update)
+    ComPtr<ID3D12RootSignature> omm_root_;
+    ComPtr<ID3D12PipelineState> omm_pso_;          // look_omm.hlsl; none: cut-outs are tested triangle by triangle
     ComPtr<ID3D12DescriptorHeap> heap_;
     ComPtr<ID3D12Resource> parts_;                 // parts(): an upload buffer, mapped for good
     uint32_t *part_values_ = nullptr;

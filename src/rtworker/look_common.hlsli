@@ -44,6 +44,18 @@ float3 effects_under(float3 light, float4 mirror, Texture2D<float4> colour, Text
     const float3 seen = mirror.a * mirror.rgb;
     return effects(max(light - seen, 0) / (1 - mirror.a), colour, before, px) * (1 - mirror.a) + seen;
 }
+// (local zonecull wx16) A query of the scenery. Built with OMM (shader model 6.9) the cut-outs' opacity micromaps answer for
+// their leaves (look_omm.hlsl) and only their edges come back as candidates. COARSE_LEAVES: a ray whose cut-out test reads
+// the texture at a quarter of a unit takes the micromap's answer for the edges too.
+// SOLID_RAYS: a mask's instances that are no cut-out (look_scene.cpp), for a ray that passes every leaf.
+#ifdef OMM
+#define SCENE_QUERY(flags) RayQuery<flags, RAYQUERY_FLAG_ALLOW_OPACITY_MICROMAPS>
+#define COARSE_LEAVES RAY_FLAG_FORCE_OMM_2_STATE
+#else
+#define SCENE_QUERY(flags) RayQuery<flags>
+#define COARSE_LEAVES RAY_FLAG_NONE
+#endif
+#define SOLID_RAYS(mask) ((mask) << 3)
 #ifdef LOOK_VIEW
 // The picture's rays meet a swaying plant as it stands this frame (look_scene.cpp: its instance with mask 1; its
 // first pose, kept for the light meters, has mask 2; a still shape has both).

@@ -204,6 +204,13 @@ bool LookLink::start(ID3D12Device *dev, ID3D12Fence *own, const std::wstring &ex
         wchar_t parts[12];
         swprintf_s(parts, L"%u", light_early_);
         SetEnvironmentVariableW(L"XI12_LIGHT_EARLY", parts);
+        // zonecull: vkd3d-proton's queue trace (VKD3D_QUEUE_PROFILE) to a file of the helper's own, not the game's.
+        wchar_t zc_profile[520]{};
+        const DWORD zc_profile_n = GetEnvironmentVariableW(L"VKD3D_QUEUE_PROFILE", zc_profile, 500);
+        if (zc_profile_n && zc_profile_n < 500) {
+            std::wstring helper_profile = std::wstring(zc_profile) + L".helper.json";
+            SetEnvironmentVariableW(L"VKD3D_QUEUE_PROFILE", helper_profile.c_str());
+        }
         const BOOL created = CreateProcessW(exe.c_str(), command.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW | CREATE_SUSPENDED,
                                             nullptr, nullptr, &startup, &process);
         const DWORD error = GetLastError();
@@ -211,6 +218,8 @@ bool LookLink::start(ID3D12Device *dev, ID3D12Fence *own, const std::wstring &ex
         SetEnvironmentVariableW(L"XI12_FSR_FG", nullptr);
         SetEnvironmentVariableW(L"XI12_NGX_EARLY", nullptr);
         SetEnvironmentVariableW(L"XI12_LIGHT_EARLY", nullptr);
+        if (zc_profile_n && zc_profile_n < 500)
+            SetEnvironmentVariableW(L"VKD3D_QUEUE_PROFILE", zc_profile);
         if (!created) {
             hr = HRESULT_FROM_WIN32(error);
             missing_ = error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND;
@@ -474,7 +483,8 @@ static HRESULT make_set(ID3D12Device *dev, const wchar_t *mapping, const look::G
     if (SUCCEEDED(hr)) {
         named(L"result");
         hr = make_shared(dev, DXGI_FORMAT(g.result_format), g.result_width, g.result_height,
-                         D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, name, t.result, handles[3]);
+                         D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS | D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,   // (a target: the helper's rain and snow, look_weather.hpp)
+                         name, t.result, handles[3]);
     }
     // The sun pass's inputs, at the picture's size, our scenery's targets in place (version 29): the sun term, our
     // scenery's depth, and its surface (our own sun light's exact point and true face; made with the others, so switching

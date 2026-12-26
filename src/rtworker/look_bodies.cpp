@@ -45,6 +45,14 @@ HRESULT LookBodies::open(ID3D12Device *device, ID3D12Fence *fence, const uint64_
         if (!sizes.ResultDataMaxSizeInBytes)
             hr = E_INVALIDARG;
     }
+    if (SUCCEEDED(hr)) {   // zonecull refit: room for the top structure built to allow updates, and for its update
+        D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS updatable = top;
+        updatable.Flags |= D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_ALLOW_UPDATE;
+        D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO more{};
+        dev_->GetRaytracingAccelerationStructurePrebuildInfo(&updatable, &more);
+        sizes.ResultDataMaxSizeInBytes = std::max(sizes.ResultDataMaxSizeInBytes, more.ResultDataMaxSizeInBytes);
+        sizes.ScratchDataSizeInBytes = std::max({sizes.ScratchDataSizeInBytes, more.ScratchDataSizeInBytes, more.UpdateScratchDataSizeInBytes});
+    }
     tlas_each_ = aligned(sizes.ResultDataMaxSizeInBytes);
     tlas_scratch_each_ = aligned(sizes.ScratchDataSizeInBytes ? sizes.ScratchDataSizeInBytes : 1);
     if (SUCCEEDED(hr))
@@ -166,6 +174,7 @@ D3D12_GPU_VIRTUAL_ADDRESS LookBodies::record(ID3D12GraphicsCommandList4 *list, c
         mirror_ = mirrored ? std::move(opened) : nullptr;
         serial_ = slot.bodies_pool;
         pool_size_ = pool_->GetDesc().Width;
+        blas_updatable_ = false, tlas_last_ = -1;   // (zonecull refit: a new pool's addresses)
         if (log)
             fprintf(log, "sun: bodies: pool %llu open (%.1f MB)\n", static_cast<unsigned long long>(serial_), double(pool_size_) / 1048576.0),
                 fflush(log);
@@ -174,6 +183,7 @@ D3D12_GPU_VIRTUAL_ADDRESS LookBodies::record(ID3D12GraphicsCommandList4 *list, c
         mirror::copy_bodies(list, mirror_.Get(), pool_.Get(), slot);
     // One geometry per body that casts: solid, or a candidate the pass keeps by its fade; each inside the pool.
     geometry_.clear();
+    key_now_.clear();
     const D3D12_GPU_VIRTUAL_ADDRESS base = pool_->GetGPUVirtualAddress();
     uint32_t *fades = fade_values_ + size_t(r) * 2 * max_bodies;
     uint64_t triangles = 0;
@@ -200,6 +210,7 @@ D3D12_GPU_VIRTUAL_ADDRESS LookBodies::record(ID3D12GraphicsCommandList4 *list, c
         fades[geometry_.size()] = fade;
         fades[max_bodies + geometry_.size()] = b.fade >> 8;
         geometry_.push_back(g);
+        key_now_.push_back({b.identity, b.positions, b.vertices, b.indices, b.index_count, fade >= 255 ? 1u : 0u});
         triangles += b.index_count / 3;
     }
     if (geometry_.empty())
@@ -210,12 +221,30 @@ D3D12_GPU_VIRTUAL_ADDRESS LookBodies::record(ID3D12GraphicsCommandList4 *list, c
     bottom.Inputs.NumDescs = UINT(geometry_.size());
     bottom.Inputs.pGeometryDescs = geometry_.data();
     bottom.Inputs.Flags = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_BUILD;
+    const bool refit = zc_refit;
+    if (refit)
+        bottom.Inputs.Flags |= D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_ALLOW_UPDATE;
     D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO sizes{};
     dev_->GetRaytracingAccelerationStructurePrebuildInfo(&bottom.Inputs, &sizes);
+    const ID3D12Resource *blas_was = blas_.Get();
     if (!sizes.ResultDataMaxSizeInBytes ||
         FAILED(grow(blas_, blas_size_, sizes.ResultDataMaxSizeInBytes, D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE)) ||
-        FAILED(grow(scratch_, scratch_size_, sizes.ScratchDataSizeInBytes ? sizes.ScratchDataSizeInBytes : 1, D3D12_RESOURCE_STATE_COMMON)))
+        FAILED(grow(scratch_, scratch_size_, std::max<UINT64>({sizes.ScratchDataSizeInBytes, sizes.UpdateScratchDataSizeInBytes, 1}),
+                    D3D12_RESOURCE_STATE_COMMON))) {
+        blas_updatable_ = false, tlas_last_ = -1;
         return 0;   // short of memory: nothing casts this time, the next job tries again
+    }
+    // zonecull refit: an update in place where the same bodies' same lists stand where they stood (only poses moved)
+    const bool update = refit && blas_updatable_ && blas_was == blas_.Get() && refits_ + 1 < kRefitEvery && key_now_ == key_;
+    if (update) {
+        bottom.Inputs.Flags |= D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PERFORM_UPDATE;
+        bottom.SourceAccelerationStructureData = blas_->GetGPUVirtualAddress();
+        ++refits_;
+    } else {
+        refits_ = 0;
+        blas_updatable_ = refit;
+        key_.swap(key_now_);
+    }
     // Every earlier job's work on the arenas (its build, its traces) first, and only that (the job's other work, the
     // light meters, goes on beside the build); the pool readable for the build.
     D3D12_RESOURCE_BARRIER b[5]{};
@@ -250,6 +279,15 @@ D3D12_GPU_VIRTUAL_ADDRESS LookBodies::record(ID3D12GraphicsCommandList4 *list, c
     over.Inputs.InstanceDescs = instances_->GetGPUVirtualAddress() + r * sizeof(D3D12_RAYTRACING_INSTANCE_DESC);
     over.Inputs.Flags = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_BUILD;
     const D3D12_GPU_VIRTUAL_ADDRESS address = tlas_->GetGPUVirtualAddress() + r * tlas_each_;
+    if (refit) {   // zonecull refit: the top structure updated from the last job's (same one instance, same bottom structure)
+        over.Inputs.Flags |= D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_ALLOW_UPDATE;
+        if (tlas_last_ >= 0 && tlas_last_blas_ == instance.AccelerationStructure) {
+            over.Inputs.Flags |= D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PERFORM_UPDATE;
+            over.SourceAccelerationStructureData = tlas_->GetGPUVirtualAddress() + UINT64(tlas_last_) * tlas_each_;
+        }
+        tlas_last_ = int(r), tlas_last_blas_ = instance.AccelerationStructure;
+    } else
+        tlas_last_ = -1;
     over.DestAccelerationStructureData = address;
     over.ScratchAccelerationStructureData = tlas_scratch_->GetGPUVirtualAddress() + r * tlas_scratch_each_;
     list->BuildRaytracingAccelerationStructure(&over, 0, nullptr);

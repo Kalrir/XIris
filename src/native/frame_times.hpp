@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <string>
+#include "../rtworker/look_relay.hpp"
 
 namespace xi12::native {
 // Allocated once only when enabled. No clock reads, file polls or storage when off.
@@ -29,7 +30,29 @@ public:
     // submits: ExecuteCommandLists calls after the last frame's Present submission up to this one's, itself included.
     // handoff: this frame's hand-off n to the look helper (0: none), the key to the helper's look-times.csv.
     struct Sample { uint64_t frame=0; int64_t qpc=0,interval=0,wall=0,cpu=0; uint64_t readbacks=0; double readback_us=0; Light light{}; Clock clock{};
-                    uint32_t submits=0; uint64_t handoff=0; Ours ours{}; };
+                    uint32_t submits=0; uint64_t handoff=0; Ours ours{};
+                    // zonecull timeline (QPC): the frame's first ExecuteCommandLists, the hand-off's submit, Present's call.
+                    int64_t q_first_submit=0,q_handoff_submit=0,q_present_begin=0,q_present_end=0;
+                    // (local zonecull w0) game-thread stamps (QPC, 0: none this frame), see Stamp; gate: the game thread's
+                    // waits for the present thread's last Present (ms); worker: 1 Present ran on the present thread, 0 inline.
+                    int64_t st[10]{}; float gate_ms=0; int worker=-1;
+                    // (local zonecull w2) w2: 1 the scenery draws were recorded on the worker, 0 on the game thread, -1 none;
+                    // w2_a: the pass's game-thread half (select, sort, cull, pre-pass); w2_b: the draw recording (wherever it
+                    // ran); w2_join: the game thread's wait for the worker.
+                    int w2=-1; float w2_a=0,w2_b=0,w2_join=0; };
+    // (local zonecull w0) StFrameStart: the end of the previous Device::Present (after the frame limit); StPrevLimit: the
+    // previous frame's frame-limit call (both stamped after that frame's row, so they land in this one); StZlBegin/End:
+    // zone_light_frame (snapshot + our scenery); StSceneryBegin/StRenderEnd: our scenery's scope to the end of render;
+    // StCut/StCutEnd: the game's first full-window copy (helper round trip + window pass); StDevPresent: Device::Present's
+    // entry (after Ashita's and the addons' Present work); StRPresent: Renderer::present's entry (after UI flush).
+    enum Stamp : unsigned { StFrameStart, StPrevLimit, StZlBegin, StZlEnd, StSceneryBegin, StRenderEnd, StCut, StCutEnd,
+                            StDevPresent, StRPresent, Stamps };
+    static_assert(Stamps<=10,"Sample::st");
+    void stamp(Stamp k) { st_[k]=qpc_now(); }
+    void stamp_first(Stamp k) { if(!st_[k]) st_[k]=qpc_now(); }
+    void gate(double ms) { gate_ms_+=float(ms); }
+    void worker(int on) { worker_=on; }
+    void w2(int mode,float a,float b,float join) { w2_=mode; w2_a_=a; w2_b_=b; w2_join_=join; }
     explicit FrameTimes(const std::wstring &directory)
         : flag_(directory+L"\\frame-times.flag"), csv_(directory+L"\\frame-times.csv") {
         LARGE_INTEGER f;QueryPerformanceFrequency(&f);frequency_=f.QuadPart;
@@ -52,7 +75,14 @@ public:
     // window pass that takes the helper's result back (flat: into W; VR: into each eye). The rest go on the main list.
     enum GpuPoint : unsigned { ShadowBegin, ShadowEnd, ColorBegin, ColorEnd, MotionBegin, MotionEnd, HandoffBegin, HandoffEnd,
                                FrameBegin, CutBegin, InputsReady, FrameEnd, EyeSceneryBegin, EyeSceneryEnd, WindowEnd, GpuPoints };
+    void relay(const look::FenceRelay *r) { relay_=r; }
+    // zonecull timeline: just before each ExecuteCommandLists (the frame's first is kept) and before the hand-off's submit.
+    void cpu_submit() { if(!q_first_submit_) q_first_submit_=qpc_now(); }
+    void cpu_handoff_submit() { q_handoff_submit_=qpc_now(); }
+    void present_qpc(uint64_t frame,int64_t b,int64_t e) { auto &s=samples_[(next_+capacity-1)%capacity]; if(count_ && s.frame==frame) s.q_present_begin=b,s.q_present_end=e; }
+    static int64_t qpc_now() { LARGE_INTEGER q;QueryPerformanceCounter(&q);return q.QuadPart; }
     void gpu_init(ID3D12Device *device,ID3D12CommandQueue *queue) {
+        queue_=queue;
         const D3D12_QUERY_HEAP_DESC q{D3D12_QUERY_HEAP_TYPE_TIMESTAMP,gpu_slots*GpuPoints,0};
         D3D12_HEAP_PROPERTIES hp{};hp.Type=D3D12_HEAP_TYPE_READBACK;
         D3D12_RESOURCE_DESC bd{};bd.Dimension=D3D12_RESOURCE_DIMENSION_BUFFER;bd.Width=gpu_slots*GpuPoints*8;bd.Height=1;
@@ -65,7 +95,7 @@ public:
         gpu_frequency_=f;
     }
     // Right after the Present submission of the frame before: the GPU marks from here on are this frame's.
-    void gpu_frame(uint64_t frame) { frame_=frame;auto &slot=gpu_slots_[frame%gpu_slots];slot.frame=frame;slot.mask=0;slot.pending=false; }
+    void gpu_frame(uint64_t frame) { frame_=frame;auto &slot=gpu_slots_[frame%gpu_slots];slot.frame=frame;slot.mask=0;slot.pending=false;slot.n=0; }
     void gpu_mark(ID3D12GraphicsCommandList *list,GpuPoint point) {
         if(!gpu_heap_ || !list) return;
         list->EndQuery(gpu_heap_.Get(),D3D12_QUERY_TYPE_TIMESTAMP,UINT(frame_%gpu_slots)*GpuPoints+point);
@@ -90,6 +120,13 @@ public:
                 span(HandoffBegin,HandoffEnd),{float(span(FrameBegin,FrameEnd)),float(span(FrameBegin,CutBegin)),float(span(CutBegin,InputsReady)),
                 float(span(InputsReady,HandoffEnd)),float(span(HandoffEnd,FrameEnd)),float(span(EyeSceneryBegin,EyeSceneryEnd)),
                 float(span(HandoffEnd,WindowEnd))}};
+            {   // zonecull timeline: raw ticks, the relay's stamps for this frame's n, a clock calibration now and then
+                auto &g=gpu_ring_[slot.frame%capacity];
+                const unsigned pts[5]={FrameBegin,CutBegin,InputsReady,HandoffEnd,FrameEnd};
+                for(unsigned k=0;k<5;++k) g.tick[k]=((slot.mask>>pts[k])&1)?ticks[pts[k]]:0;
+                if(relay_ && slot.n) { g.q_inputs_seen=relay_->seen_qpc(0,slot.n); g.q_done_signalled=relay_->signalled_qpc(0,slot.n); }
+                if(queue_ && (++calibrations_%32)==1) { UINT64 gt=0,ct=0; if(SUCCEEDED(queue_->GetClockCalibration(&gt,&ct))) g.cal_gpu=gt,g.cal_qpc=ct; }
+            }
             gpu_readback_->Unmap(0,&none);
         }
         auto &slot=gpu_slots_[frame_%gpu_slots];
@@ -99,7 +136,7 @@ public:
             const UINT index=UINT(frame_%gpu_slots)*GpuPoints+point;
             list->ResolveQueryData(gpu_heap_.Get(),D3D12_QUERY_TYPE_TIMESTAMP,index,end-point,gpu_readback_.Get(),UINT64(index)*8);
         }
-        slot.pending=slot.mask!=0;slot.fence=fence_after_submit;
+        slot.pending=slot.mask!=0;slot.fence=fence_after_submit;slot.n=handoff_;
     }
     // During the frame: the zone light (its first sample is kept, the rest counted) and, before the frame's submit, the
     // arc calls' clock. Both go into the frame's row at submitted.
@@ -114,7 +151,11 @@ public:
     void submitted(uint64_t frame,uint64_t readbacks=0,double readback_us=0,uint64_t submits=0) {
         LARGE_INTEGER q;QueryPerformanceCounter(&q);const auto cpu=cpu_ticks();
         if(start_ && previous_) append({frame,q.QuadPart,q.QuadPart-previous_,q.QuadPart-start_,cpu-start_cpu_,
-            readbacks-start_readbacks_,readback_us-start_readback_us_,light_,clock_,uint32_t(submits-previous_submits_),handoff_});
+            readbacks-start_readbacks_,readback_us-start_readback_us_,light_,clock_,uint32_t(submits-previous_submits_),handoff_,{},
+            q_first_submit_,q_handoff_submit_});
+        if(start_ && previous_) { auto &s=samples_[(next_+capacity-1)%capacity]; for(unsigned k=0;k<Stamps;++k) s.st[k]=st_[k]; s.gate_ms=gate_ms_; s.worker=worker_; s.w2=w2_; s.w2_a=w2_a_; s.w2_b=w2_b_; s.w2_join=w2_join_; }
+        for(auto &v:st_) v=0; gate_ms_=0; worker_=-1; w2_=-1; w2_a_=w2_b_=w2_join_=0;
+        q_first_submit_=q_handoff_submit_=0;
         previous_=q.QuadPart;previous_submits_=submits;
         light_={}; clock_={}; handoff_=0;
     }
@@ -131,7 +172,10 @@ public:
         fprintf(f,"frame,qpc,qpc_frequency,interval_ms,frame_wall_ms,thread_cpu_ms,readback_waits,readback_wait_ms,gpu_shadow_ms,gpu_owned_color_ms,gpu_motion_ms,gpu_handoff_ms,"
             "light_x,light_y,light_z,light_r,light_g,light_b,ambient,light_samples,clock_in,clock_used,smooth,arc_calls,arc_smoothed,arc_passed,"
             "cpu_snapshot_ms,cpu_registry_ms,cpu_scenery_ms,cpu_present_ms,cpu_uploads_ms,cpu_wait_ms,cpu_throttle_ms,submits,"
-            "gpu_frame_ms,gpu_precut_ms,gpu_cut_ms,gpu_wait_ms,gpu_post_ms,handoff_n,gpu_eye_scenery_ms,gpu_window_ms\n");
+            "gpu_frame_ms,gpu_precut_ms,gpu_cut_ms,gpu_wait_ms,gpu_post_ms,handoff_n,gpu_eye_scenery_ms,gpu_window_ms,"
+            "gpu_frequency,tick_begin,tick_cut,tick_inputs,tick_handoff_end,tick_end,q_first_submit,q_handoff_submit,q_present_begin,"
+            "q_present_end,q_inputs_seen,q_done_signalled,cal_gpu,cal_qpc,"
+            "q_frame_start,q_prev_limit,q_zl_begin,q_zl_end,q_scenery_begin,q_render_end,q_cut,q_cut_end,q_dev_present,q_r_present,gate_ms,worker,w2,w2_a_ms,w2_b_ms,w2_join_ms\n");
         const auto first=(next_+capacity-count_)%capacity;
         for(size_t n=0;n<count_;++n) {
             const auto &s=samples_[(first+n)%capacity];
@@ -156,7 +200,13 @@ public:
             const auto span=[&](unsigned i){ if(gpu && g.frame_us[i]>=0) fprintf(f,",%.6f",g.frame_us[i]/1000.); else fputs(",",f); };
             for(unsigned i=0;i<5;++i) span(i);
             if(s.handoff) fprintf(f,",%llu",s.handoff); else fputs(",",f);
-            span(5); span(6); fputs("\n",f);
+            span(5); span(6);
+            fprintf(f,",%llu",gpu_frequency_);
+            for(unsigned k=0;k<5;++k) if(gpu && g.tick[k]) fprintf(f,",%llu",g.tick[k]); else fputs(",",f);
+            fprintf(f,",%lld,%lld,%lld,%lld",s.q_first_submit,s.q_handoff_submit,s.q_present_begin,s.q_present_end);
+            if(gpu) fprintf(f,",%lld,%lld,%llu,%llu",g.q_inputs_seen,g.q_done_signalled,g.cal_gpu,g.cal_qpc); else fputs(",,,,",f);
+            for(unsigned k=0;k<Stamps;++k) fprintf(f,",%lld",s.st[k]);
+            fprintf(f,",%.4f,%d,%d,%.4f,%.4f,%.4f\n",s.gate_ms,s.worker,s.w2,s.w2_a,s.w2_b,s.w2_join);
         }
         const bool ok=!ferror(f);return fclose(f)==0 && ok;
     }
@@ -168,10 +218,11 @@ private:
             int64_t((uint64_t(user.dwHighDateTime)<<32)|user.dwLowDateTime);
     }
     static constexpr unsigned gpu_slots=16;
-    struct GpuSlot { uint64_t frame=UINT64_MAX,fence=0; unsigned mask=0; bool pending=false; };
+    struct GpuSlot { uint64_t frame=UINT64_MAX,fence=0,n=0; unsigned mask=0; bool pending=false; };
     // frame_us: FrameBegin to FrameEnd, to CutBegin, CutBegin to InputsReady, InputsReady to HandoffEnd (the queue's
     // wait for the helper), HandoffEnd to FrameEnd; VR's eye scenery; HandoffEnd to WindowEnd.
-    struct GpuSample { uint64_t frame=UINT64_MAX; double shadow_us=-1,color_us=-1,motion_us=-1,handoff_us=-1; float frame_us[7]{-1,-1,-1,-1,-1,-1,-1}; };
+    struct GpuSample { uint64_t frame=UINT64_MAX; double shadow_us=-1,color_us=-1,motion_us=-1,handoff_us=-1; float frame_us[7]{-1,-1,-1,-1,-1,-1,-1};
+                       uint64_t tick[5]{}; int64_t q_inputs_seen=0,q_done_signalled=0; uint64_t cal_gpu=0,cal_qpc=0; };
     // Not `{}`: MSVC expands a braced array's 65536 elements one by one, in every file that includes this (10 s and
     // 9.8 GB per compile). Every member has its own initialiser, so they start the same.
     std::array<Sample,capacity> samples_;
@@ -179,11 +230,13 @@ private:
     std::array<GpuSlot,gpu_slots> gpu_slots_{};
     Microsoft::WRL::ComPtr<ID3D12QueryHeap> gpu_heap_;
     Microsoft::WRL::ComPtr<ID3D12Resource> gpu_readback_;
-    uint64_t frame_=0,gpu_frequency_=1;
+    uint64_t frame_=0,gpu_frequency_=1,calibrations_=0;
+    const look::FenceRelay *relay_=nullptr; ID3D12CommandQueue *queue_=nullptr; int64_t q_first_submit_=0,q_handoff_submit_=0;
     size_t next_=0,count_=0;
     int64_t frequency_=0,start_=0,start_cpu_=0,previous_=0;
     uint64_t start_readbacks_=0,previous_submits_=0,handoff_=0;double start_readback_us_=0;
     Light light_{}; Clock clock_{};
+    int64_t st_[Stamps]{}; float gate_ms_=0; int worker_=-1; int w2_=-1; float w2_a_=0,w2_b_=0,w2_join_=0;
     std::wstring flag_,csv_;
 };
 }

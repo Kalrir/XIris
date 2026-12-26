@@ -46,9 +46,9 @@ bool move_call(uintptr_t call, uintptr_t from, uintptr_t to) {
     return ok;
 }
 const char *other_frame_tool() {
-    if (GetModuleHandleW(L"truefps.dll")) return "TrueFPS";
+    // (local zonecull build: as xiris-truefps-patch.py, the game's frame timing is always left to TrueFPS)
     if (GetModuleHandleW(L"framefix.dll")) return "FrameFix";
-    return nullptr;
+    return "TrueFPS";
 }
 }
 

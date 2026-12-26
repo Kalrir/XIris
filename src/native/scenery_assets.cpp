@@ -7,6 +7,8 @@
 #include <cfloat>
 #include <cstdint>
 #include <cstring>
+#include <xmmintrin.h>
+#include <emmintrin.h>
 #include <limits>
 
 namespace xi12::native {
@@ -50,24 +52,71 @@ unsigned scenery_lod(const float (&distance)[2], const DirectX::XMFLOAT3 &eye, c
     if (!finite_bits(d2) || !finite_bits(distance[0]) || !finite_bits(distance[1])) return UINT_MAX;
     return d2 > distance[1] ? 0 : d2 > distance[0] ? 1 : 2;
 }
+int zc_ab_off = 0;
+int zc_p2_off = 0, zc_sun_verify = 0;   // (local zonecull p2: native.hpp)
 bool scenery_visible(const CasterBounds &b, const DirectX::XMFLOAT4X4 &m) {
     // Adapted from Vana render/cull.rs + zone.wgsl (MIT; see THIRD_PARTY_NOTICES.md).
     // Test this view's six D3D clip planes, never the game's camera mask/PVS.
     const auto ok = finite_bits;
     if (!ok(b.min.x) || !ok(b.min.y) || !ok(b.min.z) || !ok(b.max.x) || !ok(b.max.y) || !ok(b.max.z) ||
         b.min.x > b.max.x || b.min.y > b.max.y || b.min.z > b.max.z) return false;
-    unsigned outside = 63;
-    const auto matrix = DirectX::XMLoadFloat4x4(&m);
-    for (unsigned i = 0; i < 8; ++i) {
-        DirectX::XMFLOAT4 p;
-        const auto corner = DirectX::XMVectorSet(i&1 ? b.max.x : b.min.x, i&2 ? b.max.y : b.min.y, i&4 ? b.max.z : b.min.z, 1);
-        DirectX::XMStoreFloat4(&p, DirectX::XMVector4Transform(corner, matrix));
-        if (!ok(p.x) || !ok(p.y) || !ok(p.z) || !ok(p.w)) return false;
-        const unsigned mask = unsigned(p.x < -p.w) | (unsigned(p.x > p.w)<<1) | (unsigned(p.y < -p.w)<<2) |
-            (unsigned(p.y > p.w)<<3) | (unsigned(p.z < 0)<<4) | (unsigned(p.z > p.w)<<5);
-        outside &= mask;
+    if (zc_ab_off) {   // (the eight corners, as upstream)
+        unsigned outside = 63;
+        const auto matrix = DirectX::XMLoadFloat4x4(&m);
+        for (unsigned i = 0; i < 8; ++i) {
+            DirectX::XMFLOAT4 p;
+            const auto corner = DirectX::XMVectorSet(i&1 ? b.max.x : b.min.x, i&2 ? b.max.y : b.min.y, i&4 ? b.max.z : b.min.z, 1);
+            DirectX::XMStoreFloat4(&p, DirectX::XMVector4Transform(corner, matrix));
+            if (!ok(p.x) || !ok(p.y) || !ok(p.z) || !ok(p.w)) return false;
+            const unsigned mask = unsigned(p.x < -p.w) | (unsigned(p.x > p.w)<<1) | (unsigned(p.y < -p.w)<<2) |
+                (unsigned(p.y > p.w)<<3) | (unsigned(p.z < 0)<<4) | (unsigned(p.z > p.w)<<5);
+            outside &= mask;
+        }
+        return !outside;
     }
-    return !outside;
+    // (local zonecull change) The box's centre and half size instead of its eight corners: all eight are outside a plane
+    // exactly when the plane's largest value over the box (its value at the centre plus the half size's reach) is below 0.
+    // (wx48) The six planes at once, each step in the order the plain code below takes it, so the values are its bits.
+    if (!(zc_p2_off & 2097152)) {
+        const __m128 low = _mm_loadu_ps(&b.min.x), high = _mm_loadu_ps(&b.min.z);   // (min and max.x; min.z and max)
+        const __m128 top = _mm_shuffle_ps(high, high, _MM_SHUFFLE(3, 3, 2, 1)), half = _mm_set1_ps(.5f);
+        const __m128 centre = _mm_mul_ps(_mm_add_ps(low, top), half), reach = _mm_mul_ps(_mm_sub_ps(top, low), half);
+        const __m128 minus = _mm_castsi128_ps(_mm_set_epi32(int(0x80000000u), 0, int(0x80000000u), 0));   // (+, -, +, -)
+        const __m128 plain = _mm_castsi128_ps(_mm_set1_epi32(0x7fffffff)), ends = _mm_setr_ps(0, 1, 0, 1);
+        const auto sides = [&](__m128 row, __m128 w) { return _mm_add_ps(_mm_xor_ps(_mm_shuffle_ps(row, row, _MM_SHUFFLE(1, 1, 0, 0)), minus), w); };
+        const auto depths = [&](__m128 row, __m128 w) { return _mm_add_ps(_mm_xor_ps(_mm_shuffle_ps(row, row, _MM_SHUFFLE(2, 2, 2, 2)), minus), _mm_mul_ps(w, ends)); };
+        __m128 row = _mm_loadu_ps(m.m[3]), w = _mm_shuffle_ps(row, row, _MM_SHUFFLE(3, 3, 3, 3));
+        __m128 v = sides(row, w), z = depths(row, w), rv = _mm_setzero_ps(), rz = rv;
+        const auto add = [&](int k, __m128 c, __m128 h) {
+            row = _mm_loadu_ps(m.m[k]); w = _mm_shuffle_ps(row, row, _MM_SHUFFLE(3, 3, 3, 3));
+            const __m128 s = sides(row, w), d = depths(row, w);
+            v = _mm_add_ps(v, _mm_mul_ps(s, c)); rv = _mm_add_ps(rv, _mm_mul_ps(_mm_and_ps(s, plain), h));
+            z = _mm_add_ps(z, _mm_mul_ps(d, c)); rz = _mm_add_ps(rz, _mm_mul_ps(_mm_and_ps(d, plain), h));
+        };
+        add(0, _mm_shuffle_ps(centre, centre, 0x00), _mm_shuffle_ps(reach, reach, 0x00));
+        add(1, _mm_shuffle_ps(centre, centre, 0x55), _mm_shuffle_ps(reach, reach, 0x55));
+        add(2, _mm_shuffle_ps(centre, centre, 0xAA), _mm_shuffle_ps(reach, reach, 0xAA));
+        v = _mm_add_ps(v, rv); z = _mm_add_ps(z, rz);
+        const __m128 zero = _mm_setzero_ps(), most = _mm_set1_ps(FLT_MAX);   // (0 to FLT_MAX: NaN and infinity fail)
+        return _mm_movemask_ps(_mm_and_ps(_mm_and_ps(_mm_cmpge_ps(v, zero), _mm_cmple_ps(v, most)),
+                                          _mm_and_ps(_mm_cmpge_ps(z, zero), _mm_cmple_ps(z, most)))) == 15;
+    }
+    const float c[3]{(b.min.x + b.max.x) * .5f, (b.min.y + b.max.y) * .5f, (b.min.z + b.max.z) * .5f};
+    const float h[3]{(b.max.x - b.min.x) * .5f, (b.max.y - b.min.y) * .5f, (b.max.z - b.min.z) * .5f};
+    const auto most = [&](int out, float sx, float sw) {   // the largest value of sx * clip[out] + sw * clip.w over the box
+        float v = sx * m.m[3][out] + sw * m.m[3][3], r = 0;
+        for (int k = 0; k < 3; ++k) {
+            const float w = sx * m.m[k][out] + sw * m.m[k][3];
+            v += w * c[k];
+            r += fabsf(w) * h[k];
+        }
+        return v + r;
+    };
+    // x < -w, x > w, y < -w, y > w, z < 0, z > w
+    const float planes[6]{most(0, 1, 1), most(0, -1, 1), most(1, 1, 1), most(1, -1, 1), most(2, 1, 0), most(2, -1, 1)};
+    for (const float v : planes)
+        if (!ok(v) || v < 0) return false;
+    return true;
 }
 const char *discover_scenery_inputs(ClientText text, const SceneryLayout &s, SceneryInputLayout &out) {
     if (!s.instance || !text.contains(s.instance, 0x1440)) return "scenery input body unresolved";
@@ -259,6 +308,38 @@ const char *discover_scenery_layout(ClientText text, const WorldCasterLayout &w,
         result.calls[calls++] = p;
     }
     if (calls!=4 || !result.bias[0] || !result.bias[1]) return "scenery call/bias cohort unresolved";
+    // Optional: without them every mesh draw goes through the whole device chain, as before.
+    const auto packed=result.instance+0x12d2, plain=result.instance+0x13db;
+    if(text.matches(packed,"8B 46 ?? 8B 0D ?? ?? ?? ?? 50 6A 00 6A 04 E8 ?? ?? ?? ?? E9") &&
+       text.matches(plain,"8B 46 ?? 8B 4B ?? 50 6A 00 51 8B 0D ?? ?? ?? ?? E8")) {
+        const auto routine=text.branch(plain+16);
+        if(routine && routine==text.branch(packed+14) && rd<uint32_t>(packed+5)==rd<uint32_t>(plain+12) &&
+           text.matches(routine,"83 EC 08 8D 44 24 00 56 8B F1 8D 4C 24 08 50 51 8B CE E8 ?? ?? ?? ?? 84 C0 0F 84")) {
+            const auto twice=text.branch(routine+18);
+            if(twice && text.matches(twice,"83 EC 0C 53 56 8B F1 32 DB 8A 86 ?? ?? ?? ?? 84 C0 0F 84 ?? ?? ?? ?? 8B 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 84 C0 0F 84")) {
+                const auto second=text.branch(twice+0x1d),object=text.data_operand(twice+0x19);
+                if(second && object && text.matches(second,"8B 41 ?? 85 C0 0F 95 C0 C3")) {
+                    result.draws={packed+14,plain+16}; result.draw_routine=routine; result.draw_twice=rd<uint32_t>(twice+11);
+                    result.draw_second=object; result.draw_second_picture=rd<uint8_t>(second+2);
+                    result.draw_device=text.data_operand(packed+5);
+                }
+            }
+        }
+    }
+    // Optional: without them the routine runs for every piece, as before.
+    const auto area=result.instance+0xa3d;
+    const unsigned lamps[]{0x1ee,0x29e,0x33a,0x3d6};
+    bool kept=result.draw_device && text.matches(area,"8B 85 ?? ?? ?? ?? 8B 8E ?? ?? ?? ?? 3B C1 0F 84 ?? ?? ?? ?? 85 C9 89 8D") &&
+        rd<uint32_t>(area+2)==rd<uint32_t>(area+24);
+    for(unsigned i=0;i<4 && kept;++i) {
+        const auto site=result.instance+lamps[i];
+        kept=rd<uint8_t>(site)==0x8b && rd<uint8_t>(site+1)==(i<3?0x95:0x8d) && rd<uint32_t>(site+2)==rd<uint32_t>(result.instance+lamps[0]+2)+i*4;
+    }
+    if(kept) {result.current_lights=rd<uint32_t>(result.instance+lamps[0]+2); result.current_area=rd<uint32_t>(area+2);}
+    if(kept) for(const auto call:result.calls) if(text.matches(call+5,"8B 85 ?? ?? ?? ?? 47 83 C6 0C 3B F8 7C ?? 83 BD ?? ?? ?? ?? 01 75 13 8B 15")) {
+        if(result.pool_end) {result.pool_end=0; break;}   // (one place only)
+        result.pool_end=call+19;
+    }
     out = result; return nullptr;
 }
 LocalLightState read_scenery_local_light(uintptr_t table,uint32_t id,const SceneryLayout &l,const SceneryInputLayout &inputs,D3DLIGHT8 &out) {

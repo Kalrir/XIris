@@ -114,7 +114,7 @@ bool framegen_layer_make(FramegenLayer &l, UINT w, UINT h) {
     l.state=D3D12_RESOURCE_STATE_RENDER_TARGET; l.width=w; l.height=h;
     l.rtv=r_.rtv_cpu.alloc(); l.srv=r_.srv_cpu.alloc();
     if (l.rtv==UINT_MAX || l.srv==UINT_MAX) { framegen_layer_free(l); return false; }
-    r_.dev->CreateRenderTargetView(l.res.Get(),nullptr,r_.rtv_cpu.at(l.rtv));
+    list_thread::views(r_.dev)->CreateRenderTargetView(l.res.Get(),nullptr,r_.rtv_cpu.at(l.rtv));
     r_.dev->CreateShaderResourceView(l.res.Get(),nullptr,r_.srv_cpu.at(l.srv));
     return true;
 }
@@ -370,6 +370,7 @@ uint64_t bounce_link_=0;                          // the link they are of (0: no
 bool bounce_ask_=false;                           // this frame's hand-off re-lights the meters
 float bounce_spacing_now_=0;                      // ... at this spacing (the finest grid's, in units)
 float bounce_sun_[3]{},bounce_sky_[3]{};          // ... with this sun or moon colour and sky light
+float bounce_sunlit_=1.f;                         // (local zonecull) the least light's share the day's sun adds to (sun_less)
 float bounce_least_[3]{};                         // ... and the least light anywhere (min_light of the zone's ambient)
 std::string look_machine_;                        // what this machine can do, as last logged (look_frame.inl)
 // Lamps and torches for the meters: each lamp's power as the meters get it, eased over about a third of a second
@@ -757,6 +758,12 @@ void look_bounce_frame(const SceneRegistry &scene,const ZoneLight &light,bool ow
     // Minimum brightness: that share of the zone's own ambient colour, in caves too (before the balance and the dial).
     for (unsigned i=0;i<3;++i) bounce_sun_[i]*=night_moon_*sun_tint_[i], bounce_sky_[i]*=night_ambient_*sky_tint_[i];   // darker nights, the sky's tint (the floor too)
     for (unsigned i=0;i<3;++i) bounce_least_[i]=bounce_sky_[i]*look_used_.min_light;
+    // (local zonecull) Minimum brightness is for shade: by day the sun adds to no more of it than the default (75 % of the
+    // zone's ambient); of the rest and the sun a surface gets the brighter. Added whole, 200 % burnt Buburimu's ground out.
+    {
+        const float day=night_clock_>=0 ? (1.f-look_night_share(float(night_clock_%5184000)/3600.f))*(1.f-cave_share_) : 0.f;
+        bounce_sunlit_=look_used_.min_light>.75f ? 1.f-day*(1.f-.75f/look_used_.min_light) : 1.f;
+    }
     // Ambient Light: the least light anywhere at least its level (scenery, characters and path tracing take it from here).
     if (const float floor=look_ambient_level(look_used_); floor>0.f) look_ambient_floor(bounce_least_,floor);
     if (look_used_.sun_darkness) look_move_light(bounce_sky_,bounce_sun_,look_used_.sun_darkness);
@@ -786,7 +793,7 @@ void look_bounce_frame(const SceneRegistry &scene,const ZoneLight &light,bool ow
         }
         b.middle={bounce_middle_[0],bounce_middle_[1],bounce_middle_[2],bounce_middle_[3]};
         b.strength=look_used_.bounce_strength; b.floor=look_used_.bounce_floor; b.alone=look_used_.view==ViewBounce;
-        memcpy(b.least,bounce_least_,sizeof b.least);
+        memcpy(b.least,bounce_least_,sizeof b.least); b.least_sunlit=bounce_sunlit_;
         look_steady();
         const float steady_edge=look_used_.bounce_ours ? look_fill_edge() : 0.f;
         b.steady[0]=steady_[0]; b.steady[1]=steady_[1]; b.steady[2]=steady_[2]; b.steady[3]=steady_edge;
@@ -817,7 +824,7 @@ void look_bounce_frame(const SceneRegistry &scene,const ZoneLight &light,bool ow
         memcpy(bounce_ff_.grid,b.grid,sizeof bounce_ff_.grid);
         memcpy(bounce_ff_.middle,bounce_middle_,sizeof bounce_ff_.middle);
         bounce_ff_.closed[0]=b.closed_edge; bounce_ff_.closed[1]=1; bounce_ff_.closed[2]=0; bounce_ff_.closed[3]=0;
-        bounce_ff_.least[0]=b.least[0]; bounce_ff_.least[1]=b.least[1]; bounce_ff_.least[2]=b.least[2]; bounce_ff_.least[3]=0;
+        bounce_ff_.least[0]=b.least[0]; bounce_ff_.least[1]=b.least[1]; bounce_ff_.least[2]=b.least[2]; bounce_ff_.least[3]=b.least_sunlit;
         bounce_ff_.steady[0]=steady_actor_[0]; bounce_ff_.steady[1]=steady_actor_[1]; bounce_ff_.steady[2]=steady_actor_[2]; bounce_ff_.steady[3]=steady_edge;
         bounce_ff_addr_=0;
         if (!b.alone) bounce_ff_frame_=r_.frame;
@@ -2629,7 +2636,7 @@ void helper_frame_end(const LookOptions &want) {
     const uint32_t mode=want.dlss ? want.dlss : helper_sr_armed_ && look_.dlss_last==DlssDlaa ? uint32_t(DlssDlaa) : 0u;
     // Path tracing: Ray Reconstruction is made with the pictures (Generation::before's bits), so switching it, or its
     // model, takes new ones, as a DLSS mode does.
-    const uint32_t traced_key=want.traced && mode ? 2u | (want.traced_preset&3u)<<4 |
+    const uint32_t traced_key=want.traced && mode ? 2u | look::traced_remover(want.traced_preset) |
         (want.traced_regen && want.upscaler==UpscalerFsr ? look::GenerationRegen : 0u) : 0u;   // (AMD's Ray Regeneration: with FSR)
     // Frame generation: made with the pictures too (`between` and NVIDIA's feature), so switching it takes new ones; at 3x
     // and 4x with a picture for each made frame, no more than the card allows once the helper has said (a second new set
@@ -2787,6 +2794,7 @@ void helper_slot_fill(look::Slot &slot,UINT w,UINT h,const float (&jitter)[2],bo
         if (look_used_.sky_living && sky_frame_.frame==r_.frame) for (int i=0;i<3;++i) slot.water_glow[i]=sky_frame_.glow[i]*peak;
     }
     if (look_used_.water && scenery_) memcpy(slot.water_fog,scenery_->color.widest_fog(),sizeof slot.water_fog);
+    look_weather_slot(slot);   // (local zonecull weather: wet surfaces and puddles for path tracing)
     // Water's mirror for path tracing, and ray tracing's (look_rt_mirrors): the nearest sixteen pieces of the water's surface
     // in reach of the main view.
     slot.water=0.f; slot.water_count=0;
@@ -2794,7 +2802,9 @@ void helper_slot_fill(look::Slot &slot,UINT w,UINT h,const float (&jitter)[2],bo
         rt_mirrors_said_=!rt_mirrors_said_;
         log("native: reflections under ray tracing: %s from frame %llu",rt_mirrors_said_ ? "wanted" : "not wanted",static_cast<unsigned long long>(r_.frame));
     }
-    if ((look_used_.traced || look_rt_mirrors()) && look_used_.traced_water>0.f && scenery_) {
+    const bool mirrors=(look_used_.traced || look_rt_mirrors()) && look_used_.traced_water>0.f;
+    if (!mirrors && scenery_) look_weather_water(slot,scenery_->color.water());   // (local zonecull weather: rain's rings on the water)
+    if (mirrors && scenery_) {
         auto water=scenery_->color.water();
         const float ex=light_centre_.x,ez=light_centre_.z;   // (the light meters' middle: where the player is)
         const auto away=[&](const SceneryRenderer::Water &w) {
@@ -2920,7 +2930,7 @@ bool look_before_target(const SceneryTarget &target,D3D12_CPU_DESCRIPTOR_HANDLE 
         const unsigned i=target.view_id-1;
         if (!before || (before_rtv_eye_[i]==UINT_MAX && (before_rtv_eye_[i]=r_.rtv_cpu.alloc())==UINT_MAX)) return false;
         if (before_rtv_eye_generation_[i]!=helper_tex_.generation) {
-            r_.dev->CreateRenderTargetView(before,nullptr,r_.rtv_cpu.at(before_rtv_eye_[i]));
+            list_thread::views(r_.dev)->CreateRenderTargetView(before,nullptr,r_.rtv_cpu.at(before_rtv_eye_[i]));
             before_rtv_eye_generation_[i]=helper_tex_.generation;
         }
         rtv=r_.rtv_cpu.at(before_rtv_eye_[i]);
@@ -2929,7 +2939,7 @@ bool look_before_target(const SceneryTarget &target,D3D12_CPU_DESCRIPTOR_HANDLE 
     if (target.view_id || stereo_.mode || !world_picture_ || target.rtv.ptr!=world_picture_->rtv_handle(this,0).ptr) return false;
     if (before_rtv_==UINT_MAX && (before_rtv_=r_.rtv_cpu.alloc())==UINT_MAX) return false;
     if (before_rtv_generation_!=helper_tex_.generation) {
-        r_.dev->CreateRenderTargetView(helper_tex_.before.Get(),nullptr,r_.rtv_cpu.at(before_rtv_));
+        list_thread::views(r_.dev)->CreateRenderTargetView(helper_tex_.before.Get(),nullptr,r_.rtv_cpu.at(before_rtv_));
         before_rtv_generation_=helper_tex_.generation;
     }
     rtv=r_.rtv_cpu.at(before_rtv_);
@@ -2954,7 +2964,7 @@ void effects_mask_pass() {
         if (effects_rtv_==UINT_MAX) effects_rtv_=r_.rtv_cpu.alloc();
         if (effects_before_srv_==UINT_MAX || effects_rtv_==UINT_MAX) return;
         r_.dev->CreateShaderResourceView(effects_before_texture(),nullptr,r_.srv_cpu.at(effects_before_srv_));
-        r_.dev->CreateRenderTargetView(helper_tex_.effects.Get(),nullptr,r_.rtv_cpu.at(effects_rtv_));
+        list_thread::views(r_.dev)->CreateRenderTargetView(helper_tex_.effects.Get(),nullptr,r_.rtv_cpu.at(effects_rtv_));
         effects_views_generation_=helper_tex_.generation;
     }
     D3D12_RESOURCE_STATES mask=D3D12_RESOURCE_STATE_COMMON;
@@ -2998,6 +3008,11 @@ SceneryTarget sky_faces_[6];
 DirectX::XMFLOAT4X4 sky_turn_{};
 bool sky_cube_drawing_=false;
 uint32_t sky_cube_draws_=0;
+// (local zonecull wx48) One face a frame in turn, so each is five frames old at most: the faces stand in the world's axes,
+// so the camera's turn does not matter to them, and the sky itself changes over seconds. All of them where last frame drew
+// none (a zone, a way out of a house), on new textures, and when the dome's colour jumps. Never the one straight below
+// (+y is down): no ray reads the sky under the horizon (look_bounce.hlsl's truth_sky_shown).
+uint32_t sky_wholes_=0,sky_faces_due_=0,sky_face_turn_=0,sky_first_colour_=0;
 const uint8_t *stream_vertices(UINT first,UINT count) const {
     if (!streams_[0].vb || !streams_[0].stride) return nullptr;
     const BufferStore &b=streams_[0].vb->buf;
@@ -3033,14 +3048,16 @@ template<class Draw> bool sky_cube_draws(Draw draw,const uint8_t *v,UINT stride,
     const XMMATRIX back=XMMatrixMultiply(seen,XMMatrixInverse(nullptr,turn));   // (into the world's axes round the eye)
     sky_cube_drawing_=true;
     draw();   // the game's own first
+    bool every=(zc_p2_off&1048576)!=0;
     if (sky_rtv_generation_!=helper_tex_.generation) {
+        every=true;
         const DXGI_FORMAT format=helper_tex_.sky->GetDesc().Format;
         for (UINT f=0;f<6;++f) {
             if (sky_rtv_[f]==UINT_MAX && (sky_rtv_[f]=r_.rtv_cpu.alloc())==UINT_MAX) { sky_cube_drawing_=false; return true; }
             D3D12_RENDER_TARGET_VIEW_DESC d{};
             d.Format=format; d.ViewDimension=D3D12_RTV_DIMENSION_TEXTURE2DARRAY;
             d.Texture2DArray.FirstArraySlice=f; d.Texture2DArray.ArraySize=1;
-            r_.dev->CreateRenderTargetView(helper_tex_.sky.Get(),&d,r_.rtv_cpu.at(sky_rtv_[f]));
+            list_thread::views(r_.dev)->CreateRenderTargetView(helper_tex_.sky.Get(),&d,r_.rtv_cpu.at(sky_rtv_[f]));
             SceneryTarget &t=sky_faces_[f];
             t.width=t.height=look::sky_face; t.color=format; t.depth=DXGI_FORMAT_UNKNOWN; t.rtv=r_.rtv_cpu.at(sky_rtv_[f]);
         }
@@ -3051,8 +3068,16 @@ template<class Draw> bool sky_cube_draws(Draw draw,const uint8_t *v,UINT stride,
     r_.transition(helper_tex_.sky.Get(),state,D3D12_RESOURCE_STATE_RENDER_TARGET);
     if (sky_cube_frame_!=r_.frame) {
         const float none[4]{};
-        for (const SceneryTarget &f:sky_faces_) r_.list->ClearRenderTargetView(f.rtv,none,0,nullptr);
-        if (r_.frame%600==0) log("native: the sky round the eye: %u of the game's sky draws last frame",sky_cube_draws_);
+        uint32_t colour=0;   // (the frame's first strip of the dome: its first corner's)
+        if (vs_==(D3DFVF_XYZ|D3DFVF_DIFFUSE) && stride>=16) upload_read(v+12,&colour,4);
+        for (int shift=0;shift<24;shift+=8) every=every || std::abs(int(colour>>shift&255)-int(sky_first_colour_>>shift&255))>3;
+        sky_first_colour_=colour;
+        every=every || sky_cube_frame_!=previous_picture_;
+        static const uint8_t turns_of[5]{0,3,1,4,5};
+        sky_face_turn_=(sky_face_turn_+1)%5; sky_wholes_+=every;
+        sky_faces_due_=(zc_p2_off&1048576) ? 63u : every ? 59u : 1u<<turns_of[sky_face_turn_];
+        for (UINT f=0;f<6;++f) if (every || (sky_faces_due_>>f&1)) r_.list->ClearRenderTargetView(sky_faces_[f].rtv,none,0,nullptr);
+        if (r_.frame%600==0) log("native: the sky round the eye: %u of the game's sky draws last frame; %u times all its faces in one frame so far",sky_cube_draws_,sky_wholes_);
         sky_cube_frame_=r_.frame; sky_cube_draws_=0;
     }
     const D3DMATRIX old_view=xf_[0],old_projection=xf_[1];
@@ -3062,7 +3087,7 @@ template<class Draw> bool sky_cube_draws(Draw draw,const uint8_t *v,UINT stride,
     vp_={0,0,look::sky_face,look::sky_face,0,1};
     static const XMFLOAT3 ahead[6]{{1,0,0},{-1,0,0},{0,1,0},{0,-1,0},{0,0,1},{0,0,-1}},up[6]{{0,1,0},{0,1,0},{0,0,-1},{0,0,1},{0,1,0},{0,1,0}};
     XMStoreFloat4x4(reinterpret_cast<XMFLOAT4X4 *>(&xf_[1]),XMMatrixPerspectiveFovLH(XM_PIDIV2,1.f,1.f,100000.f));   // (the dome: 52 430 out)
-    for (UINT f=0;f<6;++f) {   // (D3D's cube faces: +x, -x, +y, -y, +z, -z, each with its own up)
+    for (UINT f=0;f<6;++f) if (sky_faces_due_>>f&1) {   // (D3D's cube faces: +x, -x, +y, -y, +z, -z, each with its own up)
         XMStoreFloat4x4(reinterpret_cast<XMFLOAT4X4 *>(&xf_[0]),XMMatrixMultiply(back,XMMatrixLookToLH(XMVectorZero(),XMLoadFloat3(&ahead[f]),XMLoadFloat3(&up[f]))));
         independent_view_target_=&sky_faces_[f];
         invalidate_owned_state();
@@ -3343,7 +3368,8 @@ void framegen_present(Image *bb, VrProducer *producer) {
             r_.transition(between,*between_state[i],D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
             r_.transition(made.res,made.state,D3D12_RESOURCE_STATE_RENDER_TARGET);
             const float share=float(count-i)/float(count+1);   // (the i-th of `count` made frames: (i + 1) / (count + 1) of the way)
-            for (unsigned j=0;moving && j<steps.count;++j) { moved.shift[j][0]=share*steps.shift[j][0]; moved.shift[j][1]=share*steps.shift[j][1]; }
+            for (unsigned j=0;moving && j<steps.count;++j) { moved.shift[j][0]=share*steps.shift[j][0]; moved.shift[j][1]=share*steps.shift[j][1];
+                if (zc_namesnap_off<=0) { moved.shift[j][0]=std::round(moved.shift[j][0]); moved.shift[j][1]=std::round(moved.shift[j][1]); } }   // (local zonecull n1: whole pixels, as the real frame's names)
             LookPasses::Outline outline{};   // (a made frame: the real frame's shapes, moved back along the motion as its picture)
             const bool outlined=cel_inputs(outline,share);
             D3D12_CPU_DESCRIPTOR_HANDLE body_view{};
@@ -3468,7 +3494,10 @@ bool dlss_impossible() const {
     if (!dlss_refused_) {
         long sr=look::PartOff; unsigned code=0;
         r_.look_link.sr_status(sr,code);
-        dlss_refused_=sr==look::PartFailed && code==0xBAD00001u && helper_upscaler_==UpscalerDlss;
+        // (local zonecull wx22: only the helper's answer for the pictures in use counts. Until it has opened new ones the
+        // state is the last upscaler's: an FSR it was built without left "failed" there, and the change back to DLSS read
+        // that as the card's refusal, so upscaling and path tracing stayed off for the session)
+        dlss_refused_=sr==look::PartFailed && code==0xBAD00001u && helper_upscaler_==UpscalerDlss && r_.look_link.acknowledged(helper_tex_.generation);
     }
     return dlss_refused_ || *dlss_blocked();
 }
@@ -3678,11 +3707,11 @@ std::string look_values_state(const LookOptions &want) const {
     const unsigned features=link.sun_features();
     const char *rt=sun==look::PartReady ? (features & look::SunRays ? "yes" : "maps") : sun==look::PartFailed ? "no" : "unknown";
     const char *rt_why=sun==look::PartFailed ? "the helper could not start sun shadows" : "";
-    const char *dlss_why=*dlss_blocked() ? dlss_blocked() : dlss_refused_ || (sr==look::PartFailed && sr_code==0xBAD00001u && want.upscaler==UpscalerDlss) ?
-        "this GPU does not support DLSS" : "";
+    const char *dlss_why=*dlss_blocked() ? dlss_blocked() : dlss_refused_ ? "this GPU does not support DLSS" : "";   // (wx22: dlss_impossible alone decides)
     const char *dlss_available=*dlss_why ? "no" : want.upscaler==UpscalerDlss && (sr==look::PartReady || sr==look::PartStalled) ? "yes" : "unknown";
     // FSR the same way (any DirectX 12 card: only AMD's files can stand in its way before the helper tries).
-    const char *fsr_why=*fsr_blocked() ? fsr_blocked() : "";
+    const char *fsr_why=*fsr_blocked() ? fsr_blocked() : sr==look::PartFailed && sr_code==0xBAD00001u && helper_upscaler_==UpscalerFsr &&
+        link.acknowledged(helper_tex_.generation) ? "this XIris helper was built without FSR" : "";   // (wx22)
     const char *fsr_available=*fsr_why ? "no" : want.upscaler==UpscalerFsr && (sr==look::PartReady || sr==look::PartStalled) ? "yes" : "unknown";
     // Path tracing: look_.traced is the request (`want` is past look_effective's gate); the last frame's hand-off (Present
     // counted the frame on), else why not. In the headset the gate is on the headset's own DLSS. The bounce view is our
@@ -4013,6 +4042,7 @@ bool look_sun_frame(const SceneRegistry &scene,const DirectX::XMFLOAT3 &eye,cons
                     share>cave_share_ ? (std::min)(share,cave_share_+step) : (std::max)(share,cave_share_-step);
         cave_share_epoch_=scene.epoch; cave_share_tick_=tick;
     }
+    look_weather_frame(scene.epoch);   // (local zonecull weather: the game's weather, the ground's soak and dry timers)
     const bool sunlike=cave_share_<1.f,turning=marked && kind.blending && kind.from!=kind.to;
     if (const int said=open_fixed ? 14 : !kind.known ? (cave_share_>0.f ? 1 : 0) : turning ? 4+5*int(kind.to)+int(kind.weight*4.f) : 2+int(kind.to); said!=cave_said_) {
         cave_said_=said;

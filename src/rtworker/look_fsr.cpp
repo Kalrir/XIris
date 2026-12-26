@@ -77,7 +77,7 @@ bool Fsr::start(ID3D12Device *dev, const wchar_t *folder, FILE *log) {
 }
 
 bool Fsr::create(ID3D12GraphicsCommandList *, unsigned render_w, unsigned render_h, unsigned output_w, unsigned output_h,
-                 unsigned mode, bool hdr) {
+                 unsigned mode, bool hdr, bool edges) {
     if (!functions_)
         return fail("not started", result_);
     ffxCreateContextDescUpscaleVersion version{};
@@ -113,6 +113,7 @@ bool Fsr::create(ID3D12GraphicsCommandList *, unsigned render_w, unsigned render
     version_ = F(functions_).Query(&context_, &provider.header) == FFX_API_RETURN_OK && provider.versionName ? provider.versionName : "?";
     mode_ = mode;
     hdr_ = hdr;
+    edges_ = edges;   // (never asked for with FSR: own_edges)
     render_w_ = render_w, render_h_ = render_h, output_w_ = output_w, output_h_ = output_h;
     result_ = r;
     last_.QuadPart = 0;

@@ -175,7 +175,17 @@ struct SceneObject {
     bool moving = false;   // in a moving-zone (mode 3) pool: world = placement x the zone's moving transform, re-read every frame
     uint64_t listed = 0; // snapshot in which it was put on the dynamic list
     const SceneryInputs *area_input = nullptr; // light inputs of the placement's area, refreshed every frame
+    // (local zonecull weather, step 3) A plant in the wind (SceneWind::sway): how far it leans along x and z for each unit
+    // above its foot, and its foot's height. The draw and the rays take blown_world; every test of what is in view `world`.
+    float lean[2]{}, foot = 0;
 };
+inline DirectX::XMFLOAT4X4 blown_world(const SceneObject &o) {
+    DirectX::XMFLOAT4X4 w = o.world;
+    if (o.lean[0] == 0.f && o.lean[1] == 0.f) return w;
+    w._11 -= o.lean[0] * w._12; w._21 -= o.lean[0] * w._22; w._31 -= o.lean[0] * w._32; w._41 += o.lean[0] * (o.foot - w._42);
+    w._13 -= o.lean[1] * w._12; w._23 -= o.lean[1] * w._22; w._33 -= o.lean[1] * w._32; w._43 += o.lean[1] * (o.foot - w._42);   // (+y is down)
+    return w;
+}
 inline bool owned_scenery_geometry(const SceneObject &object) { return object.owned; }
 // Switched off by its zone: its own draw distance is 1, so the game never shows it (Ru'Aun Gardens' islands keep blue
 // untextured shells a hair over their rock; nearly all the others are collision walls without a model). In no ray and
@@ -620,6 +630,8 @@ struct SceneRegistry {
 #endif
     void record_view_selection(const SceneObject &object, unsigned view) const;
     bool selected_for_view(const SceneObject &object, unsigned view) const;
+    // selected_for_view's quick half: the view came to this piece and decided it.
+    bool drawn_for_view(const SceneObject &object, unsigned view) const;
     // The flat and eye lamp lists of a placement from its four lamp slots (once a frame per lit piece).
     void resolve_lights(SceneObject &object, uintptr_t placement);
 private:

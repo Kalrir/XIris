@@ -35,6 +35,12 @@ class LookBodies {
     void collect(unsigned r);          // job slot `r` has run: its build's GPU time into the control block
     void retire(uint64_t completed);   // what our queue is past goes
     void close();
+    // Refit (zonecull, 2026-12-20; on unless the helper turns it off). The bottom and top structures are built to allow updates, and a job whose bodies are the same ones with the same triangle lists
+    // in the same places of the pool (only their poses moved) updates them in place instead of building them again;
+    // every kRefitEvery-th job (and on any change) a full build, so the structure's quality never drifts far. Off: as
+    // shipped (fast build every job).
+    bool zc_refit = true;
+    static constexpr unsigned kRefitEvery = 8;
 
   private:
     template <class T> using ComPtr = Microsoft::WRL::ComPtr<T>;
@@ -71,7 +77,19 @@ class LookBodies {
     std::vector<D3D12_RAYTRACING_GEOMETRY_DESC> geometry_;
     uint8_t numbers_[max_bodies]{};   // geometry_of's
     std::vector<Retired> retired_;
-    // The log every 600 jobs with the sun whose hand-off names a pool: the jobs so far; since the last line the builds
+    // zonecull refit: what the bottom structure in blas_ was last built from (one key a geometry), whether it allows an
+    // update, the updates since its last full build; the top structure last built (its job slot) and the bottom one it
+    // points at.
+    struct Key {
+        uint32_t identity, positions, vertices, indices, index_count, opaque;
+        bool operator==(const Key &o) const { return identity == o.identity && positions == o.positions && vertices == o.vertices &&
+                                                     indices == o.indices && index_count == o.index_count && opaque == o.opaque; }
+    };
+    std::vector<Key> key_, key_now_;
+    bool blas_updatable_ = false;
+    unsigned refits_ = 0;
+    int tlas_last_ = -1;   // job slot of the last top structure built with updates allowed, -1: none
+    D3D12_GPU_VIRTUAL_ADDRESS tlas_last_blas_ = 0;    // The log every 600 jobs with the sun whose hand-off names a pool: the jobs so far; since the last line the builds
     // recorded, their bodies and triangles, the bodies left out (outside the pool, no triangles); at the last line the
     // builds timed, their ticks and the bodies' rays.
     uint64_t jobs_ = 0, recorded_ = 0, recorded_bodies_ = 0, recorded_triangles_ = 0, refused_ = 0;

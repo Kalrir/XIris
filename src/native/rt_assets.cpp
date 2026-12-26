@@ -3,12 +3,14 @@
 #include "../rtworker/mirror.hpp"
 #include "sun_casters.hpp"
 #include "xi.hpp"
+#include "zc_crew.hpp"
 #include <algorithm>
 #include <chrono>
 #include <cfloat>
 #include <climits>
 #include <cmath>
 #include <unordered_map>
+#include <xmmintrin.h>
 
 namespace xi12::native {
 using Microsoft::WRL::ComPtr;
@@ -242,6 +244,30 @@ RtAssets::Model &RtAssets::model(const std::shared_ptr<SceneryAsset> &asset, boo
 RtAssets::SunStats RtAssets::publish_sun(const SceneRegistry &scene, RtService &service, const DirectX::XMFLOAT3 &eye,
                                          const D3D12_SAMPLER_DESC &sampler) {
     SunStats stats{};
+    // (local zonecull p2) The call's cost by mode (flat list or the map walk), in the log every 600 calls.
+    const bool zc_fast = !zc_ab_off && !(zc_p2_off & 1);
+    struct ZcTime {
+        RtAssets &a;
+        bool fast;
+        LARGE_INTEGER t0{};
+        ~ZcTime() {
+            LARGE_INTEGER t1;
+            QueryPerformanceCounter(&t1);
+            a.zc_ticks_[fast] += uint64_t(t1.QuadPart - t0.QuadPart);
+            ++a.zc_calls_[fast];
+            if (a.zc_calls_[0] + a.zc_calls_[1] < 600 || !zc_summary_due(3))   // (local zonecull n1: at most every 5 minutes)
+                return;
+            LARGE_INTEGER f;
+            QueryPerformanceFrequency(&f);
+            const double us = 1e6 / double(f.QuadPart);
+            const auto mean = [&](int m) { return a.zc_calls_[m] ? double(a.zc_ticks_[m]) * us / double(a.zc_calls_[m]) : 0.0; };
+            log("zonecull: p2 sun publish flat list %.1f us (%llu calls), map walk %.1f us (%llu calls); list builds %llu, objects %zu, casters %zu; verified %llu, differ %llu",
+                mean(1), (unsigned long long)a.zc_calls_[1], mean(0), (unsigned long long)a.zc_calls_[0], (unsigned long long)a.zc_builds_,
+                a.walk_.size(), a.casters_.size(), (unsigned long long)a.zc_verified_, (unsigned long long)a.zc_bad_);
+            a.zc_calls_[0] = a.zc_calls_[1] = a.zc_ticks_[0] = a.zc_ticks_[1] = 0;
+        }
+    } zc_time{*this, zc_fast};
+    QueryPerformanceCounter(&zc_time.t0);
     auto *control = service.control();
     if (!control)
         return stats;
@@ -262,40 +288,117 @@ RtAssets::SunStats RtAssets::publish_sun(const SceneRegistry &scene, RtService &
     const bool lists = scene.view_requested && scene.view_ready && scene.view_has_lists && !scene.view_grid.lists.empty();
     const uint32_t list = lists ? scene.camera_list(eye) : 0;
     const auto &stand_in = scene.stand_ins(list);
-    for (const auto &[identity, o] : scene.objects) {
+    // (local zonecull p2: one object's tests, the same for the map walk and the flat list)
+    // (wx48: its tests only read, so that several threads can share the walk; its model is looked up after, in order)
+    const auto test = [&](const SceneObject &o, Seen &out) {
+        out.asset = nullptr;
         if (!owned_scenery_geometry(o) || switched_off(o))
-            continue;
+            return;
         if (o.view_pool == 0 && o.view_index < stand_in.size() && stand_in[o.view_index])
-            continue;
+            return;
         // A cut-out casts, whole, where the game would draw it from here by its own distance rule (not the camera's list),
         // behind the camera too. (A fade over the last 15 % of that distance, by a pattern that changed every frame in
         // the picture and at half in path tracing, made trees there flicker as the camera moved.)
         const bool cutout = o.alpha_mode == 1;
         float limit = 0;
         if (cutout && !scene.view_admits_distance(o, eye, limit))
-            continue;
+            return;
         if (cutout && scene.sun_reach > 0) {   // (Distant Lighting off: none past the shadows' reach)
             const float dx = o.view_origin.x - eye.x, dy = o.view_origin.y - eye.y, dz = o.view_origin.z - eye.z;
             if (dx * dx + dy * dy + dz * dz > scene.sun_reach * scene.sun_reach)
-                continue;
+                return;
         }
         const auto lod = scene.lod(o, eye);
         if (lod >= 3)
-            continue;
+            return;
         const auto &asset = o.lods[lod];
         if (!asset || !asset->covered || asset->empty || asset->surfaces.empty())
-            continue;
+            return;
         const auto poses = asset->surfaces.front().poses.size();
         const auto pose = poses ? scenery_pose(unsigned(poses), scene.wind_phase(o)) : 0;
         if (pose == UINT_MAX)
-            continue;
-        const Model &m = model(asset, cutout, stats);
-        if (!m.cast)
-            continue;
+            return;
         const float dx = o.origin.x - eye.x, dy = o.origin.y - eye.y, dz = o.origin.z - eye.z;
-        casters_.push_back({dx * dx + dy * dy + dz * dz, cutout, pose, m.shared, m.missing, &o});
-        ++(cutout ? stats.cutouts : stats.opaque);
-    }
+        out = {dx * dx + dy * dy + dz * dz, pose, &asset, cutout, o.lean[0] != 0.f || o.lean[1] != 0.f};
+    };
+    const auto take = [&](const SceneObject &o, const Seen &s, std::vector<Caster> &into, SunStats &st) {
+        if (!s.asset)
+            return;
+        const Model &m = model(*s.asset, s.cutout, st);
+        if (!m.cast)
+            return;
+        into.push_back({s.distance, s.cutout, s.pose, m.shared, m.missing, &o, s.bent});
+        ++(s.cutout ? st.cutouts : st.opaque);
+    };
+    const auto visit = [&](const SceneObject &o, std::vector<Caster> &into, SunStats &st) {
+        Seen s;
+        test(o, s);
+        take(o, s, into, st);
+    };
+    const bool crew = zc_fast && !(zc_p2_off & 4194304);
+    const auto pf = [](const void *p) { _mm_prefetch(static_cast<const char *>(p), _MM_HINT_T0); };
+    if (zc_fast) {
+        const uint64_t key[6]{uint64_t(uintptr_t(&scene)), scene.epoch, scene.next_generation, scene.retirements, scene.resets,
+                              uint64_t(scene.objects.size())};
+        if (memcmp(key, walk_key_, sizeof key)) {
+            walk_.clear();
+            walk_.reserve(scene.objects.size());
+            for (const auto &[identity, o] : scene.objects)
+                walk_.push_back(&o);
+            memcpy(walk_key_, key, sizeof key);
+            ++zc_builds_;
+        }
+        const size_t n = walk_.size();
+        const SceneObject *const *w = walk_.data();
+        const auto ahead = [&](size_t i, size_t end) {
+            if (i + 16 < end)
+                pf(&w[i + 16]->owned);
+            if (i + 8 < end && w[i + 8]->owned) {   // (its owned line came with the prefetch above)
+                const SceneObject *p = w[i + 8];
+                pf(&p->family); pf(&p->origin); pf(&p->lods); pf(&p->alpha_mode); pf(&p->admission); pf(&p->view_origin);
+            }
+        };
+        if (crew) {
+            if (seen_.size() < n)
+                seen_.resize(n);
+            Seen *const seen = seen_.data();
+            zc_crew.run(n, 256, true, [&](size_t from, size_t to) {
+                for (size_t i = from; i < to; ++i) {
+                    ahead(i, to);
+                    test(*w[i], seen[i]);
+                }
+            });
+            for (size_t i = 0; i < n; ++i)
+                take(*w[i], seen[i], casters_, stats);
+        } else
+            for (size_t i = 0; i < n; ++i) {
+                ahead(i, n);
+                visit(*w[i], casters_, stats);
+            }
+        if (zc_sun_verify) {   // the flat list against the map, and its casters against the map walk's
+            size_t k = 0;
+            bool same = true;
+            for (const auto &[identity, o] : scene.objects) {
+                if (k >= n || w[k] != &o) { same = false; break; }
+                ++k;
+            }
+            same = same && k == n;
+            verify_casters_.clear();
+            SunStats vs{};
+            for (const auto &[identity, o] : scene.objects)
+                visit(o, verify_casters_, vs);
+            same = same && verify_casters_.size() == casters_.size() && vs.cutouts == stats.cutouts && vs.opaque == stats.opaque;
+            for (size_t j = 0; same && j < casters_.size(); ++j) {
+                const Caster &a = casters_[j], &b = verify_casters_[j];
+                same = !memcmp(&a.distance, &b.distance, sizeof a.distance) && a.cutout == b.cutout && a.pose == b.pose &&
+                       a.shared == b.shared && a.missing == b.missing && a.object == b.object && a.bent == b.bent;
+            }
+            ++zc_verified_;
+            zc_bad_ += !same;
+        }
+    } else
+        for (const auto &[identity, o] : scene.objects)
+            visit(o, casters_, stats);
     stats.overflow = unsigned(keep_sun_casters(casters_, rt::max_placements, select_scratch_));
     // The shapes still missing, nearest first and opaque before cut-outs (so L1's fill after zoning is unchanged), one
     // per free slot, for about 2 ms of the render thread a frame (one at least: a shape's shared buffer, handles and
@@ -361,15 +464,47 @@ RtAssets::SunStats RtAssets::publish_sun(const SceneRegistry &scene, RtService &
     memcpy(frame->sampler, &sampler, sizeof sampler);
     // In the walk's order (the registry's, the same every frame while it holds the same pieces), so a camera move alone
     // changes nothing the helper builds from.
-    for (const Caster &c : casters_) {
+    // (wx48: first each caster's place in the list, in order; then the placements, by several threads)
+    const size_t cast_count = casters_.size();
+    places_.resize(cast_count);
+    uint32_t placed = 0;
+    size_t used = 0;   // (the casters before the list was full)
+    for (; used < cast_count; ++used) {
+        const Caster &c = casters_[used];
+        places_[used] = UINT32_MAX;
         Shared *const shared = c.shared ? c.shared : missing_[c.missing].shared;
         if (!shared) {
             ++stats.missing;
             continue;
         }
         shared->used = scene.frame;   // the helper stamps its copy when it reads this frame
+        if (placed >= rt::max_placements)
+            break;   // (plants in the wind take two)
+        places_[used] = placed;
+        placed += c.bent && placed + 1 < rt::max_placements ? 2 : 1;
+        stats.sent_cutouts += c.cutout;
+    }
+    // (what view_admits keeps between calls, the stand-ins and the lamps' places, is brought up to date here, on this thread)
+    if (scene.water_wanted && scene.lamp_pieces && used)
+        scene.lamp_piece_live(*casters_[0].object);
+    zc_crew.run(used, 256, crew, [&](size_t from, size_t to) {
+      for (size_t j = from; j < to; ++j) {
+        if (zc_fast) {   // (local zonecull p2: the object's lines, then its area's, ahead of their reads)
+            if (j + 8 < to) {
+                const SceneObject *p = casters_[j + 8].object;
+                pf(&p->world); pf(reinterpret_cast<const char *>(&p->world) + 63); pf(&p->reverse_cull); pf(&p->area_input);
+            }
+            if (j + 4 < to)
+                if (const SceneryInputs *in = casters_[j + 4].object->area_input)
+                    pf(&in->fill);
+        }
+        const uint32_t place = places_[j];
+        if (place == UINT32_MAX)
+            continue;
+        const Caster &c = casters_[j];
+        const Shared *const shared = c.shared ? c.shared : missing_[c.missing].shared;
         const SceneObject &o = *c.object;
-        auto &record = frame->placements[frame->count++];
+        auto &record = frame->placements[place];
         record = {};
         // (bit 1: water does not mirror what the view leaves out; asked only while our water reads it)
         record.flags = (o.reverse_cull ? 1u : 0u) | (scene.water_wanted && !scene.view_admits(o, list, eye) ? 2u : 0u);
@@ -379,8 +514,16 @@ RtAssets::SunStats RtAssets::publish_sun(const SceneRegistry &scene, RtService &
         if (o.area_input)   // its area's light, packed when the area was read (scenery_assets.cpp pack_fill)
             record.fill = o.area_input->fill, record.fill_light = o.area_input->fill_light;
         memcpy(record.world, &o.world, sizeof record.world);
-        stats.sent_cutouts += c.cutout;
-    }
+        if (c.bent && place + 1 < rt::max_placements) {   // (local zonecull weather)
+            const DirectX::XMFLOAT4X4 bent = blown_world(o);
+            auto &second = frame->placements[place + 1];
+            second = record;
+            record.flags |= 4u, second.flags |= 8u;
+            memcpy(second.world, &bent, sizeof second.world);
+        }
+      }
+    });
+    frame->count = placed;
     stats.sent = frame->count;
     InterlockedExchange(&frame->state, rt::SlotReady);
     // What no frame has named for about half a minute goes, on the helper's own rule for its copy (a model left out over

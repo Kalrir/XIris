@@ -3,6 +3,8 @@
 
 #include "d3d8to9.hpp"
 #include <psapi.h>
+#include <algorithm>
+#include <vector>
 #include "pipeline.hpp"
 #include "native_owned_memory.hpp"
 #include "stereo.hpp"
@@ -22,6 +24,7 @@
 #include "vr_cursor.hpp"
 #include "vr_settings.hpp"
 #include "look_settings.hpp"
+#include "tool_draws.hpp"
 #include "lamp_labels.hpp"
 #include "helper_start_note.hpp"
 #include "panel/panel.hpp"
@@ -59,12 +62,14 @@
 #include "rt_service.hpp"
 #include "rt_assets.hpp"
 #include "effect_kinds.hpp"   // (which effects give light: effect_lights.inl)
+#include "weather_state.hpp"   // (local zonecull weather: look_weather.inl)
 #include "rt_pack.hpp"   // (texture_colour: an effect texture's mean colour, effect_lights.inl)
 #include "effect_light_list.hpp"   // (this frame's light from the game's effects, effect_lights.inl)
 #include "look_sun.hpp"
 #include "sun_bodies.hpp"
 #include "sun_body_pool.hpp"
 #include "game.hpp"
+#include "guarded_read.hpp"
 #include "actor_handoff.hpp"
 #include <wrl/client.h>
 #include "../scene/actor_appearance.hpp"
@@ -94,22 +99,42 @@ namespace xi12::native
 	template <class T> static void safe_release(T *&p) { if (p) { p->Release(); p = nullptr; } }
 
 	// ---- state blocks ----------------------------------------------------------------------------------------------
+	// (local zonecull) A sorted vector with the std::map calls StateBlock uses (operator[], ordered iteration, size):
+	// CreateStateBlock(D3DSBT_ALL) filled some 550 map nodes, one allocation each, and DeleteStateBlock freed them again;
+	// the UI's sprite batches create and delete such blocks every frame. Same order as the map, so ApplyStateBlock is unchanged.
+	template <class K, class V> struct FlatMap
+	{
+		std::vector<std::pair<K, V>> v;
+		V &operator[](K k)
+		{
+			if (v.empty() || v.back().first < k) { v.emplace_back(k, V{}); return v.back().second; }
+			auto it = std::lower_bound(v.begin(), v.end(), k, [](const std::pair<K, V> &p, K key) { return p.first < key; });
+			if (it == v.end() || it->first != k) it = v.emplace(it, k, V{});
+			return it->second;
+		}
+		void reserve(size_t n) { v.reserve(n); }
+		size_t size() const { return v.size(); }
+		auto begin() { return v.begin(); }
+		auto end() { return v.end(); }
+		auto begin() const { return v.begin(); }
+		auto end() const { return v.end(); }
+	};
 	struct StateBlock
 	{
-		std::map<DWORD, DWORD> rs;
-		std::map<uint32_t, DWORD> tss;              // stage << 8 | type
-		std::map<DWORD, D3DMATRIX> xf;
+		FlatMap<DWORD, DWORD> rs;
+		FlatMap<uint32_t, DWORD> tss;              // stage << 8 | type
+		FlatMap<DWORD, D3DMATRIX> xf;
 		bool has_material = false;
 		D3DMATERIAL8 material = {};
-		std::map<DWORD, D3DLIGHT8> lights;
-		std::map<DWORD, BOOL> light_enable;
+		FlatMap<DWORD, D3DLIGHT8> lights;
+		FlatMap<DWORD, BOOL> light_enable;
 		bool has_viewport = false;
 		D3DVIEWPORT8 viewport = {};
-		std::map<DWORD, IDirect3DBaseTexture8 *> textures;   // referenced
+		FlatMap<DWORD, IDirect3DBaseTexture8 *> textures;   // referenced
 		bool has_vs = false, has_ps = false;
 		DWORD vs = 0, ps = 0;
-		std::map<DWORD, std::array<float, 4>> vsc, psc;
-		std::map<UINT, std::pair<IDirect3DVertexBuffer8 *, UINT>> streams;   // referenced
+		FlatMap<DWORD, std::array<float, 4>> vsc, psc;
+		FlatMap<UINT, std::pair<IDirect3DVertexBuffer8 *, UINT>> streams;   // referenced
 		bool has_indices = false;
 		IDirect3DIndexBuffer8 *indices = nullptr;   // referenced
 		UINT base_vertex = 0;
@@ -229,6 +254,24 @@ namespace xi12::native
 			ret
 		}
 	}
+	// The end of the game's walk through one pool of scenery (SceneryLayout::pool_end): ours first, then the comparison the
+	// call stands in for. ebp is the game's renderer.
+	static void (__fastcall *scenery_pool_end)(uintptr_t renderer) = nullptr;
+	static uint32_t scenery_pool_end_field = 0;
+	static __declspec(naked) void scenery_pool_end_thunk()
+	{
+		__asm {
+			pushad
+			mov ecx, ebp
+			call dword ptr [scenery_pool_end]
+			popad
+			push eax
+			mov eax, scenery_pool_end_field
+			cmp dword ptr [ebp + eax], 1
+			pop eax
+			ret
+		}
+	}
 	// The elements' own fade, at the game's two reads of an element's distance (Device::effect_distance): both keep the op
 	// in ebp, taken along as the second argument.
 	static float (__fastcall *effect_distance_at)(uintptr_t element, const float *op) = nullptr;
@@ -283,6 +326,27 @@ namespace xi12::native
 
 	static Device *active_actor_device;
 	static Device *active_scenery_device;
+	// (local zonecull wx20) The game's one call of DrawPrimitiveUP, in its own draw routine (six bytes: call [eax+120h]).
+	static HRESULT __stdcall game_draw_up(IDirect3DDevice8 *front, D3DPRIMITIVETYPE type, UINT prims, const void *data, UINT stride);
+	static uintptr_t draw_up_site = 0;
+	static const char *install_draw_up(const ClientText &t)
+	{
+		const auto at = t.find("8B 4C 24 1C 8B 54 24 18 8B 76 0C 51 8B 4C 24 18 52 8B 54 24 18 8B 06 51 52 56 FF 90 20 01 00 00 5E 83 C4 08 C2 10 00");
+		if (!at) return "not found";
+		uint8_t patch[6]{0xe8, 0, 0, 0, 0, 0x90};
+		const auto relative = uint32_t(uintptr_t(&game_draw_up) - (at + 26) - 5);
+		memcpy(patch + 1, &relative, 4);
+		if (!game::write_code(at + 26, patch, sizeof patch)) return "patch failed";
+		draw_up_site = at + 26;
+		return nullptr;
+	}
+	static void remove_draw_up()
+	{
+		const uint8_t stock[6]{0xff, 0x90, 0x20, 0x01, 0x00, 0x00};
+		if (draw_up_site) game::write_code(draw_up_site, stock, sizeof stock);
+		draw_up_site = 0;
+	}
+	static Device *draw_up_device;
 
 	class Device final : public IDirect3DDevice8
 	{
@@ -341,6 +405,7 @@ namespace xi12::native
 			vr_pad_.shutdown();
 			pad_search_.shutdown();
 			remove_zone_gap_guard();
+			remove_draw_up(); draw_up_device=nullptr;
 			game_time_.shutdown();
 			window_image_.Reset(); names_layer_.Reset(); body_layer_.Reset(); names_depth_.destroy(this); invisible_depth_.destroy(this); proxy_depth_.destroy(this);
 			replay_teardown();   // (spells' haze steps: distort_replay.inl)
@@ -356,6 +421,7 @@ namespace xi12::native
 			framegen_skip_cpu_ = nullptr; framegen_skip_readback_.Reset(); framegen_skip_src_.Reset();
 			for (auto &l : framegen_layer_) framegen_layer_free(l);
 			for (auto &l : framegen_menu_layer_) framegen_layer_free(l);
+			r_.present_thread_stop();   // (local zonecull w1: its thread presents on the swap chain)
 			if (r_.swap) { r_.swap->Release(); r_.swap = nullptr; }
 			shutdown_diagnostics::checkpoint("swap-released");
 		}
@@ -463,6 +529,11 @@ namespace xi12::native
 			if (const auto missing = install_zone_gap_guard(ClientText::loaded(uintptr_t(GetModuleHandleW(L"FFXiMain.dll")))))
 				log("native: zone change guard left out (the game's model schedule lookup: %s)", missing);
 			else log("native: zone change guard on: a model made before the zone's resources skips its schedule");
+			if (cfg_int("native.ui_direct", 1) && GetModuleHandleW(L"Ashita.dll")) {   // (local zonecull wx20: tool_draws.hpp)
+				draw_up_device = this;
+				if (const auto missing = install_draw_up(ClientText::loaded(uintptr_t(GetModuleHandleW(L"FFXiMain.dll")))))
+					log("native: flat pictures go through Ashita (the game's draw call: %s)", missing);
+			}
 			// The 32-bit game with 2 GB of address space, not 4: its program is not large-address-aware (Square Enix's own
 			// pol.exe, which a PlayOnline update can put back over a patched one). Zone loads then fail once it runs short
 			// (issue 26). Said at start, and in the settings panel.
@@ -751,6 +822,8 @@ namespace xi12::native
 
 		HRESULT STDMETHODCALLTYPE Present(const RECT *, const RECT *, HWND, const RGNDATA *) override
 		{
+			if (r_.frame_times) r_.frame_times->stamp(FrameTimes::StDevPresent);   // (local zonecull w0)
+			if (scenery_) scenery_->color.join();   // (local zonecull w2: the scenery worker's draws before Present's work)
 			actor_outlines().present();   // (a list not sent again since the last Present goes)
 			crash_record::frame_shown();   // (the freeze record: a frame came)
 #ifdef XI12_SCENE_DEBUG
@@ -1026,8 +1099,10 @@ namespace xi12::native
 				}
 #endif
 			}
+			if (r_.frame_times) r_.frame_times->stamp(FrameTimes::StPrevLimit);   // (local zonecull w0: into the next frame's row)
 			if (reflex_on_) nvidia_frame_start(r_.dev);   // (Reflex's wait, once a frame, before the next frame starts)
 			game_time_.frame(frame_limit, r_.hwnd, frame_player, frame_entity, look_.cutscene_speed);   // the limit's wait, then the next frame's tick
+			if (r_.frame_times) r_.frame_times->stamp(FrameTimes::StFrameStart);   // (local zonecull w0)
 			render_skip_tick(this, game_time_.draw_frame(), world_picture_ != nullptr);
 			if (scenery_) scenery_->registry.defer_actor_assets = !game_time_.draw_frame();
 #ifdef XI12_SCENE_DEBUG
@@ -1753,6 +1828,8 @@ namespace xi12::native
 		void zone_light_frame(const ZoneLight &light)
 		{
 			if (!scenery_) return;
+			scenery_->color.join();   // (local zonecull w2: a job left out from the last frame, before the snapshot)
+			if (r_.frame_times) r_.frame_times->stamp_first(FrameTimes::StZlBegin);   // (local zonecull w0)
 			// A slow read can finish after the first snapshot. Update just the retained labels,
 			// before any view draws this frame. Later models get them when first read.
 			if (publish_material_labels()) {
@@ -1774,6 +1851,7 @@ namespace xi12::native
 			scenery_->inspection.begin(light, r_.frame, xf_[0], xf_[1], *this);
 #endif
 			begin_owned_scenery(light);
+			if (r_.frame_times) r_.frame_times->stamp(FrameTimes::StZlEnd);   // (local zonecull w0)
 		}
 #ifdef XI12_SCENE_DEBUG
         void capture_owned_pair() {
@@ -1838,8 +1916,8 @@ namespace xi12::native
 			return true;
 		}
 		bool suppress_scenery_color() {
-			const bool suppress=scenery_ && scenery_->original_covered && scenery_->rendered_frame==r_.frame &&
-			   rt_==scenery_->reference.Get() && show_owned_scenery();
+			const bool suppress=scenery_ && scenery_->rendered_frame==r_.frame && rt_==scenery_->reference.Get() &&
+			   scenery_->covered() && show_owned_scenery();
 #ifdef XI12_SCENE_DEBUG
 			if(scenery_) {
 				auto &i=scenery_->inspection;
@@ -1909,6 +1987,31 @@ namespace xi12::native
 				const auto relative=uint32_t(uintptr_t(&scenery_instance)-call-5);
 				if(!game::write_code(call+1,&relative,4)) { log("native: scenery call patch failed"); stop_scenery(); return; }
 			}
+#ifndef XI12_SCENE_DEBUG
+			// A piece we draw ourselves: the game still draws its meshes, and each went through every tool between the game
+			// and us only to be dropped here. Dropped at the game's own call instead.
+			if(const auto &l=s.registry.scenery_layout; !l.draw_routine) log("native: scenery mesh draws not found; ours are dropped at the device");
+			else if(cfg_int("native.scene_draw_drop",1)) {
+				scenery_draw_routine=l.draw_routine; scenery_draw_twice=l.draw_twice;
+				scenery_draw_second=l.draw_second; scenery_draw_second_picture=l.draw_second_picture;
+				s.draws_patched=true;
+				for(const auto call:l.draws) {
+					const auto relative=uint32_t(uintptr_t(&scenery_mesh_draw)-call-5);
+					if(!game::write_code(call+1,&relative,4)) { log("native: scenery mesh draw patch failed"); stop_scenery(); return; }
+				}
+				s.calls_dropped=l.current_lights && s.registry.input_layout.area && cfg_int("native.scene_call_drop",1);
+				if(s.calls_dropped && l.pool_end && cfg_int("native.scene_area_drop",1)) {
+					memcpy(s.pool_end_saved,reinterpret_cast<const void *>(l.pool_end),sizeof s.pool_end_saved);
+					scenery_pool_end=&scenery_pool_ends; scenery_pool_end_field=rd<uint32_t>(l.pool_end+2);
+					uint8_t patch[7]{0xe8,0,0,0,0,0x66,0x90}; const auto relative=uint32_t(uintptr_t(&scenery_pool_end_thunk)-l.pool_end-5);
+					memcpy(patch+1,&relative,4);
+					if(game::write_code(l.pool_end,patch,sizeof patch)) s.pool_end=l.pool_end;
+				}
+				log("native: scenery mesh draws of owned pieces dropped at the game's calls (+0x%x, +0x%x)%s%s",
+					unsigned(l.draws[0]-uintptr_t(GetModuleHandleW(L"FFXiMain.dll"))),unsigned(l.draws[1]-uintptr_t(GetModuleHandleW(L"FFXiMain.dll"))),
+					s.calls_dropped?", and their routine where it would leave nothing behind":"",s.pool_end?" or once a pool":"");
+			}
+#endif
 			// Door and lever leaves: without the fixed-list call they simply stay on the game's own drawing.
 			if(const auto call=s.registry.layout.fixed.call; call && s.registry.layout.fixed.routine) {
 				const auto relative=uint32_t(uintptr_t(&fixed_instance)-call-5);
@@ -2076,6 +2179,14 @@ namespace xi12::native
 				const auto relative=uint32_t(s.registry.scenery_layout.instance-call-5);
 				game::write_code(call+1,&relative,4);
 			}
+			if(s.draws_patched) {
+				for(const auto call:s.registry.scenery_layout.draws) {
+					const auto relative=uint32_t(s.registry.scenery_layout.draw_routine-call-5);
+					game::write_code(call+1,&relative,4);
+				}
+				s.draws_patched=false;
+			}
+			if(s.pool_end) {game::write_code(s.pool_end,s.pool_end_saved,sizeof s.pool_end_saved); s.pool_end=0; s.owed.clear(); s.owed_kinds=0;}
 			if(s.fixed_patched) {
 				const auto call=s.registry.layout.fixed.call;
 				const auto relative=uint32_t(s.registry.layout.fixed.routine-call-5);
@@ -2131,7 +2242,102 @@ namespace xi12::native
 		// Every original scenery piece the game draws passes through one of these two routines: the scenery-instance
 		// routine (ordinary pieces; parent = moving-zone transform) or the fixed-list routine (door and lever leaves).
 		static void __fastcall scenery_instance(uintptr_t renderer,void *,uintptr_t table,uintptr_t placement,int parent) {
+#ifndef XI12_SCENE_DEBUG
+			if(!parent && game_turns_away(renderer,placement)) return;
+#endif
 			original_instance<false>(renderer,table,placement,parent,uintptr_t(_ReturnAddress()));
+		}
+		// The first test of the game's routine, asked before any of our own work: a piece past its distance (its own limit
+		// where it has one, else the general one) is turned away there and nothing is touched. That is most of the calls.
+		// A hair's breadth of the limit is left to the game, whose arithmetic rounds differently.
+		static bool game_turns_away(uintptr_t renderer,uintptr_t placement) {
+			const auto &self=*active_scenery_device; const auto &s=*self.scenery_; const auto &v=s.registry.view_layout;
+			if(!s.calls_dropped || !v.general_distance || (zc_p2_off&2048)) return false;
+			const auto *at=reinterpret_cast<const float *>(placement+v.placement_position),*eye=reinterpret_cast<const float *>(renderer+v.camera_position);
+			const float x=at[0]-eye[0],y=at[1]-eye[1],z=at[2]-eye[2];
+			const float limit=rd<uint8_t>(placement+v.own_flag)?rd<float>(placement+v.own_distance)*rd<float>(renderer+v.distance_scale):rd<float>(renderer+v.general_distance);
+			return x*x+y*y+z*z>limit*1.0001f+0.001f;
+		}
+		static inline uintptr_t scenery_draw_routine=0;
+		static inline uintptr_t scenery_draw_second=0;
+		static inline uint32_t scenery_draw_twice=0,scenery_draw_second_picture=0;
+		static bool scenery_draws_twice(uintptr_t game_device) {
+			if(!*reinterpret_cast<const uint8_t *>(game_device+scenery_draw_twice)) return false;
+			const auto pictures=*reinterpret_cast<const uintptr_t *>(scenery_draw_second);
+			return !pictures || *reinterpret_cast<const uint32_t *>(pictures+scenery_draw_second_picture);
+		}
+		// The game's draw of one scenery mesh. Dropped only where DrawPrimitive would do nothing else but drop it.
+		bool scenery_draw_dropped() {
+			return !ui_count_ && !recording_ && !flame_copies_now_ && !full_distortion_element_ && !effect_batch_element_ && suppress_scenery_color();
+		}
+		// A piece whose picture is ours, before the game's routine runs for it. All that routine does besides the mesh draws
+		// (already dropped) is hand states to the device: it keeps what it last set and sets only what differs, and what it
+		// sets for every piece or mesh (matrix, shader, buffers, textures) the next one sets again. So the whole routine is
+		// left out while the piece asks for the lamps it last set and has no sway of its own still to advance.
+		// Its area's light and fog outlive it, though: actors and effects come after them. Where they are the ones last set,
+		// for a kind of model already drawn with them, nothing is owed. Otherwise (zones whose pieces take turns between
+		// areas set them hundreds of times a frame) the piece is noted, and the last one of each kind the game would have
+		// drawn runs after all, before a piece of another sort or at the end of the pool (settle_scenery).
+		bool scenery_call_dropped(uintptr_t renderer,uintptr_t table,uintptr_t placement,const SceneObject &object,bool eyes) {
+			auto &s=*scenery_; const auto &g=s.registry; const auto &l=g.scenery_layout;
+			if(renderer!=g.renderer || s.rendered_frame!=r_.frame || rt_!=s.reference.Get() || !show_owned_scenery() || (zc_p2_off&2048)) return false;
+			const auto kind=scenery_kind(placement);
+			if(kind>3 || ((stereo_.mode || stereo_.producer.configured()) && !eyes) || object.inherits_lamp) return false;
+			const auto area=rd<uintptr_t>(placement+g.input_layout.area),now=rd<uintptr_t>(renderer+l.current_area);
+			if(s.dropped_frame!=r_.frame || now!=s.dropped_area) s.dropped_kinds=0;
+			const bool owes=!s.owed.empty() || area!=now || !(s.dropped_kinds>>kind&1);
+			if(owes && (!s.pool_end || (zc_p2_off&4096))) return false;
+			if(memcmp(reinterpret_cast<const void *>(placement+l.local_light_ids),reinterpret_cast<const void *>(renderer+l.current_lights),4*sizeof(uint32_t))) return false;
+			if(rd<int16_t>(placement+g.layout.placement_alpha_mode)==1 && !scene_wind_.advanced(rd<uintptr_t>(placement+g.layout.placement_lod),placement)) return false;
+			if(!s.color.covers(g,object) || !g.drawn_for_view(object,0)) return false;
+			if(ui_count_ || recording_ || flame_copies_now_ || full_distortion_element_ || effect_batch_element_ || scenery_draws_twice(rd<uintptr_t>(l.draw_device))) return false;
+			if(owes) {s.owed.push_back({table,placement,&object,kind,eyes}); s.owed_kinds|=1u<<kind;}
+			return true;
+		}
+		uint32_t scenery_kind(uintptr_t placement) const {   // (4: none)
+			const auto &g=scenery_->registry; const auto asset=rd<uintptr_t>(placement+g.layout.placement_lod);
+			return asset?(std::min)(rd<uint32_t>(asset+g.layout.cutout.asset_kind),4u):4u;
+		}
+		// The game's routine has run for a piece and did not turn it away: its area's light is the one set now.
+		void scenery_piece_drawn(uint32_t kind) {
+			auto &s=*scenery_; const auto &g=s.registry; if(!s.calls_dropped) return;
+			const auto now=rd<uintptr_t>(g.renderer+g.scenery_layout.current_area);
+			if(s.dropped_frame!=r_.frame || now!=s.dropped_area) s.dropped_kinds=0;
+			s.dropped_frame=r_.frame; s.dropped_area=now;
+			if(kind<4) s.dropped_kinds|=1u<<kind;
+		}
+		// The noted pieces, from the last one back, until the game has drawn one of each kind among them; then those again in
+		// their own order where there are several. Their mesh draws are dropped as ever.
+		void settle_scenery() {
+			auto &s=*scenery_; if(s.owed.empty()) return;
+			s.settling.swap(s.owed); s.owed.clear();
+			auto kinds=s.owed_kinds; s.owed_kinds=0;
+			const auto renderer=s.registry.renderer;
+			const auto run=[&](const auto &p) {
+				const bool previous=s.original_covered,previous_eye=s.original_eye_covered; const auto *pending=s.original_pending;
+				s.original_covered=false; s.original_pending=p.object; s.original_eye_covered=p.eyes;
+				const auto before=s.registry.drawn_count();
+				reinterpret_cast<void(__thiscall *)(uintptr_t,uintptr_t,uintptr_t,int)>(s.registry.scenery_layout.instance)(renderer,p.table,p.placement,0);
+				s.original_covered=previous; s.original_pending=pending; s.original_eye_covered=previous_eye;
+				if(s.registry.drawn_count()==before) return false;
+				scenery_piece_drawn(p.kind); return true;
+			};
+			size_t found[4]; unsigned n=0;
+			for(size_t i=s.settling.size();i-- && kinds;) {
+				const auto &p=s.settling[i];
+				if(kinds>>p.kind&1 && run(p)) {found[n++]=i; kinds&=~(1u<<p.kind);}
+			}
+			if(n>1) while(n) run(s.settling[found[--n]]);
+		}
+		static void __fastcall scenery_pool_ends(uintptr_t renderer) {
+			if(auto *self=active_scenery_device; self && self->scenery_ && renderer==self->scenery_->registry.renderer) {
+				self->settle_scenery(); self->scenery_->dropped_kinds=0;   // (the next pool starts with no area set)
+			}
+		}
+		static HRESULT __fastcall scenery_mesh_draw(uintptr_t game_device,void *,uint32_t type,uint32_t start,uint32_t prims) {
+			if(auto *self=active_scenery_device; self && !scenery_draws_twice(game_device) && self->scenery_draw_dropped()) return D3D_OK;
+			using Draw=HRESULT(__thiscall *)(uintptr_t,uint32_t,uint32_t,uint32_t);
+			return reinterpret_cast<Draw>(scenery_draw_routine)(game_device,type,start,prims);
 		}
 		static void __fastcall fixed_instance(uintptr_t renderer,void *,uintptr_t table,uintptr_t placement) {
 			original_instance<true>(renderer,table,placement,0,uintptr_t(_ReturnAddress()));
@@ -2160,6 +2366,8 @@ namespace xi12::native
 				object=nullptr;
 			}
 			const bool previous=s.original_covered,previous_eye=s.original_eye_covered;
+			self.settle_scenery();   // (none noted past a pool's end: only where the game draws these inside its walk)
+			const auto *pending=s.original_pending; s.original_pending=nullptr;
 			s.original_covered=object && s.color.covers(s.registry,*object);
 			s.original_eye_covered=object && s.color.covers_eye(s.registry,*object);
 #ifdef XI12_SCENE_DEBUG
@@ -2170,7 +2378,7 @@ namespace xi12::native
 #ifdef XI12_SCENE_DEBUG
             if(object)found->second.rigid_suppressed_draws+=s.inspection.suppressed_scenery_draws-suppressed;
 #endif
-			s.original_covered=previous;s.original_eye_covered=previous_eye;
+			s.original_covered=previous;s.original_eye_covered=previous_eye;s.original_pending=pending;
 		}
 		// The game's placement state pass (zone and interior loads): counted, then run unchanged.
 		static inline uintptr_t state_pass_routine=0;
@@ -2607,6 +2815,7 @@ namespace xi12::native
 #include "look_shift.inl"
 #include "look_helper.inl"
 #include "effect_lights.inl"
+#include "look_weather.inl"   // (local zonecull weather, step 1)
 #include "look_eyes.inl"
 		static void __fastcall state_pass(uintptr_t renderer,void *) {
 			scene_state_passes.fetch_add(1,std::memory_order_release);
@@ -2615,13 +2824,25 @@ namespace xi12::native
 		template<bool Fixed> static void original_instance(uintptr_t renderer,uintptr_t table,uintptr_t placement,int parent,uintptr_t site) {
 			auto &self=*active_scenery_device; auto &s=*self.scenery_;
 			const auto object=s.registry.placement_object(placement);
-			const bool previous=s.original_covered;
-			const bool previous_eye=s.original_eye_covered;
-			s.original_covered=object && (!parent || object->moving) && s.color.covers(s.registry,*object) &&
-				(!s.registry.view_requested || s.registry.selected_for_view(*object,0));
-			s.original_eye_covered=object && (!parent || object->moving) && s.color.covers_eye(s.registry,*object) &&
-				(!s.registry.view_requested || (s.registry.view_eye_ready[0] && s.registry.view_eye_ready[1] &&
-				 s.registry.selected_for_view(*object,1) && s.registry.selected_for_view(*object,2)));
+			const bool ours=object && (!parent || object->moving);
+			const bool eyes=ours && (!s.registry.view_requested || (s.registry.view_eye_ready[0] && s.registry.view_eye_ready[1])) &&
+				s.color.covers_eye(s.registry,*object) &&
+				(!s.registry.view_requested || (s.registry.selected_for_view(*object,1) && s.registry.selected_for_view(*object,2)));
+#ifndef XI12_SCENE_DEBUG
+			if constexpr(!Fixed) if(!parent && ours && s.calls_dropped && self.scenery_call_dropped(renderer,table,placement,*object,eyes)) return;
+			// This one runs. Of the same kind as all those noted, it sets what they would have, if the game draws it.
+			const auto kind=Fixed || !s.calls_dropped?4u:self.scenery_kind(placement);
+			if(!s.owed.empty() && (kind>3 || renderer!=s.registry.renderer || s.owed_kinds&~(1u<<kind))) self.settle_scenery();
+			const auto count_before=s.calls_dropped?s.registry.drawn_count():0;
+#endif
+			const bool previous=s.original_covered,previous_eye=s.original_eye_covered;
+			const auto *pending=s.original_pending;
+			// Whether the picture has this piece from us is worked out at its first draw: the game turns most away itself.
+			s.original_covered=false; s.original_pending=ours?object:nullptr;
+			s.original_eye_covered=eyes;
+#ifdef XI12_SCENE_DEBUG
+			s.covered();   // (the inspection reads the answer itself)
+#endif
 #ifdef XI12_SCENE_DEBUG
 			// Nested calls (a piece drawn from inside another piece's call) restore the outer piece afterwards.
 			const auto placement_before=s.original_placement;
@@ -2705,6 +2926,9 @@ namespace xi12::native
 				}
 #endif
 			}
+#ifndef XI12_SCENE_DEBUG
+			if(s.calls_dropped && s.registry.drawn_count()!=count_before) {s.owed.clear(); s.owed_kinds=0; self.scenery_piece_drawn(kind);}
+#endif
 			if(watch_lamps && s.registry.drawn_count()!=drawn_before) s.registry.observe_lamp_slots(placement);
 #ifdef XI12_SCENE_DEBUG
 			if(self.dump_) fprintf(self.dump_,"< placement %u at draw %u\n",unsigned(placement),self.dump_draws_);
@@ -2718,7 +2942,7 @@ namespace xi12::native
 			s.original_placement=placement_before; --census.original_depth;
 			census.original_current=census_previous;
 #endif
-			s.original_covered=previous;
+			s.original_covered=previous; s.original_pending=pending;
 			s.original_eye_covered=previous_eye;
 		}
 		void prepare_owned_snapshot(const ZoneLight &light) {
@@ -2741,8 +2965,10 @@ namespace xi12::native
             if(s.snapshot_frame==r_.frame) return;
             HitchScope hitch_snapshot(g_hitch.snapshot);
             scene_wind_.hold(look_used_.view==ViewTruth);   // (the true picture adds its frames up: the wind stands still)
+            look_weather_gusts();   // (local zonecull weather)
             scene_wind_.prepare_scene(light);
 			{ HitchScope hitch(g_hitch.registry); s.registry.begin_guarded(&light,r_.frame); } s.snapshot_frame=r_.frame;
+            if(light.position_ready) scene_wind_.sway(s.registry,{light.position[0],light.position[1],light.position[2]},zc_weather_log>0);   // (local zonecull weather)
 #ifdef XI12_SCENE_DEBUG
             // Loading-frame evidence only: three same-frame pairs after each full resource snapshot.
             // Synchronous image readbacks are deliberately excluded from cost runs.
@@ -2797,6 +3023,7 @@ namespace xi12::native
 			if(s.enabled && !light.player) note_exit(1,"no player in zone light");
 #endif
 			if(skip_picture() || !s.enabled || !light.player || s.rendered_frame==r_.frame || !rt_ || !ds_ || rt_->subresource() || ds_->subresource()) return;
+			s.owed.clear(); s.owed_kinds=0;   // (settled at each pool's end; the snapshot may drop objects)
 			prepare_owned_snapshot(light);   // also prepares the scene wind, once per frame
 #ifdef XI12_SCENE_DEBUG
 			if(s.registry.view_requested && !s.registry.view_ready) note_exit(2,"view selection not ready");
@@ -2843,14 +3070,17 @@ namespace xi12::native
 			} else if(s.inspection.capture_pair) begin_pair(color,depth,draw_flat,vp,eye,light,view);
 #endif
 			HitchScope hitch_scenery(g_hitch.scenery);
+			if(r_.frame_times) r_.frame_times->stamp_first(FrameTimes::StSceneryBegin);   // (local zonecull w0)
 			if(draw_flat && !look_in_eyes() && motion_records()) {   // what moved, recorded at its draw
 				motion_sink_.moving(s.registry.moving_world);
 				s.color.motion(&motion_sink_);
 			}
 			// the ray-traced sun: the term and our depth beside the colour, and with our own sun light its surface.
 			D3D12_CPU_DESCRIPTOR_HANDLE sun_targets[4]{};
+			bool sun_on=false;   // (local zonecull w2: without the sun's work the draw recording may go to the scenery worker)
 			if(draw_flat && !look_in_eyes() && look_sun_frame(s.registry,eye,light,color,sun_targets))
 			{
+				sun_on=true;
 				s.color.rock_soft(look_used_.rock_soft); s.color.night(night_ambient_,night_moon_,sun_tint_,sky_tint_);
 				s.color.material_maps(look_used_.material_maps,material_pack_dir(),look_used_.material_check!=0,
 				    (look_traced_wanted() || look_rt_mirrors()) && look_used_.traced_shine>0);
@@ -2862,10 +3092,10 @@ namespace xi12::native
 				s.color.water_on(look_used_.water!=0);
 				s.color.sun_paint(sun_targets_.paint(r_.frame) ? sun_targets_.paint_view() : D3D12_CPU_DESCRIPTOR_HANDLE{});
 			}
-			const bool rendered=!draw_flat || s.color.render(s.registry,color,depth,vp,eye,&light,view,look_main_shift());
-			s.color.sun_targets(nullptr);
-			s.color.sun_shape(1.f,nullptr);
-			s.color.bounce(nullptr);   // (look_sun_frame set it for this draw)
+			const bool rendered=!draw_flat || s.color.render(s.registry,color,depth,vp,eye,&light,view,look_main_shift(),
+				(!sun_on || !zc_w2d_off) && !stereo_.mode && !s.vr_lean && !look_in_eyes());   // (local zonecull w2/w2d: defer)
+			if(r_.frame_times) r_.frame_times->stamp(FrameTimes::StRenderEnd);   // (local zonecull w0)
+			s.color.end_main();   // (sun_targets, sun_shape, bounce back to none; local zonecull w2d: at the join with a job out)
 			s.color.motion(nullptr);
 			if(r_.frame_times) r_.frame_times->gpu_mark(r_.list,FrameTimes::ColorEnd);
 #ifdef XI12_SCENE_DEBUG
@@ -3748,6 +3978,9 @@ namespace xi12::native
 			if (!token || recording_) return D3DERR_INVALIDCALL;
 			auto *b = new StateBlock();
 			const bool all = type == D3DSBT_ALL, pixel = all || type == D3DSBT_PIXELSTATE, vertex = all || type == D3DSBT_VERTEXSTATE;
+			b->rs.reserve(all ? 174 : 48);
+			b->tss.reserve(8 * 28);
+			if (vertex) b->vsc.reserve(96);
 			static const DWORD pixel_rs[] = { D3DRS_ZENABLE, D3DRS_FILLMODE, D3DRS_SHADEMODE, D3DRS_ZWRITEENABLE, D3DRS_ALPHATESTENABLE, D3DRS_LASTPIXEL,
 				D3DRS_SRCBLEND, D3DRS_DESTBLEND, D3DRS_ZFUNC, D3DRS_ALPHAREF, D3DRS_ALPHAFUNC, D3DRS_DITHERENABLE, D3DRS_ALPHABLENDENABLE, D3DRS_FOGSTART,
 				D3DRS_FOGEND, D3DRS_FOGDENSITY, D3DRS_EDGEANTIALIAS, D3DRS_ZBIAS, D3DRS_STENCILENABLE, D3DRS_STENCILFAIL, D3DRS_STENCILZFAIL,
@@ -4201,6 +4434,28 @@ namespace xi12::native
 			return D3D_OK;
 		}
 
+		// (local zonecull wx20) A flat picture of the game's text and windows that no tool looks at (tool_draws.hpp): the same
+		// draw DrawPrimitiveUP batches, and no copy of the scene (XIUI+ draws its world marks before the game's first one).
+		// Ashita's device object holds the one it passes calls on to at +8: only where that is this one.
+		bool draw_up_direct(IDirect3DDevice8 *front, D3DPRIMITIVETYPE type, UINT prims, UINT stride)
+		{
+			if (type != D3DPT_TRIANGLESTRIP || prims != 2 || stride != 28 || vs_ != 0x144 || ps_ || recording_ ||
+				!tool_draws::quiet.load(std::memory_order_relaxed) || (zc_p2_off & 16384)) return false;
+			if (front != draw_up_front_) {
+				draw_up_front_ = front;
+				HMODULE owner = nullptr;
+				draw_up_ours_ = GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+					*reinterpret_cast<const wchar_t *const *>(front), &owner) && owner == GetModuleHandleW(L"Ashita.dll") &&
+					reinterpret_cast<IDirect3DDevice8 *const *>(front)[2] == static_cast<IDirect3DDevice8 *>(this);
+				log("native: the game's device is %s", draw_up_ours_ ? "Ashita's, over this one: flat pictures can skip it" : "not Ashita's over this one: flat pictures are left alone");
+			}
+			if (!draw_up_ours_) return false;
+			const Image *picture = tex_[0] ? image_of(tex_[0]) : nullptr;
+			return !picture || !picture->rt;
+		}
+		IDirect3DDevice8 *draw_up_front_ = nullptr;
+		bool draw_up_ours_ = false;
+
 		HRESULT STDMETHODCALLTYPE DrawPrimitiveUP(D3DPRIMITIVETYPE type, UINT prims, const void *data, UINT stride) override
 		{
 			if (skip_draw_request(type, prims, stride)) {
@@ -4288,7 +4543,9 @@ namespace xi12::native
 			UploadAlloc va, ia;
 			effect_light_corners(static_cast<const uint8_t *>(data)+size_t(min_index)*stride,stride,num_vertices);
 			effect_sea_indices_={true,isz==4,static_cast<const uint8_t *>(idx),index_count(type,prims),min_index};
+			zc_nf_={static_cast<const uint8_t *>(data),stride,min_index,num_vertices};   // (local zonecull n2: the glyph's cell, prepare)
 			const bool ok = prepare(type,prims) && upload_prepared(type, prims, va, UINT64(verts) * stride, fan ? nullptr : &ia, UINT64(n) * isz);
+			zc_nf_={};
 			effect_sea_indices_={};
 			effect_light_vertices_=nullptr;
 			up_ = false;
@@ -4297,6 +4554,8 @@ namespace xi12::native
 				return D3D_OK;
 			if (independent_view_target_ == &names_target_) look_name_bounds(data, stride, min_index, num_vertices);   // (a name's glyphs)
 			memcpy(va.cpu, data, SIZE_T(verts) * stride);
+			if (independent_view_target_ == &names_target_ && names_scope_)   // (local zonecull n1: the game's names on whole pixels; not a plugin's)
+				zc_name_snap(static_cast<const uint8_t *>(data), va.cpu, stride, min_index, verts, 'i', int(type), prims);
 			D3D12_VERTEX_BUFFER_VIEW v = { va.gpu, verts * stride, stride };
 			r_.list->IASetVertexBuffers(0, 1, &v);
 			cur_vb_[0] = v;
@@ -4863,15 +5122,21 @@ namespace xi12::native
 			emit_prepared_draw([&] { conditioned_draw([&] {r_.list->DrawInstanced(count,1,first,0);}); });
 		}
 
+		// (local zonecull g1) the vertices of the draw_up being drawn (for look_proxy_depth), else null
+		const uint8_t *zc_up_data_=nullptr; UINT zc_up_stride_=0,zc_up_n_=0;
 		HRESULT draw_up(D3DPRIMITIVETYPE type, UINT prims, const void *data, UINT stride)
 		{
 			if (eyes_label_draw(type, prims, data, stride))
 				return D3D_OK;
 			const UINT n = index_count(type, prims);
+			struct ZcUp { Device *d; ~ZcUp() { d->zc_up_data_=nullptr; } } zc_up_guard{this};   // (local zonecull g1)
+			zc_up_data_=static_cast<const uint8_t *>(data); zc_up_stride_=stride; zc_up_n_=n;
 			up_ = true;
 			UploadAlloc a;
 			effect_light_corners(data,stride,n);
+			zc_nf_={static_cast<const uint8_t *>(data),stride,0u,n};   // (local zonecull n2: the glyph's cell, prepare)
 			const bool ok = prepare(type,prims) && upload_prepared(type, prims, a, UINT64(n) * stride);
+			zc_nf_={};
 			effect_light_vertices_=nullptr;
 			up_ = false;
 			if (!ok)
@@ -4880,6 +5145,8 @@ namespace xi12::native
 				dump_vertices(static_cast<const uint8_t *>(data), stride, (std::min)(n, 4u));
 			if (independent_view_target_ == &names_target_) look_name_bounds(data, stride, 0, n);   // (a name's glyphs)
 			memcpy(a.cpu, data, SIZE_T(n) * stride);
+			if (independent_view_target_ == &names_target_ && names_scope_)   // (local zonecull n1: the game's names on whole pixels; not a plugin's)
+				zc_name_snap(static_cast<const uint8_t *>(data), a.cpu, stride, 0, n, 'u', int(type), prims);
 			D3D12_VERTEX_BUFFER_VIEW v = { a.gpu, n * stride, stride };
 			r_.list->IASetVertexBuffers(0, 1, &v);
 			cur_vb_[0] = v;
@@ -5164,7 +5431,7 @@ namespace xi12::native
 			}
 			else
 				decl = fvf_decl(vs_);
-			if (names_scope_ || flash_scope_ || look_plugin_names() || independent_view_target_ == &names_target_)
+			if (names_scope_ || flash_scope_ || weather_layer_scope_ || look_plugin_names() || independent_view_target_ == &names_target_)
 				look_route_names(*decl);   // names after the copy (a plugin's too), and the game's screen flash
 			stereo_pso_ = nullptr;
 			panel_pso_ = nullptr;
@@ -5474,8 +5741,14 @@ namespace xi12::native
 			}
 			if (independent_view_target_ == &names_target_ || label_layer_)
 				k.panel = 1;   // premultiplied: the names layer is laid over the world later, with the same result as today
-			if (independent_view_target_ == &names_target_ && flash_scope_ && k.blend && k.dst == D3DBLEND_ONE)
-				k.panel = 2;   // the game's screen flash, added: colour only, the layer's coverage kept (world + flash, as the game)
+			if (independent_view_target_ == &names_target_ && (flash_scope_ || weather_layer_scope_) && k.blend && k.dst == D3DBLEND_ONE)
+				k.panel = 2;
+			// (local zonecull n2) a glyph into the names layer (names, damage numbers; flat view, not the screen flash) with the
+			// game's 2D art smoothed (native.smooth_text, a linear read): its font picture read with a footprint filter.
+			if (zc_namefilter_mode > 0 && independent_view_target_ == &names_target_ && !flash_scope_ && !weather_layer_scope_ && !stereo_.mode && decl->rhw &&
+				!vso && !pso && k.stage_type[0] == 1 && !(k.stage_misc[0] & 2) && (art_bound_ & 1) && tss_[0][D3DTSS_MINFILTER] == D3DTEXF_LINEAR &&
+				zc_glyph_cell(primitive_count))
+				k.name_filter = static_cast<uint8_t>(zc_namefilter_mode), ++zc_namefilter_draws_;   // the game's screen flash, added: colour only, the layer's coverage kept (world + flash, as the game)
 			if (k.dsv != DXGI_FORMAT_UNKNOWN)
 			{
 				k.zenable = rs_[D3DRS_ZENABLE] ? 1 : 0;
@@ -5490,6 +5763,38 @@ namespace xi12::native
 						(rt_->img == world_picture_ || (stereo_.mode && rt_ == stereo_scene_.Get())))
 						if (const Image *shown = image_of(tex_[0]); shown && shown->rt)
 							k.zwrite = 0;
+					// (local zonecull glowdepth) The game's glow cards (a lamp's, a crystal's, the Starlight tree's orb): effect
+					// draws added onto the world (DESTBLEND ONE, add) that write depth over their whole square, its black border
+					// too. Added light is the same in any order, so the card's own colour does not need its depth; but left in
+					// the depth, the air passes (light shafts, ground mist), contact shading and DLSS's depth took each card for
+					// a wall a few units away: darker squares round a glow over the sky with Volumetric Lighting on. Such a
+					// draw writes none. zc-glowdepth.off beside d3d8.dll: as before (renderer.cpp).
+					// (Not seen on the test server: there the glow cards write no depth (zc-glowlog.flag); the counter is logged
+					// every 5 minutes, so a live log shows whether any such draw comes.)
+					if ((effect_scope_ || zc_glowlog_request == 3) && !ui_count_ && !independent_view_target_ &&
+						(rt_->img == world_picture_ || (stereo_.mode && rt_ == stereo_scene_.Get())) &&
+						((k.zwrite && k.blend) || zc_glowlog_request == 2))
+					{
+						const bool added = k.zwrite && k.blend && k.dst == D3DBLEND_ONE && k.op == D3DBLENDOP_ADD;
+						const bool drop = added && effect_scope_ && zc_glowdepth_off <= 0;
+						if (zc_glowlog_request)   // (test aid zc-glowlog.flag: one frame's blended effect draws that write depth, in the log;
+						{                         // the flag holding "2": every effect draw into the world with depth on)
+							if (zc_glowlog_frame_ == UINT64_MAX) zc_glowlog_frame_ = r_.frame;
+							if (zc_glowlog_frame_ == r_.frame)
+							{
+								const Image *t0 = image_of(tex_[0]);
+								log("zonecull: glowdepth frame %llu: scope %d element %p blend %u:%u op %u blendon %u alphatest %lu func %lu ref %lu zfunc %lu prims %u fvf %08lx tex %ux%u%s card %d%s afunc %u scale %.3g %.3g at %.3g %.3g %.3g viewT %.3g %.3g %.3g %s",
+									static_cast<unsigned long long>(r_.frame), effect_scope_, reinterpret_cast<void *>(effect_space_element_), unsigned(k.src), unsigned(k.dst), unsigned(k.op), unsigned(k.blend),
+									rs_[D3DRS_ALPHATESTENABLE], rs_[D3DRS_ALPHAFUNC], rs_[D3DRS_ALPHAREF], rs_[D3DRS_ZFUNC], primitive_count,
+									static_cast<unsigned long>(vs_), t0 ? t0->width : 0u, t0 ? t0->height : 0u, t0 && t0->rt ? " rt" : "",
+									int(effect_billboard_draw()), "", unsigned(k.alpha_func), double(xf_[10]._11), double(xf_[10]._22), double(xf_[10]._41), double(xf_[10]._42), double(xf_[10]._43),
+									double(xf_[0]._41), double(xf_[0]._42), double(xf_[0]._43),
+									drop ? "depth dropped" : added && effect_scope_ ? "depth kept (switch off)" : k.zwrite ? (k.blend ? "not added: depth kept" : "opaque: depth kept") : "writes no depth");
+							}
+							else { zc_glowlog_request = 0; zc_glowlog_frame_ = UINT64_MAX; }
+						}
+						if (drop) { k.zwrite = 0; ++zc_glowdepth_draws; }
+					}
 					k.zfunc = static_cast<uint8_t>(rs_[D3DRS_ZFUNC]);
 					k.zbias = static_cast<int8_t>(rs_[D3DRS_ZBIAS] & 0x1F);
 				}
@@ -5785,7 +6090,8 @@ namespace xi12::native
 			// a fading body's share goes over the share below by its alpha times this (ff_ps_source).
 			const float term_fade = (k.ff_vs & FFVS_SUN_TERM_FADED) ? sun_body_fade_ : 0.f;
 			const uint64_t sky = (k.ff_vs & FFVS_SKY) ? sky_draw_serial_ : 0;
-			if (dirty_ & DIRTY_PSCOMMON || !pscommon_addr_ || pscommon_fade_ != term_fade || pscommon_sky_ != sky)
+			if (dirty_ & DIRTY_PSCOMMON || !pscommon_addr_ || pscommon_fade_ != term_fade || pscommon_sky_ != sky ||
+				(k.name_filter && (!zc_cell_bound_ || memcmp(zc_cell_, zc_cell_at_, sizeof zc_cell_) != 0)))
 			{
 				PSCommon c = sky ? sky_draw_ : PSCommon{};
 				pscommon_sky_ = sky;
@@ -5802,6 +6108,9 @@ namespace xi12::native
 				if (char_material_ && !drawing_halo_)   // a character's picture's material (pipeline.cpp's lamp surface)
 					c.alpha_ref[2] = float(char_material_);
 				pscommon_fade_ = term_fade;
+				if (k.name_filter)   // (local zonecull n2: the glyph's cell in the font picture, in the sky's first place: pipeline.cpp)
+					memcpy(c.sky_sun, zc_cell_, sizeof zc_cell_), memcpy(zc_cell_at_, zc_cell_, sizeof zc_cell_);
+				zc_cell_bound_ = k.name_filter != 0;
 				UploadAlloc a = r_.upload(sizeof(c), 256);
 				memcpy(a.cpu, &c, sizeof(c));
 				pscommon_addr_ = a.gpu;
@@ -5953,6 +6262,7 @@ namespace xi12::native
 			memcpy(c.mat_ambient, &material_.Ambient, 16);
 			memcpy(c.mat_specular, &material_.Specular, 16);
 			memcpy(c.mat_emissive, &material_.Emissive, 16);
+			c.mat_emissive[3] = look_used_.traced && look_used_.view != ViewClosed ? 1.f : 0.f;   // (local zonecull wx21: its alpha, which no light reads, tells the sun share path tracing lights the picture: pipeline.cpp)
 			color4(rs_[D3DRS_AMBIENT], c.global_ambient);
 			c.misc[0] = material_.Power;
 			c.body[0] = body_gain_; c.body[1] = body_own_light_; c.body[2] = 1.f; c.body[3] = body_flash_ > 0 && look_used_.traced && look_used_.view != ViewClosed ? -body_flash_ : body_flash_;   // (negative: path tracing lights it)
@@ -6069,7 +6379,7 @@ namespace xi12::native
 				c.misc[3] = 1;   // (the last light: gone where no sky is seen, pipeline.cpp)
 				shade_into(o);
 			}
-			if (night_ambient_ < 1.f || night_moon_ < 1.f || sun_tint_[0] != 1.f || sun_tint_[1] != 1.f || sun_tint_[2] != 1.f ||
+			if (true || night_ambient_ < 1.f || night_moon_ < 1.f || sun_tint_[0] != 1.f || sun_tint_[1] != 1.f || sun_tint_[2] != 1.f ||
 				sky_tint_[0] != 1.f || sky_tint_[1] != 1.f || sky_tint_[2] != 1.f)   // darker nights and the living sky's colours: the ambient and directional (sun, moon) light, not lamps
 			{
 				for (int ch = 0; ch < 3; ++ch) c.global_ambient[ch] *= night_ambient_ * sky_tint_[ch];
@@ -6917,7 +7227,25 @@ namespace xi12::native
 #endif
             Microsoft::WRL::ComPtr<Surface8> reference;
             uint64_t rendered_frame=UINT64_MAX;
-            bool enabled=false,fixed_patched=false,rigid_patched=false,original_covered=false,original_eye_covered=false;
+            bool enabled=false,fixed_patched=false,rigid_patched=false,draws_patched=false,original_covered=false,original_eye_covered=false;
+            const SceneObject *original_pending=nullptr;   // original_covered is still to be worked out for this piece
+            bool covered() {
+                if(const auto *o=original_pending) {
+                    original_pending=nullptr;
+                    original_covered=color.covers(registry,*o) && (!registry.view_requested || registry.selected_for_view(*o,0));
+                }
+                return original_covered;
+            }
+            // scenery_call_dropped: the kinds of model that set the current area's light this frame, and the pieces left out
+            // whose area's light is still to be set (settle_scenery).
+            bool calls_dropped=false;
+            uint32_t dropped_kinds=0,owed_kinds=0;
+            uintptr_t dropped_area=0;
+            uint64_t dropped_frame=UINT64_MAX;
+            struct Owed { uintptr_t table,placement; const SceneObject *object; uint32_t kind; bool eyes; };
+            std::vector<Owed> owed,settling;
+            uintptr_t pool_end=0;   // patched: scenery_pool_end_thunk
+            uint8_t pool_end_saved[7]{};
             std::vector<uintptr_t> state_pass_calls;   // patched calls of the game's state pass
             bool vr_lean=false;   // headset active: the flat owned-scenery image is not drawn
             uint64_t snapshot_frame=UINT64_MAX,material_frame=UINT64_MAX;
@@ -7024,6 +7352,11 @@ namespace xi12::native
 		D3D12_GPU_VIRTUAL_ADDRESS bound_ib_ = 0;
 		D3D12_PRIMITIVE_TOPOLOGY bound_topo_ = D3D_PRIMITIVE_TOPOLOGY_UNDEFINED;
 	};
+	static HRESULT __stdcall game_draw_up(IDirect3DDevice8 *front, D3DPRIMITIVETYPE type, UINT prims, const void *data, UINT stride)
+	{
+		if (Device *self = draw_up_device; self && self->draw_up_direct(front, type, prims, stride)) return self->DrawPrimitiveUP(type, prims, data, stride);
+		return front->DrawPrimitiveUP(type, prims, data, stride);
+	}
 
 	void flush_ui_image(Device *d, Image *image) { d->flush_ui_image(image); }
 	bool read_surface_pixels(Device *d, Surface8 *surface, std::vector<uint8_t> &pixels)
@@ -7045,6 +7378,7 @@ namespace xi12::native
 	void look_forget_image(Device *d, Image *image) { d->look_forget(image); }
 	MotionSink *motion_sink(Device *d) { return d->motion_sink_now(); }
 	bool motion_keeps_previous(Device *d) { return d->motion_on(); }
+	bool zc_flat_view(Device *d) { return d->zc_flat(); }
 	void motion_forget(Device *d, const void *owner) { d->motion_sink_.forget(owner); }
 #ifdef XI12_SCENE_DEBUG
 	void dump_lock(Device *d, const Image *image, UINT sub, const RECT *rc, DWORD flags) { d->dump_lock(image, sub, rc, flags); }

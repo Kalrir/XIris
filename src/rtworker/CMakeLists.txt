@@ -86,7 +86,7 @@ if(XI12_DXC)
   endforeach()
   # Bounce light's programs (look_bounce.hlsl: the meters' pass, the wipe, the check views), the same way.
   set(XI12_BOUNCE_HEADERS)
-  foreach(entry meters wipe view truth traced mirrors)
+  foreach(entry meters wipe view truth traced mirrors reach_copy rain_map)
     set(header "${CMAKE_CURRENT_BINARY_DIR}/look_bounce_${entry}_cs.h")
     add_custom_command(OUTPUT "${header}"
       COMMAND "${XI12_DXC}" -T cs_6_5 -E ${entry} -O3 -Fh "${header}" -Vn kLookBounce_${entry} "${CMAKE_CURRENT_SOURCE_DIR}/look_bounce.hlsl"
@@ -102,12 +102,62 @@ if(XI12_DXC)
       DEPENDS look_clean.hlsl look_common.hlsli VERBATIM)
     list(APPEND XI12_CLEAN_HEADERS "${header}")
   endforeach()
+  # ... and its second design (look_own.hlsl), each program without and with the mirror light.
+  foreach(entry gather gather_mirrors smooth smooth_mirrors finish finish_mirrors)
+    set(header "${CMAKE_CURRENT_BINARY_DIR}/look_own_${entry}_cs.h")
+    add_custom_command(OUTPUT "${header}"
+      COMMAND "${XI12_DXC}" -T cs_6_5 -E ${entry} -O3 -Fh "${header}" -Vn kLookOwn_${entry} "${CMAKE_CURRENT_SOURCE_DIR}/look_own.hlsl"
+      DEPENDS look_own.hlsl look_common.hlsli VERBATIM)
+    list(APPEND XI12_CLEAN_HEADERS "${header}")
+  endforeach()
+  # (local zonecull weather) Rain, snow and lightning over the finished result (look_weather.hlsl), the same way.
+  set(XI12_WEATHER_HEADERS)
+  foreach(pair rain_vs:vs snow_vs:vs fall_ps:ps leaf_vs:vs dust_ps:ps splash_vs:vs splash_ps:ps screen_vs:vs veil_ps:ps flash_ps:ps glow_ps:ps bolt_vs:vs bolt_ps:ps)
+    string(REPLACE ":" ";" pair "${pair}")
+    list(GET pair 0 entry)
+    list(GET pair 1 stage)
+    set(header "${CMAKE_CURRENT_BINARY_DIR}/look_weather_${entry}.h")
+    add_custom_command(OUTPUT "${header}"
+      COMMAND "${XI12_DXC}" -T ${stage}_6_0 -E ${entry} -O3 -Fh "${header}" -Vn kLookWeather_${entry} "${CMAKE_CURRENT_SOURCE_DIR}/look_weather.hlsl"
+      DEPENDS look_weather.hlsl look_weather_moves.hlsli look_lamps.hlsli VERBATIM)
+    list(APPEND XI12_WEATHER_HEADERS "${header}")
+  endforeach()
+  # (local zonecull wx16) Opacity micromaps for cut-outs (look_omm.hlsl): the maker, and every program that traces the
+  # scenery once more with them on (OMM). They need a dxc that knows shader model 6.9 (XI12_DXC69); without one, none.
+  set(XI12_OMM_HEADERS)
+  if(XI12_DXC69)
+    set(header "${CMAKE_CURRENT_BINARY_DIR}/look_omm_cs.h")
+    add_custom_command(OUTPUT "${header}"
+      COMMAND "${XI12_DXC}" -T cs_6_5 -E main -O3 -Fh "${header}" -Vn kLookOmmCs "${CMAKE_CURRENT_SOURCE_DIR}/look_omm.hlsl"
+      DEPENDS look_omm.hlsl VERBATIM)
+    list(APPEND XI12_OMM_HEADERS "${header}")
+    foreach(pair main:kLookSunCs lamps:kLookSunLampsCs occlusion:kLookSunOcclusionCs shafts:kLookSunShaftsCs)
+      string(REPLACE ":" ";" pair "${pair}")
+      list(GET pair 0 entry)
+      list(GET pair 1 name)
+      set(header "${CMAKE_CURRENT_BINARY_DIR}/look_sun_${entry}_omm_cs.h")
+      add_custom_command(OUTPUT "${header}"
+        COMMAND "${XI12_DXC69}" -T cs_6_9 -E ${entry} -O3 -D OMM -Fh "${header}" -Vn ${name}_omm "${CMAKE_CURRENT_SOURCE_DIR}/look_sun.hlsl"
+        DEPENDS look_sun.hlsl look_common.hlsli look_lamps.hlsli VERBATIM)
+      list(APPEND XI12_OMM_HEADERS "${header}")
+    endforeach()
+    foreach(entry meters view truth traced mirrors rain_map)
+      set(header "${CMAKE_CURRENT_BINARY_DIR}/look_bounce_${entry}_omm_cs.h")
+      add_custom_command(OUTPUT "${header}"
+        COMMAND "${XI12_DXC69}" -T cs_6_9 -E ${entry} -O3 -D OMM -Fh "${header}" -Vn kLookBounce_${entry}_omm "${CMAKE_CURRENT_SOURCE_DIR}/look_bounce.hlsl"
+        DEPENDS look_bounce.hlsl look_common.hlsli look_bounce_read.hlsli look_lamps.hlsli VERBATIM)
+      list(APPEND XI12_OMM_HEADERS "${header}")
+    endforeach()
+    target_sources(xiris-helper PRIVATE ${XI12_OMM_HEADERS})
+    target_compile_definitions(xiris-helper PRIVATE XI12_OMM=1)
+    message(STATUS "xiris-helper: opacity micromaps on (dxc ${XI12_DXC69})")
+  endif()
   # An HDR world's result in HDR10's form, for NVIDIA's frame generation (look_pq.hlsl).
   set(XI12_PQ_HEADER "${CMAKE_CURRENT_BINARY_DIR}/look_pq_cs.h")
   add_custom_command(OUTPUT "${XI12_PQ_HEADER}"
     COMMAND "${XI12_DXC}" -T cs_6_0 -E main -O3 -Fh "${XI12_PQ_HEADER}" -Vn kLookPq "${CMAKE_CURRENT_SOURCE_DIR}/look_pq.hlsl"
     DEPENDS look_pq.hlsl VERBATIM)
-  target_sources(xiris-helper PRIVATE look_scene.cpp look_scene.hpp look_bodies.cpp look_bodies.hpp look_maps.cpp look_maps.hpp look_map_axes.hpp ${XI12_MAPS_HEADERS} "${XI12_SUN_HEADER}" "${XI12_SUN_LAMPS_HEADER}" "${XI12_SUN_AO_HEADER}" "${XI12_SUN_SHAFTS_HEADER}" ${XI12_BOUNCE_HEADERS} ${XI12_SOFT_HEADERS} ${XI12_CLEAN_HEADERS} "${XI12_PQ_HEADER}")
+  target_sources(xiris-helper PRIVATE look_scene.cpp look_scene.hpp look_bodies.cpp look_bodies.hpp look_maps.cpp look_maps.hpp look_map_axes.hpp look_weather.cpp look_weather.hpp ${XI12_WEATHER_HEADERS} ${XI12_MAPS_HEADERS} "${XI12_SUN_HEADER}" "${XI12_SUN_LAMPS_HEADER}" "${XI12_SUN_AO_HEADER}" "${XI12_SUN_SHAFTS_HEADER}" ${XI12_BOUNCE_HEADERS} ${XI12_SOFT_HEADERS} ${XI12_CLEAN_HEADERS} "${XI12_PQ_HEADER}")
   target_include_directories(xiris-helper PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
   target_compile_definitions(xiris-helper PRIVATE XI12_SUN=1)
   message(STATUS "xiris-helper: the sun pass on (dxc ${XI12_DXC})")

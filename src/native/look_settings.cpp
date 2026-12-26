@@ -405,10 +405,13 @@ bool look_apply_command(LookOptions &o, const char *line, bool rays) {
         float lamps = 0;
         ok = number(count, 0, 2, lamps);
         if (ok) next.traced_lamps = uint32_t(lamps + 0.5f);
-    } else if (n == 3 && is(verb, "traced") && is(word, "preset")) {   // ... Ray Reconstruction's model
-        static const char *presets[] = {"default", "d", "e", "f"};
+    } else if (n == 3 && is(verb, "traced") && is(word, "preset")) {   // ... what removes its grain: Ray Reconstruction's model, or our own
+        static const char *presets[] = {"default", "d", "e", "f", "own", "ownedges"};
         for (uint32_t i = 0; i < sizeof presets / sizeof *presets; ++i)
             if (is(count, presets[i])) { next.traced_preset = i; ok = true; }
+#ifndef XIRIS_OWN_REMOVER   // (our own grain remover is a test build's: a character saved with it gets Preset E)
+        if (next.traced_preset > 3) next.traced_preset = 2;
+#endif
     } else if (n == 3 && is(verb, "traced") && is(word, "view")) {   // ... a check view of its light
         static const char *views[] = {"off", "direct", "bounced", "least", "meters", "albedo", "normal"};
         for (uint32_t i = 0; i < sizeof views / sizeof *views; ++i)   // (look_protocol.hpp's TracedView...)

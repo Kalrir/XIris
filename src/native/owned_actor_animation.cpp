@@ -8,6 +8,17 @@ bool owned_look_verified;
 bool owned_placement_verified;
 OwnedCarryClient owned_carry;
 
+// Whether the game's clip at this address is still the one kept: its counts and first track, its last bytes, and the
+// `turn`th eighth of what lies between (from +0x30 on: see capture).
+static bool clip_same(const uint8_t *now, const std::vector<uint8_t> &kept, uint32_t turn) {
+    const size_t size = kept.size(), head = (std::min)(size, size_t(0x140));
+    if (size < 0x3a || std::memcmp(now + 0x30, kept.data() + 0x30, head - 0x30)) return false;
+    const size_t end = (std::max)(head, size - (std::min)(size, size_t(64)));
+    if (std::memcmp(now + end, kept.data() + end, size - end)) return false;
+    const size_t part = (end - head + 7) / 8, from = (std::min)(end, head + part * (turn & 7)), to = (std::min)(end, from + part);
+    return !std::memcmp(now + from, kept.data() + from, to - from);
+}
+
 bool OwnedActorAnimation::capture(uint32_t actor, uint32_t model, uint32_t manager, uint32_t motion_start, const char **cause,
                                   float look_steps, const float *place_position, const float *place_direction) {
     using namespace animation_input;
@@ -117,16 +128,20 @@ bool OwnedActorAnimation::capture(uint32_t actor, uint32_t model, uint32_t manag
         if (raw) {
             // Kept while its own bytes are still at its address (a clip the game frees can be followed there by another):
             // from its data at +0x30 on, as the game's bookkeeping before it changes (+0x18) while the clip stays.
-            auto &cached = clips_[raw];
+            // (local zonecull wx35: its head, its end and one eighth of the rest a capture, all of it within eight: whole,
+            // with its size worked out again from every track, a crowd read about a megabyte a frame here)
+            auto &kept = clips_[raw];
             const auto *bytes = reinterpret_cast<const uint8_t *>(raw);
-            const uint32_t size = clip_size(raw);
-            if (!cached || cached->bytes.size() != size || std::memcmp(bytes + 0x30, cached->bytes.data() + 0x30, size - 0x30)) {
-                auto decoded = std::make_shared<ClipData>();
-                decoded->id = raw;
-                decoded->bytes.assign(bytes, bytes + size);
-                cached = std::move(decoded);
+            if (!kept.clip || !clip_same(bytes, kept.clip->bytes, kept.turn++)) {
+                const uint32_t size = clip_size(raw);
+                if (!kept.clip || kept.clip->bytes.size() != size || std::memcmp(bytes + 0x30, kept.clip->bytes.data() + 0x30, size - 0x30)) {
+                    auto decoded = std::make_shared<ClipData>();
+                    decoded->id = raw;
+                    decoded->bytes.assign(bytes, bytes + size);
+                    kept.clip = std::move(decoded);
+                }
             }
-            clip = cached;
+            clip = kept.clip;
         }
         Clock clock;
         clock.blend = read<uint8_t>(node + 8);

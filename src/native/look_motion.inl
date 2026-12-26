@@ -32,6 +32,7 @@ MotionStats motion_stats_finished_{};
 uint64_t motion_stats_frame_=UINT64_MAX, motion_stats_finished_unmeasured_=0;
 MotionFrame motion_stats_constants_{};
 
+bool zc_flat() const { return !stereo_.mode; }   // (local zonecull p9)
 bool motion_on() const { return look_used_.look && look_used_.motion; }
 MotionSink *motion_sink_now() { return motion_recording_ ? &motion_sink_ : nullptr; }
 // Recording happens only for our main view's draws into the world picture and its depth, in a frame whose camera was

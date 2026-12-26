@@ -61,6 +61,10 @@ private:
     std::vector<Clock> scratch_clocks_;
     mutable std::array<float, 3> eased_{}; // the look point our last pose stored (the game's model +0xB0 equivalent)
     mutable bool eased_ready_ = false;
-    std::unordered_map<uint32_t, std::shared_ptr<const scene::ClipData>> clips_;
+    struct KeptClip {
+        std::shared_ptr<const scene::ClipData> clip;
+        uint32_t turn = 0;   // (which eighth of its bytes the next capture compares)
+    };
+    std::unordered_map<uint32_t, KeptClip> clips_;
 };
 }

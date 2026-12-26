@@ -35,6 +35,7 @@ constexpr unsigned slot_capacity = 512;     // tests per frame copied for later;
 constexpr unsigned texel_bytes = 16 * 16 * 4;   // the game's 16 x 16 result picture (four bytes a pixel)
 constexpr UINT64 copy_stride = 4096;        // one test's copy: 16 rows at the 256-byte row pitch of buffer copies
 constexpr uint64_t max_age = 3;             // frames; an older result is not used
+constexpr uint64_t sparse_age = 8;          // (local zonecull p11) the same for a character tested every 4th frame
 // A jump: the camera moved more than 10 units between two consecutive tested frames: a cut, a teleport or a zone change.
 // A turn is none, however fast: up to 1.0.17 one of over 2.5 degrees in a frame was, and every character and door in view
 // then waited for the graphics card in turn, in every frame of the turn. With other games on the card that froze
@@ -450,8 +451,8 @@ const Copy *latest_copy(const Entry &e) {
 }
 // A result the answering may give in this frame: from an earlier frame, not before the last camera jump, at most
 // max_age frames old.
-bool recent(const Copy *c) {
-    return c && c->frame < frame && c->frame >= jump_frame && c->frame + max_age >= frame;
+bool recent(const Copy *c, uint64_t oldest = max_age) {
+    return c && c->frame < frame && c->frame >= jump_frame && c->frame + oldest >= frame;
 }
 
 Kind kind_of(uintptr_t caller) {
@@ -888,9 +889,23 @@ uint32_t __fastcall test(void *self, void *, const float *rect, uint32_t z, uint
     const bool phase = recent(earlier);
     if (!phase)
         earlier = latest_copy(entry);
+    // (local zonecull p11) Between the unchanged game's own test frames (every 4th) a character keeps its latest result,
+    // as in the unchanged game, and is not tested again: each test turns the whole depth picture from written to read and
+    // back, and in a crowd some 50 of them took the card 1 ms a frame. Below 60 frames a second every frame, as before.
+    const bool sparse = mode == 1 && phased && frame_us < 17000 && !(zc_p2_off & 262144);
+    if (sparse && !original_now && continuing && frame != jump_frame) {
+        const Copy *const known = latest_copy(entry);   // (made 0: off the screen, which costs nothing to ask again)
+        if (known && known->made && known->frame >= jump_frame && known->frame + sparse_age >= frame &&
+            !(entry.given != UINT64_MAX && entry.gave && known->frame < entry.given)) {
+            entry.asked = frame;
+            const uint32_t kept = count(known->texels);
+            ks.visible += kept > 0;
+            return kept;
+        }
+    }
     const bool thin = kind == Glow && thin_test(rect, w, h);
     const bool waits = kind == Glow && (glow_waits >= 2 || (glow_waits == 1 && thin));
-    const bool usable = !waits && continuing && frame != jump_frame && recent(earlier);
+    const bool usable = !waits && continuing && frame != jump_frame && recent(earlier, sparse ? sparse_age : max_age);
     const unsigned why = waits ? 5 : frame == jump_frame ? 3 : continuing ? 4 : entry.asked == UINT64_MAX ? 0 : frame - entry.asked <= 4 ? 1 : 2;
     // No earlier result the rule allows. The game's own test would now wait for the graphics card, and in D3D12 that
     // is a wait for the whole of the previous frame's work: about 8 ms at 5 120 x 2 160 with the light on, a hitch

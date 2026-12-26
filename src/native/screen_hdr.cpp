@@ -151,7 +151,7 @@ void Renderer::to_screen(ID3D12GraphicsCommandList *l, ID3D12Resource *target, D
     b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
     b.Transition = {target, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_RENDER_TARGET};
     l->ResourceBarrier(1, &b);
-    dev->CreateRenderTargetView(target, nullptr, rtv);
+    list_thread::views(dev)->CreateRenderTargetView(target, nullptr, rtv);
     l->OMSetRenderTargets(1, &rtv, FALSE, nullptr);
     l->SetGraphicsRootSignature(screen_root_);
     l->SetPipelineState(screen_pso_);

@@ -61,10 +61,20 @@ static void __cdecl effect_order_dispatch(uintptr_t element) {
     const uintptr_t prior_sea=self.effect_sea_enter(element);   // (the sea the game draws past the water it marks)
     const bool prior_halo=self.lamp_halo_hidden_;
     self.lamp_halo_hidden_=self.lamp_halo_card(element);   // (a lamp's glow card: its draws are dropped in prepare)
+    // (local zonecull weather: the game's own rain or snow: dropped under ours, else over the finished light (look_weather_layered))
+    const bool prior_fall=self.weather_layer_scope_;
+    self.weather_layer_scope_=false; self.weather_kind_now_=0;
+    if(self.weather_watch_) {
+        if(self.look_weather_hides(element)) self.lamp_halo_hidden_=true;
+        else if(self.look_weather_layered()) { self.flush_ui(); self.weather_layer_scope_=true; }
+    }
     const auto *prior_copies=self.flame_copies_now_;   // (a lit lantern's flame: its draws drawn again in the lantern's dark copies)
     self.flame_copies_now_=self.flame_copies_.empty() ? nullptr : self.flame_copies_of(LampRegistry::flame_of(effect_generator(element)));
     const auto prior_card=self.flame_card_; self.flame_card_.kind=0;   // (its card, as the matrix builder leaves it: note_flame_card)
+    if(self.weather_recon_until_) self.look_weather_effect(element,method);   // (local zonecull weather: zc-weather-log.flag's recon)
     reinterpret_cast<void(__thiscall *)(uintptr_t)>(method)(element);
+    if(self.weather_layer_scope_) self.look_names_leave();
+    self.weather_layer_scope_=prior_fall;
     self.flame_card_=prior_card;
     self.flame_copies_now_=prior_copies;
     self.lamp_halo_hidden_=prior_halo;
@@ -112,6 +122,7 @@ void remove_effect_dispatch() {
 }
 static void __fastcall effect_flash_draw(uintptr_t stream,void *,unsigned type,unsigned count,const void *vertices,unsigned stride) {
     auto &d=*active_scenery_device;
+    d.look_weather_flash();   // (local zonecull weather: ours hold back)
     const bool prior=d.screen_flash_scope_;d.screen_flash_scope_=d.screen_copy_patch_.site!=0;
     d.native_flash_drawing_=d.flare_frame_==d.r_.frame && d.flare_enabled();
     d.look_flash_scope(true);

@@ -464,6 +464,23 @@ const char *discover_cutscene(ClientText text, CutsceneSites &out) {
     return nullptr;
 }
 
+const char *discover_weather(ClientText text, uintptr_t &address, unsigned &matches, unsigned &distinct) {
+    address = 0; matches = distinct = 0;
+    uintptr_t seen[8]{};
+    const auto *p = reinterpret_cast<const uint8_t *>(text.start);
+    for (size_t i = 0; i + 11 <= text.size; ++i) {
+        if (p[i] != 0x66 || p[i + 1] != 0xA1 || p[i + 6] != 0x66 || p[i + 7] != 0x3D || p[i + 10] != 0x72) continue;
+        const uintptr_t at = text.data_operand(text.start + i + 2, 2);   // (`mov ax` reads two bytes)
+        if (!at) continue;
+        ++matches;
+        bool known = false;
+        for (unsigned k = 0; k < distinct && k < 8; ++k) known = known || seen[k] == at;
+        if (!known) { if (distinct < 8) seen[distinct] = at; ++distinct; }
+        if (!address) address = at;
+    }
+    return address ? nullptr : "the weather's read (66 A1 .. 66 3D .. 72) not found in the game's code";
+}
+
 const char *discover_celestial_clock(ClientText text, CelestialClockHooks &out) {
     // The arc routine follows its one caller directly and first reads the zone's fixed-time field (+0x1C8 here, the
     // matched displacement at update + 13): an already-changed call no longer reaches it, so it is not the stock one.

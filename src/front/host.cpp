@@ -4,6 +4,7 @@
 #include "log_trim.hpp"
 #include "file_layout.hpp"
 #include "texture_memory.hpp"
+#include "game_mips.hpp"
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
@@ -315,6 +316,7 @@ namespace xi12
 			return fn ? fn(sdk_version) : nullptr;
 		}
 		texture_memory::start();
+		game_mips::start();
 
 		// Our own D3D12 device (docs/HOW-IT-WORKS.md). Adapter, format and caps queries go through a D3D9 object (d3d8to9's
 		// Direct3D8); its CreateDevice hands over to src/native.

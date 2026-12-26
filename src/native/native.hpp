@@ -2,6 +2,7 @@
 // Everything here runs on the caller's thread (FFXI's render thread); allocators shared with resource creation on
 // other threads take g_alloc_mutex.
 #pragma once
+#include "list_thread.hpp"   // (local zonecull p8)
 
 #include <d3d12.h>
 #include <dxgi1_5.h>
@@ -10,6 +11,7 @@
 #include <deque>
 #include <map>
 #include <mutex>
+#include <shared_mutex>
 #include <future>
 #include <string>
 #include <unordered_map>
@@ -92,6 +94,9 @@ namespace xi12::native
 		ID3D12DescriptorHeap *heap = nullptr;
 		UINT inc = 0, capacity = 0, next = 0;
 		std::vector<UINT> free_list;
+		// Bumped whenever a place gets a new view (alloc, release, touch): Renderer::gpu_srv_table_kept keys on it.
+		std::vector<uint32_t> version;
+		void touch(UINT i) { if (i < version.size()) ++version[i]; }
 		// (An index past the table, alloc's UINT(-1) from a full one used unchecked, is the spare place after it.)
 		D3D12_CPU_DESCRIPTOR_HANDLE at(UINT i) const { D3D12_CPU_DESCRIPTOR_HANDLE h = heap->GetCPUDescriptorHandleForHeapStart(); h.ptr += SIZE_T((std::min)(i, capacity)) * inc; return h; }
 		UINT alloc();   // UINT(-1) when full (said once in the log)
@@ -99,8 +104,86 @@ namespace xi12::native
 		void release(UINT i);
 	};
 
+	extern int zc_ab_off;   // (local zonecull A/B: scenery_assets.cpp)
+	extern int zc_occ_request;
+	extern int zc_cull_off;   // (local zonecull: occlusion census, scenery_renderer.cpp)
+	extern int zc_cullmove_off, zc_orbit, zc_audit_request;   // (local zonecull: moving-camera culling, test orbit, audit)
+	// (local zonecull p2, scenery_assets.cpp) bits of the p2 changes switched off by files beside d3d8.dll (Renderer's
+	// hitch_frame_end looks every 30 frames): 1 zc-p2sun.off (sun casters' flat list), 4 zc-p2cb.off (per-draw constants
+	// copied with streaming stores), 32 zc-p2hiz.off (occlusion test once per piece and model); zc-p2.off: all.
+	// zc_sun_verify: zc-sunverify.flag, the sun's flat list checked against the map walk. (Bits 2, 8, 16, 64, 128 were
+	// tried in p2a/p2b and taken out: no gain beyond noise.) wx12: 512 zc-p3sort.off (the scenery's draws grouped by
+	// piece, not one by one), 1024 zc-p3box.off (occlusion boxes: four corners and tiles at a time). wx17: 2048
+	// zc-p4call.off (the game's routine left out for a piece we draw). wx18: 4096 zc-p5area.off (also where its area is
+	// not the last one set, which is made up for at the pool's end). wx19: 8192 zc-p6split.off (the scenery's draws
+	// recorded by two workers). wx20: 16384 zc-p7ui.off (the game's flat pictures drawn without going through Ashita).
+	extern int zc_p2_off, zc_sun_verify;
+	// (local zonecull w1, renderer.cpp) 1: zc-worker.off beside d3d8.dll, swap->Present inline on the game thread as before;
+	// 0: on the present thread (Renderer::present_gate).
+	extern int zc_worker_off;
+	// (local zonecull w2, renderer.cpp) zc-w2.off beside d3d8.dll: the scenery pass's draw recording stays on the game
+	// thread (no scenery worker); zc-w2a.off: also the texture pre-pass off (the draw loop uploads and moves its textures
+	// itself, as before w2). Read every 30 frames by hitch_frame_end.
+	extern int zc_w2_off, zc_w2a_off;
+	// (local zonecull w2d, renderer.cpp) zc-w2d.off beside d3d8.dll: frames with the sun pass (bounce light, material
+	// maps, water) keep their draw recording on the game thread, as in w2; the draws' material maps and grid tiles are
+	// looked up in the draw loop again.
+	extern int zc_w2d_off;
+	// (local zonecull g1, renderer.cpp) zc-proxy.off beside d3d8.dll: the game's own-size pictures' copy of the world depth
+	// (look_proxy_depth) is made whole each time it is stale, as before g1, instead of only the parts its quads cover.
+	extern int zc_proxy_off;
+	// (local zonecull n1, renderer.cpp) zc-namesnap.off beside d3d8.dll: names in the names layer are drawn where the game
+	// puts them (part pixels), as before n1. Test aids: zc-namesnap.frac ("fx fy": the layer-pixel fraction a name's first
+	// quad's left edge and middle row are put at; absent: 0 0.5) and zc-namelog.flag (one frame's name draws in the log; deleted).
+	// zc-namesnap.nohyst: no hysteresis (each frame rounds afresh); zc-namelog.many: 240 frames, a line a name.
+	extern int zc_namesnap_off, zc_namelog_request, zc_namesnap_nohyst;
+	extern float zc_namesnap_frac[2];
+	// (local zonecull n2, renderer.cpp) Glyphs in the names layer are read with pipeline.cpp's footprint filter, by default
+	// mode 7 (area + sharpen 1.5). zc-namefilter.off beside d3d8.dll: they are read with the
+	// sampler as before n2 (bilinear, 16x anisotropic with smooth_text). Test aids: zc-namefilter.mode (one digit, the filter:
+	// pipeline.cpp emit_name_filter) and zc-fontdump.flag (the next name glyph's font picture into zc-font-*.bin; deleted).
+	extern int zc_namefilter_mode, zc_fontdump_request;
+	// (local zonecull glowdepth, renderer.cpp) zc-glowdepth.off beside d3d8.dll: the game's glow cards (effect draws added onto
+	// the world, DESTBLEND ONE) write depth as the game asks, as before (device.cpp prepare). Test aid zc-glowlog.flag: one
+	// frame's such draws in the log (deleted).
+	// (local zonecull weather, renderer.cpp; look_weather.inl) zc-weather-wet.off beside d3d8.dll: no wet surfaces (the
+	// helper gets wet 0, no rain map); zc-weather-log.flag (kept while it exists): weather id changes and the game's own
+	// weather effect elements ('weat' chains, once each for 60 s after a change) in the log; zc-weather-force.txt (test
+	// aid: a weather id 0 to 19, else -1): the look takes that weather in place of the game's. Read every 30 frames.
+	extern int zc_weather_wet_off, zc_weather_log, zc_weather_force;
+	// (step 2) More files beside d3d8.dll, each one part of the weather: zc-weather-<name>.off for rain, snow, flash (the
+	// lightning's light), bolt, curtain (the veil of far rain or snow), ripples (rings and spray where drops land), fog (the
+	// air by the weather) and hidegame (the game's own rain and snow then stay on under ours); zc-weather-dust.flag: snow
+	// lies on open ground after a while (a trial, off without it); zc-weather-wind.off: no blown leaves or dust, trees sway as the game has them. Read into bits, one file every 30 frames.
+	enum : unsigned { ZcRainOff = 1, ZcSnowOff = 2, ZcFlashOff = 4, ZcBoltOff = 8, ZcCurtainOff = 16, ZcRipplesOff = 32, ZcFogOff = 64,
+		ZcHideGameOff = 128, ZcDustOn = 256, ZcWindOff = 512 };
+	extern unsigned zc_weather_parts;
+	extern int zc_glowdepth_off, zc_glowlog_request;   // (local zonecull glowdepth: zc-glowdepth.off, zc-glowlog.flag; device.cpp)
+	extern unsigned long long zc_glowdepth_draws;   // added effect draws written without depth, since start
+	// (local zonecull n1) The periodic zonecull diagnostics: true at most once in 5 minutes for each site (0-7).
+	bool zc_summary_due(unsigned site);
 	class VrProducer;
 	class Pipeline;
+
+	// (local zonecull w2) The scenery worker's own recording: its command list and allocators, its upload ring and its
+	// range of the shader-visible view heap (Renderer::zc_rec_*). fence: the submission that carries the job's list.
+	struct ZcRec
+	{
+		ID3D12CommandAllocator *alloc[4] = {};
+		uint64_t alloc_fence[4] = {};
+		int ai = 0;
+		ID3D12GraphicsCommandList *list = nullptr;
+		ID3D12Resource *ring = nullptr;
+		uint8_t *ring_cpu = nullptr;
+		UINT64 ring_gpu = 0, ring_size = 0, head = 0, tail = 0;
+		std::deque<std::pair<uint64_t, UINT64>> ring_marks, srv_marks;
+		UINT64 srv_head = 0, srv_tail = 0;
+		UINT srv_base = 0, srv_cap = 0;
+		HANDLE event = nullptr;
+		uint64_t fence = 0;
+		bool ok = false, tried = false;
+		uint64_t waits = 0, fails = 0;
+	};
 
 	class Renderer
 	{
@@ -141,8 +224,9 @@ namespace xi12::native
 		// `submit`, what is recorded so far goes first and does not (an extra submission, counted as a hand-off's).
 		void wait_between(uint64_t n, bool submit_first)
 		{
+			present_gate();   // (local zonecull w1: queue order)
 			if (submit_first && open_) { submit(); ++handoffs_; }
-			look_link.wait_between(queue, n, fence_value + 1);
+			look_link.wait_between(list_thread::queue(queue), n, fence_value + 1);
 		}
 		ID3D12Fence *own_fence() const { return fence_; }
 		int spin_us = 0;
@@ -153,6 +237,16 @@ namespace xi12::native
 		double stats_wait_worst_us = 0, frame_wait_us_before = 0;
 		uint64_t stats_readback_bytes = 0;
 		void wait_idle();
+		// (local zonecull p9) A body's skinning, kept until the submission: all of them run together on the pre list, before
+		// everything the frame draws, with one barrier batch before and one after. Between the draws each body's own pair of
+		// barriers emptied the card's pipeline twice.
+		struct ZcSkin { ID3D12Resource *out; D3D12_RESOURCE_STATES from; ID3D12RootSignature *root; ID3D12PipelineState *pso;
+			D3D12_GPU_VIRTUAL_ADDRESS bind, palette, work, to; UINT count, copies; };
+		struct ZcSkinCopy { ID3D12Resource *out; UINT64 at; ID3D12Resource *from; UINT64 offset; UINT64 bytes; };
+		std::vector<ZcSkin> zc_skins;
+		std::vector<ZcSkinCopy> zc_skin_copies;
+		void zc_skin_flush();
+		void zc_fill_new(ID3D12Resource *res, const UploadAlloc &from, UINT64 bytes, D3D12_RESOURCE_STATES to);   // a new buffer's contents, on the pre list
 		void let_go_wait();   // teardown: every release thread done before the device goes
 		uint64_t completed();
 		bool lost() const { return lost_; }   // the graphics card stopped this game's drawing (check_removed)
@@ -200,6 +294,11 @@ namespace xi12::native
 		DescriptorHeapCpu srv_cpu, rtv_cpu, dsv_cpu;
 		// shader-visible rings
 		D3D12_GPU_DESCRIPTOR_HANDLE gpu_srv_table(const D3D12_CPU_DESCRIPTOR_HANDLE *src, UINT count);
+		// (local zonecull change) A table of up to four srv_cpu views kept in a fixed region of the shader-visible heap for
+		// as long as its views are unchanged (DescriptorHeapCpu::version): the same table again costs no copies.
+		D3D12_GPU_DESCRIPTOR_HANDLE gpu_srv_table_kept(const D3D12_CPU_DESCRIPTOR_HANDLE *src, UINT count, ZcRec *rec = nullptr);
+		UINT64 zc_ab_frames_ = 0;
+		UINT64 stats_kept_hits = 0, stats_kept_misses = 0;
 		D3D12_GPU_DESCRIPTOR_HANDLE gpu_sampler_table(const D3D12_SAMPLER_DESC *descs, UINT count);
 		ID3D12DescriptorHeap *srv_gpu = nullptr, *sampler_gpu = nullptr;
 		D3D12_CPU_DESCRIPTOR_HANDLE null_srv_2d, null_srv_cube;
@@ -289,7 +388,40 @@ namespace xi12::native
 		void buffer_stats(UINT &blocks, UINT64 &reserved, UINT64 &used);
 		uint64_t stats_buffer_renames = 0;   // static buffers changed after a draw from them in the same submission
 
+		// (local zonecull w1) swap->Present on a thread of its own, on our own queue. present_gate: waits until the Present
+		// posted last (if any) has returned and takes its result (failure log, lost device, its QPC into the recorder);
+		// called before anything else goes on the queue (submit, wait_idle, wait_between) and before present() reads the
+		// back buffer index, so the queue order is exactly the inline one. present_thread_stop: before the swap chain goes.
+		void present_gate();
+		void present_thread_stop();
+		uint64_t stats_gate_waits = 0; double stats_gate_ms = 0;
+
+		// (local zonecull w2) The scenery worker (scenery_renderer.cpp: SceneryRenderer::post_job / join). zc_split: the
+		// open list is closed and parked (it runs first in the next submission) and the next one opened; the job's own
+		// list (zc_attach) runs between them. Every submission and wait_idle joins a job that is out first (zc_join_fn_).
+		bool zc_rec_init(ZcRec &rec, UINT part = 0);   // (part 1: wx19's second worker)
+		bool zc_rec_begin(ZcRec &rec);   // (worker) its list opened for the job
+		void zc_rec_end(ZcRec &rec);     // (worker) closed; its ring and views held until rec.fence
+		UploadAlloc zc_rec_upload(ZcRec &rec, UINT64 size, UINT64 align);
+		D3D12_GPU_DESCRIPTOR_HANDLE zc_rec_srv_table(ZcRec &rec, const D3D12_CPU_DESCRIPTOR_HANDLE *src, UINT count);
+		bool zc_rec_wait(ZcRec &rec, uint64_t value);   // (worker) its own wait for our fence, 500 ms at most
+		void zc_split();
+		void zc_attach(ID3D12GraphicsCommandList *l, ID3D12GraphicsCommandList *second = nullptr) { zc_l2_ = l; zc_l3_ = second; zc_job_out_ = false; }
+		bool zc_idle() const { return !zc_job_out_ && !zc_parked_ && !zc_l2_ && !zc_l3_; }
+		bool zc_job_out_ = false;
+		void (*zc_join_fn_)(void *) = nullptr;
+		void *zc_join_ctx_ = nullptr;
+		uint64_t zc_split_fence_ = 0;   // pending_value() at the split: the submission that must carry the job
+		uint64_t stats_zc_fence_mismatch = 0;
+
 	private:
+		struct PresentJob { IDXGISwapChain3 *swap = nullptr; UINT sync = 0, flags = 0; uint64_t frame = 0; uint32_t after = 0; HRESULT hr = S_OK; int64_t q_begin = 0, q_end = 0; };
+		PresentJob pjob_;
+		HANDLE pt_thread_ = nullptr;
+		volatile LONG pt_seq_ = 0, pt_done_ = 0, pt_quit_ = 0;
+		bool pt_posted_ = false;
+		static DWORD WINAPI present_thread_main(void *self);
+		void present_finish(HRESULT hr);   // the failure log and lost-device check after a Present (either thread's)
 		HRESULT hdr_space();   // the swap chain's colour space for `hdr`
 		ID3D12RootSignature *screen_root_ = nullptr;
 		ID3D12PipelineState *screen_pso_ = nullptr;
@@ -316,6 +448,10 @@ namespace xi12::native
 		uint64_t alloc_fence_[kAllocators] = {};
 		int alloc_index_ = 0;
 		bool open_ = false;
+		// (local zonecull w2) the list closed at zc_split (and its allocator slot), the worker's list, the spare list object
+		ID3D12GraphicsCommandList *zc_parked_ = nullptr, *zc_l2_ = nullptr, *zc_l3_ = nullptr, *zc_spare_ = nullptr;
+		int zc_parked_slot_ = -1;
+		int zc_flat_allocators_ = 4;   // (6 once the scenery worker is made: three lists a frame)
 
 		// upload ring
 		ID3D12Resource *ring_ = nullptr;
@@ -328,6 +464,29 @@ namespace xi12::native
 		UINT srv_inc_ = 0, smp_inc_ = 0, srv_cap_ = 0;
 		UINT64 srv_head_ = 0, srv_tail_ = 0;
 		std::deque<std::pair<uint64_t, UINT64>> srv_marks_;
+		// Kept tables (gpu_srv_table_kept): heap places [kept_base_, kept_base_ + kept_cap_), four per table.
+		struct KeptKey
+		{
+			UINT slot[4], version[4];
+			bool operator==(const KeptKey &o) const { return !memcmp(this, &o, sizeof *this); }
+		};
+		struct KeptHash
+		{
+			size_t operator()(const KeptKey &k) const
+			{
+				size_t h = 2166136261u;
+				for (UINT i = 0; i < 4; ++i)
+					h = ((h ^ k.slot[i]) * 16777619u ^ k.version[i]) * 16777619u;
+				return h;
+			}
+		};
+		std::unordered_map<KeptKey, UINT, KeptHash> kept_tables_;
+		std::shared_mutex kept_lock_;   // (local zonecull wx19: the two scenery workers)
+		UINT kept_base_ = 0, kept_cap_ = 0, kept_next_ = 0;
+		bool kept_full_ = false;
+		uint64_t kept_reset_fence_ = 0;
+		SIZE_T srv_cpu_start_ = 0, srv_gpu_cpu_start_ = 0;
+		UINT64 srv_gpu_gpu_start_ = 0;
 		// Keyed by the descriptions' bytes, through one reused string and four bytes a hash step: a new string and
 		// std::hash's byte-at-a-time walk over its 208 bytes were most of a bind's cost.
 		std::unordered_map<std::string, UINT, WordHash> sampler_cache_;
@@ -702,6 +861,7 @@ namespace xi12::native
 	struct MotionSink;
 	MotionSink *motion_sink(Device *d);
 	bool motion_keeps_previous(Device *d);
+bool zc_flat_view(Device *d);   // (local zonecull p9: no headset, so a body has the main view only)
 	void motion_forget(Device *d, const void *owner);
 #ifdef XI12_SCENE_DEBUG
 	void dump_lock(Device *d, const Image *image, UINT sub, const RECT *rc, DWORD flags);   // frame map: a lock of a render target

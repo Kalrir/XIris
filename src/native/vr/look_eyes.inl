@@ -286,7 +286,7 @@ bool eyes_names_target(unsigned i,SceneryTarget &target) {
         if (eye_names_dsv_[i]==UINT_MAX) { eye_names_depth_[i].Reset(); return false; }
         D3D12_DEPTH_STENCIL_VIEW_DESC v{};
         v.Format=stereo_.depth_format(); v.ViewDimension=D3D12_DSV_DIMENSION_TEXTURE2D;
-        r_.dev->CreateDepthStencilView(eye_names_depth_[i].Get(),&v,r_.dsv_cpu.at(eye_names_dsv_[i]));
+        list_thread::views(r_.dev)->CreateDepthStencilView(eye_names_depth_[i].Get(),&v,r_.dsv_cpu.at(eye_names_dsv_[i]));
     }
     Image &layer=static_cast<Texture8 *>(eye_names_[i].Get())->img;
     if (eye_names_frame_[i]!=r_.frame) {   // the frame's first names in this eye: the layer cleared, the eye's depth copied
@@ -597,7 +597,7 @@ void eyes_effects_mask() {
             if (eye_effects_rtv_[i]==UINT_MAX) eye_effects_rtv_[i]=r_.rtv_cpu.alloc();
             if (eye_effects_before_srv_[i]==UINT_MAX || eye_effects_rtv_[i]==UINT_MAX) return;
             if (sets[i]->before) r_.dev->CreateShaderResourceView(sets[i]->before.Get(),nullptr,r_.srv_cpu.at(eye_effects_before_srv_[i]));
-            r_.dev->CreateRenderTargetView(sets[i]->effects.Get(),nullptr,r_.rtv_cpu.at(eye_effects_rtv_[i]));
+            list_thread::views(r_.dev)->CreateRenderTargetView(sets[i]->effects.Get(),nullptr,r_.rtv_cpu.at(eye_effects_rtv_[i]));
         }
         eye_effects_generation_=helper_tex_.generation;
     }
@@ -686,7 +686,7 @@ void eyes_publish(const LookOptions &want) {
     const UINT ow=stereo_.scaled() ? stereo_.out_width : w, oh=stereo_.scaled() ? stereo_.out_height : h;
     // Path tracing in the eyes (version 39): Ray Reconstruction for each eye is made with the pictures, as flat's.
     uint32_t sun=0;   // (the light's parts as flat's: look_helper.inl's helper_light_key)
-    const uint32_t traced_key=(want.traced && mode ? 2u | (want.traced_preset&3u)<<4 |
+    const uint32_t traced_key=(want.traced && mode ? 2u | look::traced_remover(want.traced_preset) |
         (want.traced_regen && want.upscaler==UpscalerFsr ? look::GenerationRegen : 0u) : 0u) | helper_light_key(want,sun) |   // (AMD's Ray Regeneration: with FSR)
         (look_rt_mirrors_in(want) ? look::GenerationMirrors : 0u);   // (ray tracing's reflections: their grain remover's pictures)
     if (helper_tex_.generation && helper_tex_.right && helper_size_[0]==w && helper_size_[1]==h && helper_result_[0]==ow &&

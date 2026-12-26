@@ -17,7 +17,7 @@ extern "C" void __cdecl XIrisSetActorOutlinesV1(const char *source,const XIrisAc
 namespace xi12::native {
 namespace {
 void swap_outputs(OwnedActorGpuOutput &a,OwnedActorGpuOutput &b) {
-    std::swap(a.renderer,b.renderer); std::swap(a.mesh,b.mesh); std::swap(a.buffer,b.buffer); std::swap(a.state,b.state);
+    std::swap(a.renderer,b.renderer); std::swap(a.mesh,b.mesh); std::swap(a.buffer,b.buffer); std::swap(a.state,b.state); std::swap(a.early_epoch,b.early_epoch);
 }
 const DirectX::XMFLOAT4X4 identity{1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1};
 }
@@ -103,7 +103,8 @@ const SceneObject *OwnedActorRenderer::prepare(const SceneRegistry &scene,bool m
                 if(shown_frame_==scene.frame) motion_forget(device_,this);
                 swap_outputs(gpu_output_,gpu_spare_);
             }
-            if(!gpu_skin_->deform(*device_,*o.owned_assets,deformation,gpu_output_))return nullptr;
+            if(!gpu_skin_->deform(*device_,*o.owned_assets,deformation,gpu_output_,
+                main_view && zc_flat_view(device_) && shown_frame_!=scene.frame))return nullptr;
             streams.gpu=gpu_output_.buffer->GetGPUVirtualAddress();
         } else {
             streams=r_->dyn_alloc(UINT(bytes),size_class);if(!streams.cpu)return nullptr;

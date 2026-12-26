@@ -80,15 +80,13 @@ bool OwnedActorGpuSkin::upload_mesh(OwnedActorAssets &assets) {
         mesh->static_bytes=UINT(data.size());
 #endif
         if(!buffer(*r_,UINT(data.size()),D3D12_HEAP_TYPE_DEFAULT,D3D12_RESOURCE_STATE_COMMON,D3D12_RESOURCE_FLAG_NONE,mesh->bind))return false;
-        auto state=D3D12_RESOURCE_STATE_COMMON;r_->transition(mesh->bind.Get(),state,D3D12_RESOURCE_STATE_COPY_DEST);
         const auto upload=r_->upload(data.size(),16);if(!upload.cpu)return false;
-        r_->ensure_open();   // (a full upload ring ends the list)
-        memcpy(upload.cpu,data.data(),data.size());r_->list->CopyBufferRegion(mesh->bind.Get(),0,upload.res,upload.offset,data.size());
-        r_->transition(mesh->bind.Get(),state,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        memcpy(upload.cpu,data.data(),data.size());
+        r_->zc_fill_new(mesh->bind.Get(),upload,data.size(),D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);   // (local zonecull p9: the pre list, before the skinning there)
     }
     assets.gpu_mesh=std::move(mesh);return true;
 }
-bool OwnedActorGpuSkin::deform(Device &device,OwnedActorAssets &assets,const OwnedActorDeformation &deformation,OwnedActorGpuOutput &output) {
+bool OwnedActorGpuSkin::deform(Device &device,OwnedActorAssets &assets,const OwnedActorDeformation &deformation,OwnedActorGpuOutput &output,bool early) {
     if(!deformation.gpu_pose)return false;
     if(!assets.gpu_mesh && !upload_mesh(assets))return false;
     const auto &mesh=*assets.gpu_mesh;
@@ -98,6 +96,27 @@ bool OwnedActorGpuSkin::deform(Device &device,OwnedActorAssets &assets,const Own
         output.reset();output.renderer=r_;output.mesh=assets.gpu_mesh;output.buffer=std::move(resource);
     }
     r_->ensure_open();
+    if(early && !(zc_p2_off&65536) && output.early_epoch!=r_->epoch) {   // (local zonecull p9: skinned with all the others before the frame's draws)
+        const auto &matrices=deformation.gpu_pose->matrices;
+        const UINT palette_at=(mesh.cloth_bytes+15)&~15u,palette_bytes=mesh.work_count?UINT(matrices.size()*sizeof(float)):0;
+        const auto up=r_->upload(palette_at+palette_bytes,16);if(!up.cpu)return false;   // (one piece: a full ring may end the list here, never between the parts)
+        r_->ensure_open();
+        UINT offset=0,copies=0;
+        if(mesh.cloth_bytes)for(size_t p=0;p<assets.parts.size();++p)if(assets.parts[p].cloth)for(unsigned m=0;m<assets.parts[p].mirrors;++m) {
+            const auto &range=mesh.ranges[p][m];const auto &part=deformation.parts[p];
+            memcpy(up.cpu+offset,part.positions[m].data(),range.bytes);
+            r_->zc_skin_copies.push_back({output.buffer.Get(),range.position,up.res,up.offset+offset,range.bytes});offset+=range.bytes;
+            memcpy(up.cpu+offset,part.normals[m].data(),range.bytes);
+            r_->zc_skin_copies.push_back({output.buffer.Get(),range.normal,up.res,up.offset+offset,range.bytes});offset+=range.bytes;
+            copies+=2;
+        }
+        if(palette_bytes)memcpy(up.cpu+palette_at,matrices.data(),palette_bytes);
+        const auto bind=mesh.bind?mesh.bind->GetGPUVirtualAddress():0;
+        r_->zc_skins.push_back({output.buffer.Get(),output.state,root_.Get(),pipeline_.Get(),bind,up.gpu+palette_at,bind+mesh.work_offset,
+            output.buffer->GetGPUVirtualAddress(),mesh.work_count,copies});
+        output.state=D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER;output.early_epoch=r_->epoch;
+        return true;
+    }
     if(mesh.cloth_bytes) {
         r_->transition(output.buffer.Get(),output.state,D3D12_RESOURCE_STATE_COPY_DEST);
         const auto upload=r_->upload(mesh.cloth_bytes,16);if(!upload.cpu)return false;

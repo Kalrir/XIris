@@ -20,6 +20,7 @@ struct OwnedActorGpuOutput {
     std::shared_ptr<OwnedActorGpuMesh> mesh;
     Microsoft::WRL::ComPtr<ID3D12Resource> buffer;
     D3D12_RESOURCE_STATES state=D3D12_RESOURCE_STATE_COMMON;
+    uint64_t early_epoch=UINT64_MAX;   // (local zonecull p9: the command list it was last skinned ahead of)
     ~OwnedActorGpuOutput() { reset(); }
     void reset();
 #ifdef XI12_SCENE_DEBUG
@@ -38,7 +39,8 @@ class OwnedActorGpuSkin {
 public:
     ~OwnedActorGpuSkin();
     bool init(Renderer &renderer);
-    bool deform(Device &device,OwnedActorAssets &assets,const OwnedActorDeformation &deformation,OwnedActorGpuOutput &output);
+    bool deform(Device &device,OwnedActorAssets &assets,const OwnedActorDeformation &deformation,OwnedActorGpuOutput &output,
+        bool early=false);   // early: nothing recorded this frame reads the output yet
 #ifdef XI12_SCENE_DEBUG
     uint32_t audit_entity=0;
     void audit(OwnedActorGpuOutput &output,const OwnedActorAssets &assets,const OwnedActorDeformation &deformation);

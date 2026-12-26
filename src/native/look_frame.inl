@@ -21,6 +21,8 @@ Image names_depth_;
 // checks): they keep their exact geometry at any size we draw. Refreshed when the world depth may have changed since.
 Image proxy_depth_;
 bool proxy_stale_=true;
+// (local zonecull g1) the parts of the proxy depth made since it last went stale (all of it: zc_proxy_whole_)
+std::vector<D3D12_RECT> zc_proxy_rects_; bool zc_proxy_whole_=false;
 // A probe: what made the copy stale before each refresh (0 a reset, 1 a game draw
 // with the world depth bound, 2 our bodies' and effects' own target, 3 a clear, 4 our scenery), and stale copies not made.
 uint32_t proxy_why_=0;
@@ -100,6 +102,9 @@ void look_size_game_picture() {
 // `tests`: the draw tests depth (else the copy's contents do not matter and a stale one is not made again).
 Image *look_proxy_depth(bool tests) {
     Image &world=*world_depth_;
+    if (proxy_depth_.width!=world.width || proxy_depth_.height!=world.height || proxy_depth_.format!=world.format || !proxy_depth_.res) {
+        zc_proxy_rects_.clear(); zc_proxy_whole_=false;   // (local zonecull g1) a new copy holds no part yet
+    }
     if ((proxy_depth_.width!=world.width || proxy_depth_.height!=world.height || proxy_depth_.format!=world.format || !proxy_depth_.res) &&
         (proxy_depth_.destroy(this), !proxy_depth_.create(this,world.width,world.height,1,1,D3DUSAGE_DEPTHSTENCIL,world.format,D3DPOOL_DEFAULT,false))) {
         look_fallback_="a copy of the scene depth could not be created at the game's resolution"; return nullptr;
@@ -108,23 +113,40 @@ Image *look_proxy_depth(bool tests) {
         look_fallback_="the scene depth format cannot be copied at the game's resolution"; return nullptr;
     }
     if (proxy_stale_ && !tests) ++look_proxy_skipped_;
-    if (proxy_stale_ && tests) {
-        // A visibility test reads the depth only inside its own rectangle, so only that part is made again and the copy
-        // stays stale for the next asker: a whole-window pass per tested character cost 1.7 ms in a crowd with upscaling.
-        float box[4]{};
-        const bool boxed=screen_visibility_test_rect(this,box);
-        const auto edge=[](float v,UINT most){ return LONG((std::min)((std::max)(v,0.f),float(most))); };
-        const D3D12_RECT part{edge((std::min)(box[0],box[2])-2,world.width),edge((std::min)(box[1],box[3])-2,world.height),
-            edge((std::max)(box[0],box[2])+2,world.width),edge((std::max)(box[1],box[3])+2,world.height)};
-        if (!boxed || (part.right>part.left && part.bottom>part.top)) {   // (a rectangle off the picture: the game draws nothing)
+    // (local zonecull g1) A screen-space draw from memory (the game's visibility checks: small quads into its 4096 x 4096
+    // picture) gets only the part it covers made (its corners' extent, 2 pixels more each way), by the same pass with a
+    // scissor: the pixels written are the same, the rest stay stale and are made before any later draw that covers them.
+    // The whole copy at the game's 4096 x 4096 cost 0.17-0.33 ms of GPU time a frame. zc-proxy.off: whole, as before.
+    if (tests) {
+        if (proxy_stale_) { zc_proxy_rects_.clear(); zc_proxy_whole_=false; }
+        D3D12_RECT need{}; bool part=false;
+        if (!zc_proxy_off && zc_up_data_ && zc_up_stride_>=8 && zc_up_n_ && !(vs_&0x80000000) && (vs_&D3DFVF_POSITION_MASK)==D3DFVF_XYZRHW) {
+            float x0=1e30f,y0=1e30f,x1=-1e30f,y1=-1e30f;
+            for (UINT v=0;v<zc_up_n_;++v) {
+                const float *p=reinterpret_cast<const float *>(zc_up_data_+SIZE_T(v)*zc_up_stride_);
+                x0=(std::min)(x0,p[0]); x1=(std::max)(x1,p[0]); y0=(std::min)(y0,p[1]); y1=(std::max)(y1,p[1]);
+            }
+            if (x0<=x1 && y0<=y1 && x0>-1e6f && y0>-1e6f && x1<1e6f && y1<1e6f) {
+                need.left=LONG((std::max)(0.f,std::floor(x0)-2.f)); need.top=LONG((std::max)(0.f,std::floor(y0)-2.f));
+                need.right=LONG((std::min)(float(world.width),std::ceil(x1)+2.f)); need.bottom=LONG((std::min)(float(world.height),std::ceil(y1)+2.f));
+                part=need.left<need.right && need.top<need.bottom;
+            }
+        }
+        bool covered=zc_proxy_whole_;
+        if (!covered && part)
+            for (const auto &k:zc_proxy_rects_)
+                if (k.left<=need.left && k.top<=need.top && k.right>=need.right && k.bottom>=need.bottom) { covered=true; break; }
+        if (!covered) {
             r_.transition(world.res,world.state,D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
             r_.transition(proxy_depth_.res,proxy_depth_.state,D3D12_RESOURCE_STATE_DEPTH_WRITE);
             look_passes_.depth(proxy_depth_.dsv_handle(this),world.width,world.height,r_.srv_cpu.at(world.srv),world.real_width(),world.real_height(),
-                boxed ? &part : nullptr);
+                               part ? &need : nullptr);   // (upstream 1.0.19 does the same by the game's own test rectangle; this keeps
+            // the parts already made and skips a test whose rectangle one of them covers)
             invalidate_owned_state();
+            if (part) { zc_proxy_rects_.push_back(need); ++look_proxy_boxed_; } else zc_proxy_whole_=true;
+            if (proxy_stale_) { ++look_proxy_refreshes_; ++look_proxy_by_[proxy_why_]; }
         }
-        if (boxed) ++look_proxy_boxed_; else proxy_stale_=false;
-        ++look_proxy_refreshes_; ++look_proxy_by_[proxy_why_];
+        proxy_stale_=false;
     }
     return &proxy_depth_;
 }
@@ -157,7 +179,7 @@ void install_look_hooks() {
     else log("native: look: %s; today's path retained",look_unavailable_);
     if (look_copy_ready_)
         look_names_ready_=vr_names_.init_scope(this,names_pass);
-    if (look_names_ready_ && vr_names_.init_anchors(name_anchor))   // (frame generation: each name's place)
+    if (look_names_ready_ && vr_names_.init_anchors(name_anchor) && (zc_snap_anchors_=true))   // (frame generation: each name's place; local zonecull n1: names told apart)
         log("native: look: the names' places found; made frames move each name with its own");
 }
 void remove_look_hooks() {
@@ -184,6 +206,7 @@ bool look_copy_draw(D3DPRIMITIVETYPE type,UINT prims,const void *data,UINT strid
     const DWORD diffuse=reinterpret_cast<const DWORD *>(static_cast<const uint8_t *>(data)+16)[0];
     bool through_w=false;
     if (final_copy_scope_ && !final_copy_seen_) {
+        if (r_.frame_times) r_.frame_times->stamp_first(FrameTimes::StCut);   // (local zonecull w0)
         flush_ui();   // (a plugin's last names, before the layer is read)
         final_copy_seen_=true;
         if (independent_view_target_==&names_target_) { independent_view_target_=nullptr; dirty_|=DIRTY_RT|DIRTY_VP|DIRTY_VSCOMMON; }
@@ -194,12 +217,14 @@ bool look_copy_draw(D3DPRIMITIVETYPE type,UINT prims,const void *data,UINT strid
         }
         if ((diffuse&0xffffff)!=0x808080) ++look_tinted_copies_;
         if (look_used_.look && r_.frame_times) { flush_ui(); r_.gpu_mark(FrameTimes::CutBegin); }   // the cut's GPU work from here
+        if (scenery_) scenery_->color.join();   // (local zonecull w2: the scenery worker's draws and motion records first)
         if (look_used_.look && world_depth_) motion_frame();   // the world picture is complete here
         helper_handed_=helper_between_shown_=helper_between_made_=framegen_cut_=false; framegen_count_=0;
         if (look_used_.look && look_used_.helper) helper_round_trip();   // out to the helper and back
         if (look_used_.look && (look_used_.resize || (look_used_.names_after && names_drawn_) || body_drawn_ || motion_view_srv_.ptr || look_used_.helper || look_used_.cel_outline>0.f || look_used_.cel_shade>0.f || rings_frame_==r_.frame ||
             picture_grade().any()))
             through_w=make_window_image();
+        if (r_.frame_times) r_.frame_times->stamp(FrameTimes::StCutEnd);   // (local zonecull w0)
         if (through_w) ++look_final_copies_;
     } else if (after_final_copy_ && window_image_ready_ && src==world_picture_ && rt_->img!=backbuffer_->img &&
                !rt_->img->look_tracked && (diffuse>>24)==0) {
@@ -317,12 +342,15 @@ std::vector<NameAnchor> name_anchors_, name_anchors_before_;
 std::vector<std::array<float,4>> plugin_names_;   // a plugin's nameplates this frame (look_plugin_names): each draw's rectangle
 static void name_anchor(void *owner, const float *world, bool seen) {
     auto &d=*static_cast<Device *>(owner);
-    if (!d.names_scope_ || !seen || d.name_anchors_.size()>=LookPasses::MovedNames::kMost) return;
+    if (!d.names_scope_ || !seen) return;
+    ++d.zc_snap_seq_;   // (local zonecull n1: a new name; its draws share one offset)
+    d.zc_snap_world_[0]=world[0]; d.zc_snap_world_[1]=world[1]; d.zc_snap_world_[2]=world[2];
+    if (d.name_anchors_.size()>=LookPasses::MovedNames::kMost) return;
     d.name_anchors_.push_back({{world[0],world[1],world[2]},{FLT_MAX,FLT_MAX,-FLT_MAX,-FLT_MAX}});
 }
 // A draw into the names layer (pretransformed: its positions are the game's screen pixels): the last name's rectangle grows.
 void look_name_bounds(const void *data, UINT stride, UINT first, UINT count) {
-    if (flash_scope_ || name_anchors_.empty() || !world_picture_ || !data || stride<8) return;
+    if (flash_scope_ || weather_layer_scope_ || name_anchors_.empty() || !world_picture_ || !data || stride<8) return;
     if (!names_scope_) plugin_names_.push_back({FLT_MAX,FLT_MAX,-FLT_MAX,-FLT_MAX});   // (its name is found later: framegen_name_steps)
     float *r=names_scope_ ? name_anchors_.back().rect : plugin_names_.back().data();
     const float sx=look_scale(names_target_.width,world_picture_->width), sy=look_scale(names_target_.height,world_picture_->height);
@@ -330,6 +358,137 @@ void look_name_bounds(const void *data, UINT stride, UINT first, UINT count) {
     for (UINT i=0;i<count;++i,v+=stride) {
         const float *p=reinterpret_cast<const float *>(v);
         r[0]=(std::min)(r[0],p[0]*sx); r[1]=(std::min)(r[1],p[1]*sy); r[2]=(std::max)(r[2],p[0]*sx); r[3]=(std::max)(r[3],p[1]*sy);
+    }
+}
+
+// ---- (local zonecull n1) names on whole pixels ----------------------------------------------------------------------
+// The game puts a name's glyph quads at part-pixel places, and the glyphs are drawn smaller than the font picture's
+// texels (Nameplate 22 px: 23 texel rows into 20 pixels), so each pixel blends texel rows; how sharp the strokes come out
+// depends on where the rows fall on the pixel grid (measured, CPU-notes "Name sharpness"). Each name is moved by one
+// offset (under a pixel, the same for all its draws, so its glyphs keep their spacing): its first quad's left edge onto a
+// pixel edge and its first quad's middle row onto a pixel centre (zc_namesnap_frac: other fractions, for tests). A vertex
+// at x lands at P = x * sx + 0.5 of the names layer's pixels (the screen-pixel mapping in pipeline.cpp with the names
+// viewport, bind_targets). A name keeps last frame's whole pixel while its own place stays within 0.75 px of it, so a
+// name drifting by part pixels does not flip between two pixels (hysteresis; zc-namesnap.nohyst: none). Draws into the
+// names layer only (flat view; not the game's screen flash); a name = the draws after one name_anchor call (without the
+// anchor hook: each draw on its own, no hysteresis). zc-namesnap.off: as before n1.
+bool zc_snap_anchors_=false;   // (the name pass's projection hook is in: names told apart by name_anchor)
+uint32_t zc_snap_seq_=0, zc_snap_seq_at_=UINT32_MAX;
+uint64_t zc_snap_frame_=UINT64_MAX, zc_namelog_frame_=UINT64_MAX, zc_snap_draws_=0, zc_snap_names_=0, zc_snap_kept_=0;
+unsigned zc_namelog_lines_=0, zc_namelog_left_=0;
+float zc_snap_d_[2]{}, zc_snap_world_[3]{};
+struct ZcSnapped { float world[3]; float at[2]; float to[2]; };   // a name's place, its own layer pixel (x left, y middle) and where it went
+std::vector<ZcSnapped> zc_snapped_, zc_snapped_before_;
+uint64_t zc_snapped_frame_=UINT64_MAX;
+uint64_t zc_namefilter_draws_=0;   // (local zonecull n2: glyph draws read with the names filter, device.cpp)
+uint64_t zc_glowlog_frame_=UINT64_MAX;   // (local zonecull glowdepth: the frame zc-glowlog.flag logs)
+// (local zonecull n2) The draw-from-memory vertices being prepared (set round prepare), and the glyph's cell in its font
+// picture (texels x0, y0, x1, y1, inclusive): the filter reads only inside it, as if each glyph were its own picture (the
+// font picture packs its glyphs with 0-2 texels between them). One quad (two triangles, four vertices) a draw, else none.
+struct ZcNfDraw { const uint8_t *data=nullptr; UINT stride=0, first=0, count=0; } zc_nf_;
+float zc_cell_[4]{}, zc_cell_at_[4]{}; bool zc_cell_bound_=false;
+bool zc_glyph_cell(UINT prims) {
+    if (!zc_nf_.data || prims!=2 || zc_nf_.count!=4 || (vs_&0x80000000) || (vs_&D3DFVF_POSITION_MASK)!=D3DFVF_XYZRHW || !(vs_&D3DFVF_TEXCOUNT_MASK)) return false;
+    UINT uv=16; if (vs_&D3DFVF_DIFFUSE) uv+=4; if (vs_&D3DFVF_SPECULAR) uv+=4;
+    const Image *t=image_of(tex_[0]);
+    if (!t || !t->width || !t->height || zc_nf_.stride<uv+8) return false;
+    float lo[2]{FLT_MAX,FLT_MAX}, hi[2]{-FLT_MAX,-FLT_MAX};
+    for (UINT i=0;i<4;++i) {
+        const float *q=reinterpret_cast<const float *>(zc_nf_.data+size_t(zc_nf_.first+i)*zc_nf_.stride+uv);
+        for (int a=0;a<2;++a) { lo[a]=(std::min)(lo[a],q[a]); hi[a]=(std::max)(hi[a],q[a]); }
+    }
+    const float size[2]{float(t->width),float(t->height)};
+    for (int a=0;a<2;++a) {
+        const float l=std::floor(lo[a]*size[a]+.5f), h=std::floor(hi[a]*size[a]+.5f)-1.f;
+        if (!(l>=0.f && h>=l && h<size[a])) return false;   // (also a NaN)
+        zc_cell_[a]=l; zc_cell_[a+2]=h;
+    }
+    return true;
+}
+// src: the game's vertices, dst: their copy in the upload ring (written only); first: the draw's first vertex, total:
+// the vertices copied (from 0).
+void zc_name_snap(const uint8_t *src, uint8_t *dst, UINT stride, UINT first, UINT total, char path, int type, UINT prims) {
+    if (flash_scope_ || stereo_.mode || !world_picture_ || !src || !dst || stride<16 || first>=total ||
+        (vs_&0x80000000) || (vs_&D3DFVF_POSITION_MASK)!=D3DFVF_XYZRHW) return;
+    const float sx=look_scale(names_target_.width,world_picture_->width), sy=look_scale(names_target_.height,world_picture_->height);
+    if (zc_snapped_frame_!=r_.frame) { zc_snapped_frame_=r_.frame; zc_snapped_before_.swap(zc_snapped_); zc_snapped_.clear(); }
+    bool fresh=false;
+    if (zc_snap_frame_!=r_.frame || !zc_snap_anchors_ || zc_snap_seq_at_!=zc_snap_seq_) {   // a new name: its offset
+        fresh=true; zc_snap_frame_=r_.frame; zc_snap_seq_at_=zc_snap_seq_; ++zc_snap_names_;
+        float lo=FLT_MAX, hi=-FLT_MAX;   // (the first quad's rows: its first four vertices, or the draw's)
+        const UINT quad=(std::min)(total-first,4u);
+        for (UINT k=0;k<quad;++k) { const float y=reinterpret_cast<const float *>(src+size_t(first+k)*stride)[1]; lo=(std::min)(lo,y); hi=(std::max)(hi,y); }
+        const float *v0=reinterpret_cast<const float *>(src+size_t(first)*stride);
+        float left=v0[0];
+        for (UINT k=1;k<quad;++k) left=(std::min)(left,reinterpret_cast<const float *>(src+size_t(first+k)*stride)[0]);
+        const float at[2]{left*sx+.5f,(lo+hi)*.5f*sy+.5f};
+        float to[2];
+        for (int a=0;a<2;++a) to[a]=std::floor(at[a]-zc_namesnap_frac[a]+.5f)+zc_namesnap_frac[a];
+        if (zc_snap_anchors_ && zc_namesnap_nohyst<=0) {   // the same name last frame (its place within 2 units, its pixel within 3)
+            const ZcSnapped *same=nullptr; float nearest=4.f;
+            for (const ZcSnapped &b:zc_snapped_before_) {
+                const float dx=b.world[0]-zc_snap_world_[0], dy=b.world[1]-zc_snap_world_[1], dz=b.world[2]-zc_snap_world_[2], d=dx*dx+dy*dy+dz*dz;
+                if (d<nearest && std::fabs(b.at[0]-at[0])<3.f && std::fabs(b.at[1]-at[1])<3.f) { nearest=d; same=&b; }
+            }
+            if (same && std::fabs(same->to[0]-at[0])<.75f && std::fabs(same->to[1]-at[1])<.75f &&
+                (same->to[0]!=to[0] || same->to[1]!=to[1])) { to[0]=same->to[0]; to[1]=same->to[1]; ++zc_snap_kept_; }
+        }
+        if (zc_snap_anchors_) zc_snapped_.push_back({{zc_snap_world_[0],zc_snap_world_[1],zc_snap_world_[2]},{at[0],at[1]},{to[0],to[1]}});
+        zc_snap_d_[0]=(to[0]-at[0])/sx; zc_snap_d_[1]=(to[1]-at[1])/sy;
+    }
+    ++zc_snap_draws_;
+    if (zc_fontdump_request) {   // (local zonecull n2 test aid: this glyph's font picture, as the game wrote it)
+        zc_fontdump_request=0;
+        if (const Image *t=image_of(tex_[0]); t && !t->shadow.empty() && !t->shadow[0].empty()) {
+            const std::wstring path=dll_dir()+L"\\zc-font-"+std::to_wstring(t->width)+L"x"+std::to_wstring(t->height)+L"-fmt"+std::to_wstring(unsigned(t->format))+L".bin";
+            const HANDLE f=CreateFileW(path.c_str(),GENERIC_WRITE,0,nullptr,CREATE_ALWAYS,0,nullptr);
+            DWORD put=0;
+            if (f!=INVALID_HANDLE_VALUE) { WriteFile(f,t->shadow[0].data(),DWORD(t->shadow[0].size()),&put,nullptr); CloseHandle(f); }
+            log("zonecull: n2 font picture %ux%u format %u: %lu bytes written",t->width,t->height,unsigned(t->format),static_cast<unsigned long>(put));
+        } else log("zonecull: n2 font picture: no CPU copy");
+    }
+    if (zc_namelog_request && zc_namelog_frame_!=r_.frame) {   // (test aids: zc-namelog.flag, one frame in full; .many: 240 frames, a line a name)
+        zc_namelog_left_=zc_namelog_request>1 ? 240u : 1u; zc_namelog_request=0; zc_namelog_frame_=r_.frame; zc_namelog_lines_=0;
+    }
+    if (zc_namelog_left_ && zc_namelog_frame_!=r_.frame) { --zc_namelog_left_; zc_namelog_frame_=r_.frame; zc_namelog_lines_=0; }
+    if (zc_namelog_left_>1 && fresh && zc_namelog_lines_<32) {
+        ++zc_namelog_lines_;
+        const float *v0=reinterpret_cast<const float *>(src+size_t(first)*stride);
+        log("zonecull: n1 name at f=%llu name=%u world=%.2f,%.2f,%.2f v0=%.3f,%.3f d=%.3f,%.3f%s",static_cast<unsigned long long>(r_.frame),zc_snap_seq_,
+            zc_snap_world_[0],zc_snap_world_[1],zc_snap_world_[2],v0[0]*sx,v0[1]*sy,zc_snap_d_[0]*sx,zc_snap_d_[1]*sy,zc_namesnap_off>0 ? " (off)" : "");
+    }
+    if (zc_namelog_left_==1 && zc_namelog_frame_==r_.frame && zc_namelog_lines_<96) {
+        ++zc_namelog_lines_;
+        UINT uv=16; if (vs_&D3DFVF_DIFFUSE) uv+=4; if (vs_&D3DFVF_SPECULAR) uv+=4;
+        const bool has_uv=(vs_&D3DFVF_TEXCOUNT_MASK) && uv+8<=stride;
+        const Image *t=image_of(tex_[0]);
+        float box[4]{FLT_MAX,FLT_MAX,-FLT_MAX,-FLT_MAX};   // (the draw's extent in layer pixels, before the move)
+        for (UINT k=first;k<total;++k) {
+            const float *p=reinterpret_cast<const float *>(src+size_t(k)*stride);
+            box[0]=(std::min)(box[0],p[0]*sx); box[1]=(std::min)(box[1],p[1]*sy); box[2]=(std::max)(box[2],p[0]*sx); box[3]=(std::max)(box[3],p[1]*sy);
+        }
+        char vs[8][72]{};
+        for (UINT k=0;k<8 && first+k<total;++k) {
+            const float *p=reinterpret_cast<const float *>(src+size_t(first+k)*stride);
+            const float *q=reinterpret_cast<const float *>(src+size_t(first+k)*stride+uv);
+            std::snprintf(vs[k],sizeof vs[k],"(%.3f,%.3f %.5f,%.5f)",p[0],p[1],has_uv ? q[0] : 0.f,has_uv ? q[1] : 0.f);
+        }
+        log("zonecull: n1 name draw f=%llu name=%u%s %c type=%d prims=%u verts=%u first=%u stride=%u fvf=0x%x tex=%ux%u mag=%u min=%u art=%u s=%.4f,%.4f d=%.3f,%.3f%s box=%.2f,%.2f,%.2f,%.2f %s %s %s %s %s %s %s %s",
+            static_cast<unsigned long long>(r_.frame),zc_snap_seq_,zc_snap_anchors_ ? "" : "(no anchors)",path,type,prims,total-first,first,stride,unsigned(vs_),
+            t ? t->width : 0u,t ? t->height : 0u,unsigned(tss_[0][D3DTSS_MAGFILTER]),unsigned(tss_[0][D3DTSS_MINFILTER]),unsigned(art_bound_),sx,sy,
+            zc_snap_d_[0],zc_snap_d_[1],zc_namesnap_off>0 ? " (off)" : "",box[0],box[1],box[2],box[3],vs[0],vs[1],vs[2],vs[3],vs[4],vs[5],vs[6],vs[7]);
+    }
+    if (zc_summary_due(4))
+        log("zonecull: n1 names: %llu draws of %llu into the names layer, %llu names, %llu kept last frame's pixel (snapping %s)",static_cast<unsigned long long>(zc_snap_draws_),
+            static_cast<unsigned long long>(look_name_draws_),static_cast<unsigned long long>(zc_snap_names_),static_cast<unsigned long long>(zc_snap_kept_),zc_namesnap_off>0 ? "off" : "on");
+    if (zc_summary_due(5))
+        log("zonecull: n2 names filter %d: %llu glyph draws read with it",zc_namefilter_mode,static_cast<unsigned long long>(zc_namefilter_draws_));
+    if (zc_namesnap_off>0) return;
+    const float dx=zc_snap_d_[0], dy=zc_snap_d_[1];
+    for (UINT i=0;i<total;++i) {
+        const float *p=reinterpret_cast<const float *>(src+size_t(i)*stride);
+        float *q=reinterpret_cast<float *>(dst+size_t(i)*stride);
+        q[0]=p[0]+dx; q[1]=p[1]+dy;
     }
 }
 
@@ -356,10 +515,37 @@ void look_flash_scope(bool begin) {
 // after the game's name pass. Left there the upscaler took them for scenery: blurred, and shaking under FSR, as they do not
 // carry the camera shift. The game itself draws nothing into the world picture there.
 bool look_plugin_names() const { return final_copy_scope_ && !final_copy_seen_ && look_used_.names_after; }
+// The names layer is no longer drawn into (the end of a scope that drew there).
+void look_names_leave() {
+    flush_ui();
+    if (independent_view_target_==&names_target_) { independent_view_target_=nullptr; dirty_|=DIRTY_RT|DIRTY_VP|DIRTY_VSCOMMON; }
+}
+// (local zonecull wx25) A blend the names layer can hold: laid over by its alpha, or added (pipeline: panels 1 and 2).
+bool look_layer_blend() const {
+    if (!rs_[D3DRS_ALPHABLENDENABLE]) return true;
+    const DWORD src=rs_[D3DRS_SRCBLEND],dst=rs_[D3DRS_DESTBLEND];
+    return rs_[D3DRS_BLENDOP]==D3DBLENDOP_ADD && (src==D3DBLEND_SRCALPHA || src==D3DBLEND_ONE) && (dst==D3DBLEND_INVSRCALPHA || dst==D3DBLEND_ONE);
+}
 // In prepare, before bind_targets: a pretransformed name draw into the world picture goes to the names layer instead.
 void look_route_names(const VertexDecl &decl) {
+    if (weather_layer_scope_) {   // (local zonecull wx25: the game's own rain and snow, look_weather_layered)
+        const bool fall=look_layer_blend() && rt_->img==world_picture_ && world_depth_ && ds_ && ds_->img==world_depth_;
+        const bool first=fall && !names_drawn_;
+        const bool into=fall && begin_names_layer();
+        if (into && first) names_depth_early_=true;
+        if (into!=(independent_view_target_==&names_target_)) {
+            independent_view_target_=into ? &names_target_ : nullptr;
+            dirty_|=DIRTY_RT|DIRTY_VP|DIRTY_VSCOMMON;
+        }
+        if (into && !weather_layer_said_) {
+            weather_layer_said_=true;
+            log("zonecull: weather: the game's own rain or snow goes over the finished light from frame %llu",static_cast<unsigned long long>(r_.frame));
+        }
+        return;
+    }
     const bool divert=(names_scope_ || flash_scope_ || look_plugin_names()) && decl.rhw && rt_->img==world_picture_ && world_depth_ &&
         (flash_scope_ || (ds_ && ds_->img==world_depth_)) && begin_names_layer();
+    if (divert && names_depth_early_) { fill_names_depth(); dirty_|=DIRTY_RT|DIRTY_VP; }   // (what the game drew since hides names too)
     if (divert!=(independent_view_target_==&names_target_)) {
         independent_view_target_=divert ? &names_target_ : nullptr;
         dirty_|=DIRTY_RT|DIRTY_VP|DIRTY_VSCOMMON;
@@ -387,6 +573,20 @@ bool begin_names_layer() {
     r_.transition(layer.res,layer.state,D3D12_RESOURCE_STATE_RENDER_TARGET);
     const float clear[4]{};
     r_.list->ClearRenderTargetView(layer.rtv_handle(this,0),clear,0,nullptr);
+    fill_names_depth();
+    names_target_.width=w; names_target_.height=h;
+    names_target_.color=DXGI_FORMAT_B8G8R8A8_UNORM; names_target_.depth=DXGI_FORMAT_D24_UNORM_S8_UINT;
+    names_target_.rtv=layer.rtv_handle(this,0); names_target_.dsv=names_depth_.dsv_handle(this);
+    names_drawn_=true;
+    return true;
+}
+bool names_depth_early_=false;   // the layer was opened by the weather, before the game drew all its depth
+// The names depth from the world depth as it is now.
+void fill_names_depth() {
+    names_depth_early_=false;
+    const UINT w=UINT(names_depth_.width), h=UINT(names_depth_.height);
+    flush_ui();
+    r_.ensure_open();
     if (world_depth_->real_width()==w && world_depth_->real_height()==h && world_depth_->format==D3DFMT_D24S8) {
         r_.transition(world_depth_->res,world_depth_->state,D3D12_RESOURCE_STATE_COPY_SOURCE);
         r_.transition(names_depth_.res,names_depth_.state,D3D12_RESOURCE_STATE_COPY_DEST);
@@ -398,11 +598,6 @@ bool begin_names_layer() {
         invalidate_owned_state();
     }
     r_.transition(names_depth_.res,names_depth_.state,D3D12_RESOURCE_STATE_DEPTH_WRITE);
-    names_target_.width=w; names_target_.height=h;
-    names_target_.color=DXGI_FORMAT_B8G8R8A8_UNORM; names_target_.depth=DXGI_FORMAT_D24_UNORM_S8_UINT;
-    names_target_.rtv=layer.rtv_handle(this,0); names_target_.dsv=names_depth_.dsv_handle(this);
-    names_drawn_=true;
-    return true;
 }
 
 // HDR output (screen_hdr.hpp): HDR10 while the setting asks and Windows shows HDR on the window's screen. The screen is

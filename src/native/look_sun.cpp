@@ -16,7 +16,7 @@ bool LookSunTargets::take(Picture &p, ID3D12Resource *res, DXGI_FORMAT format) {
         v.Texture2DArray.FirstArraySlice = i == 1 ? 1 : 0; v.Texture2DArray.ArraySize = i == 2 ? 2 : 1;
         UINT &at = i == 0 ? p.rtv : p.slice_rtv[i - 1];
         if (i) at = r_->rtv_cpu.alloc();
-        r_->dev->CreateRenderTargetView(p.res.Get(), &v, r_->rtv_cpu.at(at));
+        list_thread::views(r_->dev)->CreateRenderTargetView(p.res.Get(), &v, r_->rtv_cpu.at(at));
     }
     return true;
 }

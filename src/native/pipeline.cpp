@@ -39,6 +39,9 @@ cbuffer VSCommon : register(b3) {
 };
 )";
 	static const char *kPSCommon = "cbuffer PSCommon : register(b2) { float4 tfactor; float4 fogcolor; float4 aref; };\n";
+	// (local zonecull n2) ... and a names-layer glyph's (DrawKey::name_filter): its cell in the font picture (texels x0, y0,
+	// x1, y1 inclusive) in the sky's first place (Device::zc_glyph_cell).
+	static const char *kPSCommonName = "cbuffer PSCommon : register(b2) { float4 tfactor; float4 fogcolor; float4 aref; float4 zc_cell; };\n";
 	// ... and the sky's (FFVS_SKY): PSCommon's sky part after the three.
 	static const char *kPSCommonSky = "cbuffer PSCommon : register(b2) { float4 tfactor; float4 fogcolor; float4 aref; "
 	                                  "float4 sky_sun; float4 sky_glow; float4 sky_up; float4 sky_night; float4 sky_moon; "
@@ -76,6 +79,9 @@ cbuffer VSCommon : register(b3) {
 	// `pixel` (FFVS_SUN_PIXEL): the per-pixel light's inputs: the view-space normal and its length (D3D8 lights with the
 	// normal's own length unless NORMALIZENORMALS), the view-space position, the diffuse and specular material (a vertex
 	// colour or the material) and the bounce light's closed-in share (w).
+	// (local zonecull wx44) `pp_less`: what the least light raised the vertex by over the share of it the sun adds to
+	// (FFBounce's least.w; scenery_renderer.cpp's sun_less), taken off the sun's light on the body, at most three quarters of it:
+	// taken whole, a body's sunlit side was no brighter than its other side at 200 % (flat, and darker than the game's).
 	// `term` (FFVS_SUN_TERM): the colours without the sun copies' light (shade_diffuse, shade_specular). shadow_pos is
 	// read by nothing; it stays so these shaders' text, and with it their place in the shader cache, does not change.
 	static void emit_shadow_contract(std::ostringstream &s, bool term, bool lamps = false, bool pixel = false)
@@ -90,7 +96,7 @@ cbuffer VSCommon : register(b3) {
 		s << contract.substr(0, end)
 		  << "float3 shadow_pos : TEXCOORD9; float3 shade_diffuse : TEXCOORD10; float3 shade_specular : TEXCOORD11; "
 		  << (lamps ? "float4 lamp_unit : TEXCOORD12; float4 lamp_n : TEXCOORD13;" : "")
-		  << (pixel ? "float4 pp_n : TEXCOORD14; float3 pp_p : TEXCOORD15; float4 pp_md : TEXCOORD16; float3 pp_ms : TEXCOORD17; " : "")
+		  << (pixel ? "float4 pp_n : TEXCOORD14; float3 pp_p : TEXCOORD15; float4 pp_md : TEXCOORD16; float3 pp_ms : TEXCOORD17; float3 pp_less : TEXCOORD18; " : "")
 		  << contract.substr(end);
 	}
 
@@ -462,7 +468,7 @@ cbuffer VSCommon : register(b3) {
 			  << ", ms = " << src(FFVS_SRC_SPECULAR_SHIFT, "mat_specular") << ", me = " << src(FFVS_SRC_EMISSIVE_SHIFT, "mat_emissive") << ";\n";
 			s << " float3 amb = global_ambient.rgb, dif = 0, spe = 0;\n";
 			if (term)
-				s << " float3 sun_dif = 0, sun_spe = 0;\n";
+				s << " float3 sun_dif = 0, sun_spe = 0, less = 0;\n";
 			if (term && bounce)
 				s << " float3 ours = 0;\n";
 			if (pixel)
@@ -507,16 +513,21 @@ cbuffer VSCommon : register(b3) {
 				     // strength; under path tracing (body.w negative) none: path tracing lights it, so mirrors never show it)
 				     "   amb = lerp(amb, peak, max(body.w, 0));\n"
 				  << (lamp_surface ? "   flash_boost = -min(body.w, 0) * max(dot(peak, 1) / max(dot(amb, 1), 1e-3) - 1, 0);\n" : "")				  << (term ? "   dif -= inside * ours; sun_dif *= 1 - inside; sun_spe *= 1 - inside;\n" : "")
+				  << (term ? "   if (least.w < 1) {\n"
+				             "    const float3 low = least.rgb * (steady.w > 0 ? lerp(1, steady.rgb, bounce_closed(met, sky, steady.w)) : 1), held = met.rgb * bounce.y;\n"
+				             "    less = ma.rgb * (max(max(held, low) * body.x * body.z, bounce.z * flat) - max(max(held, low * least.w) * body.x * body.z, bounce.z * flat)) *\n"
+				             "           (1 - body.y) * (1 - inside) * (1 - max(body.w, 0));\n"
+				             "   }\n" : "")
 				  << (pixel ? "   pp_inside = inside;\n" : "") << " }\n";
 			if (pixel)   // the sums without the directional lights, unsaturated: the pixel shader adds them and saturates
 				s << " o.d0 = float4(me.rgb + ma.rgb * amb + md.rgb * dif, saturate(md.a));\n"
 				     " o.d1 = float4(ms.rgb * spe, saturate(vsp.a));\n"
 				     " o.shade_diffuse = me.rgb + ma.rgb * amb + md.rgb * (dif - sun_dif);\n"
 				     " o.shade_specular = ms.rgb * (spe - sun_spe);\n"
-				     " o.pp_n = float4(N, length(N)); o.pp_p = P; o.pp_md = float4(md.rgb, pp_inside); o.pp_ms = ms.rgb;\n";
+				     " o.pp_n = float4(N, length(N)); o.pp_p = P; o.pp_md = float4(md.rgb, pp_inside); o.pp_ms = ms.rgb; o.pp_less = less;\n";
 			else
 			{
-			s << " o.d0 = saturate(float4(me.rgb + ma.rgb * amb + md.rgb * dif, md.a));\n";
+			s << " o.d0 = saturate(float4(me.rgb + ma.rgb * amb + md.rgb * dif" << (term ? " - min(less, 0.75 * md.rgb * sun_dif)" : "") << ", md.a));\n";
 			s << " o.d1 = saturate(float4(ms.rgb * spe, vsp.a));\n";
 			if (term)
 				s << " o.shade_diffuse = saturate(me.rgb + ma.rgb * amb + md.rgb * (dif - sun_dif));\n"
@@ -527,8 +538,15 @@ cbuffer VSCommon : register(b3) {
 			// (a body's own brightness factor, body.x, as the game gives its lights; w: the share of its light path tracing
 			// keeps as drawn, a glowing body's own light, body.y; lamp_n.w: a target's flash under path tracing, an eighth of how
 			// much brighter the game's flash makes this light, as GI shows it)
+			// (local zonecull wx15) An ornament the game always draws at full light (the Starlight trees' banners, garlands and
+			// stars: their light times 13 to 20, cut off at 1, where a character's is times 1 to 1.6) has no such colour: taken
+			// whole it was past white, and any traced light on it glared. Its colour counts at twice the light at most, and from
+			// 2 to 6 times the light it goes over to a body that keeps its own light, as drawn.
+			// (local zonecull wx21: below 0 under path tracing on a body without light of its own, mat_emissive.w: its sun
+			// share keeps its hue, emit_sun_term_ps)
 			if (lamp_surface)
-				s << " o.lamp_unit = float4(0.25 * md.rgb * misc.z * body.x, body.y); o.lamp_n = float4(N, flash_boost / 8);\n";
+				s << " o.lamp_unit = float4(0.25 * md.rgb * misc.z * min(body.x, 2), max(body.y, saturate((body.x - 2) / 4))); o.lamp_n = float4(N, flash_boost / 8);\n"
+				     " if (o.lamp_unit.w <= 0) o.lamp_unit.w = -mat_emissive.w;\n";
 		}
 		else
 		{
@@ -701,6 +719,86 @@ cbuffer VSCommon : register(b3) {
 			s << " clip(cur.a - (0.5 / 255.0));\n";
 	}
 
+	// (local zonecull n2) A glyph's texture read in the names layer (DrawKey::name_filter): the game draws names smaller
+	// than its font picture (Nameplate 22 px: 23 texel rows into 20 pixels, far names 1.5x smaller), and the hardware's
+	// bilinear read, whose reach in texels does not grow with the shrink, is as soft as an area filter there. Here the
+	// font picture is read texel by texel (Load) with a kernel stretched by the pixel's footprint in texels (ddx/ddy;
+	// never narrower than a texel), in premultiplied colour (no dark fringes from see-through texels), then put back to
+	// straight colour for the fixed-function stages. Kernels with negative lobes are clamped to the range of the texels
+	// under the main lobe (no rings, no halos: never brighter than the fill nor darker than the outline next to it).
+	// 1 area (box over the footprint, = bilinear at 1:1), 2 area + a mild sharpen across the neighbouring pixels,
+	// 3 Catmull-Rom, 4 Lanczos-2, 5 Lanczos-3, 6 area + a stronger sharpen (1), 7 area + sharpen 1.5 (the default:
+	// renderer.cpp kZcNameFilterDefault), 8 Catmull-Rom unstretched. Measured (CPU-notes "Name sharpness: resampling
+	// filter"): 7 the sharpest with no pixel past the fill or the outline; the stretched kernels (3-5) are softer than the
+	// sampler for far names. Taps outside the glyph's cell (PSCommon zc_cell)
+	// take the cell's edge texel: the font picture packs glyphs 0-2 texels apart, and a wider read would pick up the next one's.
+	static void emit_name_filter(std::ostringstream &s, uint8_t mode)
+	{
+		s << "static const int ZC_MODE = " << unsigned(mode) << ";\n";
+		s << R"(
+float zc_kernel(float x) {
+ x = abs(x);
+ if (ZC_MODE == 3 || ZC_MODE == 8) return x < 1 ? (1.5 * x - 2.5) * x * x + 1 : (x < 2 ? ((-0.5 * x + 2.5) * x - 4) * x + 2 : 0);
+ const float a = ZC_MODE == 5 ? 3.0 : 2.0;
+ if (x < 1e-4) return 1;
+ if (x >= a) return 0;
+ const float px = 3.14159265 * x;
+ return a * sin(px) * sin(px / a) / (px * px);
+}
+float4 zc_texel(int x, int y, int2 sz) {
+ float4 t = tex2d0.Load(int3(clamp(x, int(zc_cell.x), int(zc_cell.z)), clamp(y, int(zc_cell.y), int(zc_cell.w)), 0));   // (only the glyph's own cell)
+ return float4(t.rgb * t.a, t.a);
+}
+// The area under one output pixel (box of s texels round p, texel centres at whole p), premultiplied.
+float4 zc_area(float2 p, float2 s, int2 sz) {
+ const float2 h = s * 0.5;
+ const int2 lo = int2(floor(p - h + 0.5)), hi = min(int2(floor(p + h + 0.5)), lo + 4);
+ float4 acc = 0; float wsum = 0;
+ [loop] for (int y = lo.y; y <= hi.y; ++y) {
+  const float wy = max(0, min(y + 0.5, p.y + h.y) - max(y - 0.5, p.y - h.y));
+  [loop] for (int x = lo.x; x <= hi.x; ++x) {
+   const float wx = max(0, min(x + 0.5, p.x + h.x) - max(x - 0.5, p.x - h.x));
+   acc += wx * wy * zc_texel(x, y, sz); wsum += wx * wy;
+  }
+ }
+ return acc / max(wsum, 1e-6);
+}
+float4 zc_name_tex(float2 uv) {
+ uint w, h; tex2d0.GetDimensions(w, h);
+ const int2 sz = int2(w, h);
+ const float2 p = uv * float2(w, h) - 0.5;
+ const float2 dx = ddx(p), dy = ddy(p);
+ float2 s = max(float2(length(float2(dx.x, dy.x)), length(float2(dx.y, dy.y))), 1.0);
+ float4 c;
+ if (ZC_MODE == 1) c = zc_area(p, s, sz);
+ else if (ZC_MODE == 2 || ZC_MODE == 6 || ZC_MODE == 7) {
+  const float amount = ZC_MODE == 2 ? 0.5 : ZC_MODE == 6 ? 1.0 : 1.5;
+  const float4 c0 = zc_area(p, s, sz);
+  const float4 n0 = zc_area(p - dx, s, sz), n1 = zc_area(p + dx, s, sz), n2 = zc_area(p - dy, s, sz), n3 = zc_area(p + dy, s, sz);
+  c = c0 + amount * (c0 - 0.25 * (n0 + n1 + n2 + n3));
+  c = clamp(c, min(c0, min(min(n0, n1), min(n2, n3))), max(c0, max(max(n0, n1), max(n2, n3))));
+ } else {
+  if (ZC_MODE == 8) s = 1;   // (Catmull-Rom at the texel's own width: no stretch)
+  const float2 r = (ZC_MODE == 5 ? 3.0 : 2.0) * s;
+  const int2 lo = int2(floor(p - r)) + 1, hi = min(int2(floor(p + r)), lo + 11);
+  float4 acc = 0, mn = 2, mx = -1; float wsum = 0;
+  [loop] for (int y = lo.y; y <= hi.y; ++y) {
+   const float wy = zc_kernel((y - p.y) / s.y);
+   [loop] for (int x = lo.x; x <= hi.x; ++x) {
+    const float4 t = zc_texel(x, y, sz);
+    const float wgt = zc_kernel((x - p.x) / s.x) * wy;
+    acc += wgt * t; wsum += wgt;
+    if (abs(x - p.x) < s.x && abs(y - p.y) < s.y) { mn = min(mn, t); mx = max(mx, t); }
+   }
+  }
+  c = clamp(acc / max(wsum, 1e-6), mn, mx);
+ }
+ c = saturate(c);
+ return float4(c.a > 1e-5 ? saturate(c.rgb / c.a) : float3(0, 0, 0), c.a);
+}
+)";
+	}
+
 	// The fixed-function texture stages, from `cur` = the diffuse colour, into `cur` (and `temp`).
 	static void emit_stages(std::ostringstream &s, const DrawKey &k)
 	{
@@ -712,7 +810,9 @@ cbuffer VSCommon : register(b3) {
 				break;
 			const bool proj = (k.stage_misc[st] & 2) != 0;
 			const std::string coord = proj ? "(i.t[" + std::to_string(st) + "] / i.t[" + std::to_string(st) + "].w)" : "i.t[" + std::to_string(st) + "]";
-			if (k.stage_type[st] == 1)
+			if (k.stage_type[st] == 1 && st == 0 && k.name_filter)
+				s << " tex = zc_name_tex(" << coord << ".xy);\n";   // (local zonecull n2)
+			else if (k.stage_type[st] == 1)
 				s << " tex = tex2d" << st << ".Sample(samp" << st << ", " << coord << ".xy);\n";
 			else if (k.stage_type[st] == 2)
 				s << " tex = texcube" << st << ".Sample(samp" << st << ", " << coord << ".xyz);\n";
@@ -807,7 +907,7 @@ cbuffer VSCommon : register(b3) {
 			s << "    }\n   }\n";
 			if (bounce)
 				s << "   dif -= i.pp_md.w * ours; sun_dif *= 1 - i.pp_md.w; sun_spe *= 1 - i.pp_md.w;\n";
-			s << "   i.d0.rgb = saturate(i.d0.rgb + i.pp_md.rgb * dif); i.d1.rgb = saturate(i.d1.rgb + i.pp_ms * spe);\n"
+			s << "   i.d0.rgb = saturate(i.d0.rgb + i.pp_md.rgb * dif - min(i.pp_less, 0.75 * i.pp_md.rgb * sun_dif)); i.d1.rgb = saturate(i.d1.rgb + i.pp_ms * spe);\n"
 				 "   i.shade_diffuse = saturate(i.shade_diffuse + i.pp_md.rgb * (dif - sun_dif));\n"
 				 "   i.shade_specular = saturate(i.shade_specular + i.pp_ms * (spe - sun_spe)); }\n";
 		}
@@ -821,7 +921,27 @@ cbuffer VSCommon : register(b3) {
 		emit_alpha_test(s, k);
 		emit_panel_alpha(s, k);
 		emit_eye_label_coverage(s, k);
-		s << " SunOut o; o.colour = cur; o.term = float4(max(cur.rgb - shaded, 0), " << term_alpha << ");\n"
+		s << " float3 share = max(cur.rgb - shaded, 0);\n";
+		// (local zonecull wx21) Path tracing puts this share on light of its own, not back on the picture it came from. The
+		// stages cut the lit colour off at 1 a channel (skin in full sun: its red), so the difference lacked what was cut off
+		// and bright skin went olive. There the share is taken from both lights at half, which nothing cuts off; past 1 it is
+		// scaled whole, its hue kept. The light's own sum still stops at 1, as the game's.
+		if (lamp_surface)
+			s << " VSOut lit_half = i, dark_half = dark; lit_half.d0.rgb *= 0.5; lit_half.d1.rgb *= 0.5; dark_half.d0.rgb *= 0.5; dark_half.d1.rgb *= 0.5;\n"
+				 " const float3 whole = max(2 * (ff_colour(lit_half).rgb - ff_colour(dark_half).rgb), 0);\n"
+				 " if (i.lamp_unit.w < 0) share = whole / max(1, max(whole.r, max(whole.g, whole.b)));\n";
+		// (local zonecull wx41) Ray tracing darkens the picture itself (its shadows, contact shading), and with our bounce
+		// light on a body more of the lit colour passes 1. Cut off a channel at a time it went white, and shaded it went
+		// grey: Mhaura's blossom trees lost their pink. Here the colour past 1 is scaled whole, its hue kept, and the sun's
+		// share with it.
+		if (lamp_surface && (k.stage_misc[0] & 64))
+			s << " if (i.lamp_unit.w >= 0) {\n"
+				 "  VSOut unlit = i; unlit.d0.rgb = 0; unlit.d1.rgb = 0;\n"
+				 "  const float3 full = 2 * ff_colour(lit_half).rgb - ff_colour(unlit).rgb;\n"
+				 "  const float peak = max(full.r, max(full.g, full.b));\n"
+				 "  if (peak > 1) { cur.rgb = saturate(full / peak); share = whole / peak; }\n"
+				 " }\n";
+		s << " SunOut o; o.colour = cur; o.term = float4(share, " << term_alpha << ");\n"
 			 " o.depth = -saturate(i.pos.z);\n";
 		if (lamp_surface)
 			s << " const uint3 lq = uint3(unit * 255 + .5);\n"
@@ -850,7 +970,7 @@ cbuffer VSCommon : register(b3) {
 		std::ostringstream s;
 		const bool term = (k.ff_vs & FFVS_SUN_TERM) != 0;
 		emit_shadow_contract(s, term, term && (k.stage_misc[0] & 128), term && (k.ff_vs & FFVS_SUN_PIXEL) && (k.ff_vs & FFVS_LIGHTING) && !(k.ff_vs & FFVS_RHW));
-		s << ((k.ff_vs & FFVS_SKY) ? kPSCommonSky : kPSCommon);
+		s << ((k.ff_vs & FFVS_SKY) ? kPSCommonSky : k.name_filter ? kPSCommonName : kPSCommon);
 		if (term)
 		{
 			emit_sun_term_ps(s, k);
@@ -861,6 +981,8 @@ cbuffer VSCommon : register(b3) {
         const bool glow = (k.stage_misc[0] & 4) != 0;
         if (k.stage_misc[0] & 32) s << "ByteAddressBuffer eye_tint : register(t10);\n";
         if (glow) s << "ByteAddressBuffer eye_glow : register(t10);\nfloat3 halo_rgb() { return tfactor.rgb; }\n";
+		if (k.name_filter)
+			emit_name_filter(s, k.name_filter);   // (local zonecull n2)
 		s << "float4 ps_main(VSOut i) : SV_Target {\n";
         if (k.stage_misc[0] & 32) s << " uint tint = eye_tint.Load(0); i.d0.rgb = float3((tint >> 16) & 255, (tint >> 8) & 255, tint & 255) / 255.0;\n";
         if (glow) {

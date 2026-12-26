@@ -385,7 +385,7 @@ namespace xi12::native
 				return false;
 			}
 			panel_rtv_ = r_->rtv_cpu.alloc();
-			r_->dev->CreateRenderTargetView(panel_.Get(), nullptr, r_->rtv_cpu.at(panel_rtv_));
+			list_thread::views(r_->dev)->CreateRenderTargetView(panel_.Get(), nullptr, r_->rtv_cpu.at(panel_rtv_));
 			panel_width_ = width;
 			panel_height_ = height;
 			panel_format_ = format;
@@ -555,14 +555,14 @@ namespace xi12::native
 			rtv.Texture2DArray.FirstArraySlice = i == 2 ? 1 : 0;
 			rtv.Texture2DArray.ArraySize = i ? 1 : 2;
 			rt_[i] = r_->rtv_cpu.alloc();
-			r_->dev->CreateRenderTargetView(color_.Get(), &rtv, r_->rtv_cpu.at(rt_[i]));
+			list_thread::views(r_->dev)->CreateRenderTargetView(color_.Get(), &rtv, r_->rtv_cpu.at(rt_[i]));
 			D3D12_DEPTH_STENCIL_VIEW_DESC dsv{};
 			dsv.Format = depth;
 			dsv.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2DARRAY;
 			dsv.Texture2DArray.FirstArraySlice = rtv.Texture2DArray.FirstArraySlice;
 			dsv.Texture2DArray.ArraySize = rtv.Texture2DArray.ArraySize;
 			ds_[i] = r_->dsv_cpu.alloc();
-			r_->dev->CreateDepthStencilView(depth_.Get(), &dsv, r_->dsv_cpu.at(ds_[i]));
+			list_thread::views(r_->dev)->CreateDepthStencilView(depth_.Get(), &dsv, r_->dsv_cpu.at(ds_[i]));
 		}
 		ensure_frame_clear();
 		if (producer.configured() && (width != out_width || height != out_height) && !make_export())
@@ -594,7 +594,7 @@ namespace xi12::native
 			rtv.Format = d.Format; rtv.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2DARRAY;
 			rtv.Texture2DArray.FirstArraySlice = i; rtv.Texture2DArray.ArraySize = 1;
 			export_rtv_[i] = r_->rtv_cpu.alloc();
-			r_->dev->CreateRenderTargetView(export_.Get(), &rtv, r_->rtv_cpu.at(export_rtv_[i]));
+			list_thread::views(r_->dev)->CreateRenderTargetView(export_.Get(), &rtv, r_->rtv_cpu.at(export_rtv_[i]));
 		}
 		out_frame_ = UINT64_MAX;
 		return true;

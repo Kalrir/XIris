@@ -14,6 +14,18 @@ https://github.com/user-attachments/assets/87198953-4ee7-4923-b700-89a013d892e6
 
 XIris works with Ashita and Windower, with no separate launcher or custom game client. For virtual reality, download [XIris VR](https://github.com/KraturLabs/XIris-VR) instead. It includes XIris.
 
+## About this fork
+
+This is a modified version of [KraturLabs/XIris](https://github.com/KraturLabs/XIris), based on its 1.0.20 (December 2026). It is not an official XIris release, there are no downloads here, and problems with it should not be reported to KraturLabs. The rest of this README is the original's. What is different:
+
+- **Weather effects:** rain, snow, lightning, blown leaves and dust, trees and grass that bend in the wind, and wet ground with Path Tracing, all following the game's weather.
+- **Less work for the processor:** Direct3D commands are recorded on a thread of their own, shadow and visibility checks are shared between cores, and the game's text and window pictures skip add-ons that do not use them.
+- **Faster ray tracing through leaves and fences** (opacity micromaps) and faster making of the game's smaller texture copies.
+- **A noise filter of its own for Path Tracing with DLSS:** a trial, not clean enough yet, so it is only offered in builds made with `-DXIRIS_OWN_REMOVER=ON`.
+- **Frame timing is always left to TrueFPS.** XIris's own frame rate limits, Background FPS and Cutscene Speed are off in this version, so use it together with TrueFPS.
+
+It was made and tested on one PC (Linux with Proton, an NVIDIA card, Ashita). The license is the same, [GPL-3.0](LICENSE).
+
 ## What you get right away
 
 These work without enhanced lighting, a ray-tracing graphics card or the settings addon.

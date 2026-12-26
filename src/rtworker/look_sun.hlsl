@@ -321,7 +321,7 @@ bool blocked(RayDesc ray, float footprint, uint2 px, inout uint candidates, inou
     const float fade = dither(px, jitter.xy) * 255;
     bool hit = false;
     if (casters.x) {
-        RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
+        SCENE_QUERY(RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES) q;
         q.TraceRayInline(scene, RAY_FLAG_NONE, PICTURE_RAYS, ray);
         // Opaque casters end the search themselves; an alpha-tested one is a candidate, kept when it casts here.
         while (q.Proceed())
@@ -359,7 +359,7 @@ bool beyond(RayDesc ray, float footprint, uint2 px, inout uint candidates, inout
     distance = 0;
     if (casters.x) {
         for (uint pass = 0; pass < 5 && !hit; ++pass) {
-            RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
+            SCENE_QUERY(RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES) q;
             q.TraceRayInline(scene, RAY_FLAG_NONE, PICTURE_RAYS, ray);
             while (q.Proceed())
                 if (q.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE) {
@@ -404,8 +404,8 @@ bool nearest(RayDesc ray, float footprint, uint2 px, inout uint candidates, inou
     bool hit = false;
     distance = 0;
     if (casters.x) {
-        RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
-        q.TraceRayInline(scene, cutouts ? RAY_FLAG_NONE : RAY_FLAG_CULL_NON_OPAQUE, PICTURE_RAYS, ray);
+        SCENE_QUERY(RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES) q;
+        q.TraceRayInline(scene, cutouts ? RAY_FLAG_NONE : RAY_FLAG_CULL_NON_OPAQUE, cutouts ? PICTURE_RAYS : SOLID_RAYS(PICTURE_RAYS), ray);
         while (q.Proceed())
             if (q.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE) {
                 ++candidates;
@@ -602,7 +602,7 @@ float2 sun_pixel(uint2 xy) {
                 t = found;
 #else
             if (casters.x) {
-                RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
+                SCENE_QUERY(RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES) q;
                 q.TraceRayInline(scene, RAY_FLAG_NONE, PICTURE_RAYS, test);
                 while (q.Proceed())
                     if (q.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE && q.CandidateInstanceContributionToHitGroupIndex() > fade &&

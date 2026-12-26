@@ -14,7 +14,7 @@
 #include <dxgiformat.h>
 
 namespace xi12::look {
-constexpr uint32_t magic = 0x4B4F4F4C, version = 62;   // 32:the effects mask; 33: the true picture; 34: path tracing; 35: each area's fog; 36: the air, the painted colours' dial; 37: the sky's rings; 38: which surfaces mirror, lamp halos, still water; 39: path tracing and streaks in the eyes; 40: frame generation; 41: its answer on a fence of its own ("<mapping>-between"); 42: FSR; 43: FSR frame generation; 44: AMD's Ray Regeneration; 45: sun capabilities; 46: a cave's light; 48: no shared fences under Wine (cpu_fences, look_relay.hpp); 49: DLSS 5; 50: each lamp's own body (lamp_own); 51: the game's sky round the eye; 52: an HDR world (its sunlight and sky dials; NVIDIA's made frames in HDR10's form); 53: DLSS 5's model, its passes, its own skin mask's switch, its amount past 1 on every pixel; 54: the light's parts made at their first use (Generation::sun, bits 1 to 3; XI12_LIGHT_EARLY); 55: the fields nothing read taken out; 56: the plant self-pass (plant_pass), the meters' speed (bounce_speed) and path tracing's sky dial taken out (each was always the same); 57: the eyes that adapt (eye, eye_strength, eye_speed) taken out (never on); 58: each lamp's ceiling (lamp_peak); 59: bounce light's five grids (out past 2,000 units, for Draw Distance); 60: closed-in places' steady light (traced_steady); 61: what the water mirrors (water_sun, water_glow, water_fog); 62: the passes' times while the panel shows them (cost_want)   // 'LOOK'; the parked ray role's block has its own magic
+constexpr uint32_t magic = 0x4B4F4F4C, version = 68;   // 32:the effects mask; 33: the true picture; 34: path tracing; 35: each area's fog; 36: the air, the painted colours' dial; 37: the sky's rings; 38: which surfaces mirror, lamp halos, still water; 39: path tracing and streaks in the eyes; 40: frame generation; 41: its answer on a fence of its own ("<mapping>-between"); 42: FSR; 43: FSR frame generation; 44: AMD's Ray Regeneration; 45: sun capabilities; 46: a cave's light; 48: no shared fences under Wine (cpu_fences, look_relay.hpp); 49: DLSS 5; 50: each lamp's own body (lamp_own); 51: the game's sky round the eye; 52: an HDR world (its sunlight and sky dials; NVIDIA's made frames in HDR10's form); 53: DLSS 5's model, its passes, its own skin mask's switch, its amount past 1 on every pixel; 54: the light's parts made at their first use (Generation::sun, bits 1 to 3; XI12_LIGHT_EARLY); 55: the fields nothing read taken out; 56: the plant self-pass (plant_pass), the meters' speed (bounce_speed) and path tracing's sky dial taken out (each was always the same); 57: the eyes that adapt (eye, eye_strength, eye_speed) taken out (never on); 58: each lamp's ceiling (lamp_peak); 59: bounce light's five grids (out past 2,000 units, for Draw Distance); 60: closed-in places' steady light (traced_steady); 61: what the water mirrors (water_sun, water_glow, water_fog); 62: the passes' times while the panel shows them (cost_want); 63 (local zonecull weather): the weather for path tracing's wet surfaces (weather); 64: more of it, drawn over the picture; 65: its movement's wrap; 66: blown leaves and dust (weather's [24] to [27]); 67: our own grain remover before DLSS (GenerationOwn); 68: DLSS's model after it (GenerationOwnEdges)   // 'LOOK'; the parked ray role's block has its own magic
 enum : LONG { Starting = 0, Ready = 1, Failed = 2, Stopped = 3 };
 constexpr DWORD exit_other_version = 4;   // the helper's exit code when this block is another XIris version's
 constexpr DWORD exit_dll_missing = 6;     // ... when one of its graphics DLLs could not be loaded (main.cpp; xiris-helper.log names it)
@@ -56,7 +56,8 @@ struct alignas(8) Generation {
     // inputs) have a slice per view from version 39, as those inputs do.
     // Bit 1: traced light is wanted on these pictures, so the helper makes Ray Reconstruction for them before it
     // acknowledges the generation (made inside a hand-off it took over a second, and the renderer gave the helper up);
-    // bits 4 and 5: its model (0 NVIDIA's default, 1 D, 2 E, 3 F). Switching either publishes a new generation, as a
+    // bits 4 and 5: its model (0 NVIDIA's default, 1 D, 2 E, 3 F); bit 6 (version 67): our own grain remover and DLSS
+    // instead (GenerationOwn), with it bit 4 (version 68): DLSS's model M, not K (GenerationOwnEdges). Switching any publishes a new generation, as a
     // DLSS mode does. Version 54: path tracing's pictures and program only with bit 1 (the program made for the first
     // such generation, before it is acknowledged).
     // Bit 2 (version 54): the link's bounce light pictures exist ("<mapping>-bouncelight", "-bouncereach"), so the helper
@@ -69,6 +70,7 @@ struct alignas(8) Generation {
     // "between2" and "between3"), each a picture as "between" is.
     uint32_t before;
 };
+constexpr uint32_t GenerationOwn = 1u << 6;
 constexpr uint32_t GenerationBounce = 1u << 2, GenerationViews = 1u << 3;
 // What the helper opens at its start, before any generation asks (version 54; the environment's XI12_LIGHT_EARLY, a number
 // of these bits): the parts the look in use, or the last game's (helper_start_note.hpp), wants. A part not named there is
@@ -120,6 +122,15 @@ inline bool between_pq(uint32_t before) {
 constexpr float between_pq_white = 203.f;
 inline uint32_t between_format(const Generation &g) { return between_pq(g.before) ? 24u /* DXGI_FORMAT_R10G10B10A2_UNORM */ : g.result_format; }
 inline uint32_t generation_upscaler(const Generation &g) { return g.before & GenerationFsr ? UpscalerFsr : UpscalerDlss; }
+// Path tracing's part of `before` for the noise reduction picked (LookOptions::traced_preset: 0 to 3 Ray Reconstruction's
+// models, 4 our own, 5 our own with DLSS's model M: smoother edges on what moves, for more time a frame), and whether our
+// own runs before DLSS there (before FSR it always does, its first design).
+constexpr uint32_t GenerationOwnEdges = 1u << 4;   // (only with GenerationOwn: without it this bit is Ray Reconstruction's model)
+inline uint32_t traced_remover(uint32_t preset) {
+    return preset == 4 ? GenerationOwn : preset == 5 ? GenerationOwn | GenerationOwnEdges : (preset & 3u) << 4;
+}
+inline bool own_remover(const Generation &g) { return (g.before & 2) && (g.before & GenerationOwn) && generation_upscaler(g) == UpscalerDlss; }
+inline bool own_edges(const Generation &g) { return own_remover(g) && (g.before & GenerationOwnEdges); }
 // The game's sky round the eye (version 51, path tracing's, with the paint: "sky"): six faces of this many pixels square,
 // a cube's in D3D's order, in half floats (61: the moon passes white there); Slot::traced_flags' TracedSkyRound says it holds this frame's sky.
 constexpr unsigned sky_face = 256;
@@ -450,6 +461,18 @@ struct alignas(8) Slot {
     // screen. `water_fog`: the farthest-reaching fog our scenery drew with, where it starts, ends and is whole (0: none),
     // and its colour (a float's bits, 0x00RRGGBB), over what is mirrored. The fourths of the first two: unused.
     float water_sun[4], water_glow[4], water_fog[4];
+    // The weather (63, more of it from 64; local zonecull weather; look_weather.inl): [0] how wet the open ground is (0 dry to
+    // 1 soaked), [1] how full its puddles are (0 to 1), [2] rain, [3] snow (0 to 1, by the player's dials), [4] a lightning
+    // flash (0 to 1, by its dial), [5], [6] the wind's x and z (units a second), [7] 1: the weather is on (0: every other
+    // field 0). [8] to [10] how far the rain has moved (world units, summed up; 65: wrapped as look_weather_moves.hlsli says), [11] how fast drops fall; [12] to [14], [15]
+    // the same for snow; [16] a clock (seconds), [17] this frame's seconds, [18] the veil over the distance (0 to 1), [19]
+    // WeatherParts bits; [20] the lightning bolt's seed (whole, 0: none), [21] how bright it stands (0 to 1), [22] its
+    // compass way (radians); [23] snow lying on open ground (0 to 1).
+    // Path tracing darkens and smooths our scenery's open ground by [0] and [1], from the helper's top-down rain map
+    // (look_bounce.hlsl's weather_look); the rest is drawn over the finished result (look_weather.hpp).
+    // (66) [24] blown leaves and straw, [25] dust driven over the ground (0 to 1; both move as the snow does), [26] dust that fills the air (0 to 1: a storm of it), [27] 1: the zone is
+    // open country (also with the weather off), [28] to [31] unused.
+    float weather[32];
     // Each lamp's ceiling (58): the most of its brightest colour a surface takes from it, in 255ths (0: 1, the usual). A
     // job emote's light, a unit over the floor, lit it at its full colour, pure white or solid gold (effect_lights.inl).
     uint8_t lamp_peak[max_lamps];
@@ -530,7 +553,12 @@ struct alignas(8) Control {
     // by pass, in gpu_frequency ticks (helper; running totals; cost_jobs is written last).
     volatile LONG64 cost_want;
     volatile LONG64 cost_jobs, cost_ticks[cost_kinds];
+    // (version 64, local zonecull weather) The falling weather over the finished result (helper): the low 32 bits of the
+    // last hand-off it drew rain or snow on (0: none yet); the renderer hides the game's own only while that is recent.
+    volatile LONG weather_drawn, weather_spare;
 };
+// Slot::weather[19]: the parts of the weather drawn over the finished result (each has its switch file, native.hpp).
+enum WeatherParts : uint32_t { WeatherVeil = 1, WeatherRipples = 2, WeatherBolt = 4 };
 enum SunFeature : unsigned { SunRays = 1, SunMaps = 2, SunSoft = 4, RayShafts = 8, MapShafts = 16 };
 constexpr uint64_t bodies_refused_all = ~0ull;
 static_assert(sizeof(Generation) == 48, "the generation's layout is part of the ABI");
@@ -539,8 +567,8 @@ static_assert(offsetof(Slot, sr) == 304 && offsetof(Slot, sun_strength) == 336 &
               offsetof(Slot, sun_turned) == 368 && offsetof(Slot, sun_own) == 372 && offsetof(Slot, bounce) == 376 &&
               offsetof(Slot, bounce_first) == 384 && offsetof(Slot, bounce_fill) == 476 && offsetof(Slot, bounce_view) == 484 &&
               offsetof(Slot, lamp_count) == 496 && offsetof(Slot, lamp_direct) == 504 && offsetof(Slot, ao_strength) == 512 && offsetof(Slot, shaft_strength) == 524 && offsetof(Slot, bounce_middle) == 540 && offsetof(Slot, right) == 556 && sizeof(Slot::Eye) == 296 &&
-              offsetof(Slot, lamp_kinds) == 852 && offsetof(Slot, edge) == 988 && offsetof(Slot, traced) == 996 && offsetof(Slot, mist) == 1060 && offsetof(Slot, sky_rings) == 1076 && offsetof(Slot, halos) == 1212 && offsetof(Slot, water) == 1220 && offsetof(Slot, nr) == 1552 && offsetof(Slot, nr_colours) == 1576 && offsetof(Slot, lamp_own) == 1608 && offsetof(Slot, hdr_sun) == 2120 && offsetof(Slot, traced_steady) == 2128 && offsetof(Slot, water_sun) == 2144 && offsetof(Slot, lamp_peak) == 2192 && offsetof(Slot, lamp) == 2704 &&
-              sizeof(Lamp) == 32 && offsetof(Slot, body) == 19088 && sizeof(Slot) == 22160,
+              offsetof(Slot, lamp_kinds) == 852 && offsetof(Slot, edge) == 988 && offsetof(Slot, traced) == 996 && offsetof(Slot, mist) == 1060 && offsetof(Slot, sky_rings) == 1076 && offsetof(Slot, halos) == 1212 && offsetof(Slot, water) == 1220 && offsetof(Slot, nr) == 1552 && offsetof(Slot, nr_colours) == 1576 && offsetof(Slot, lamp_own) == 1608 && offsetof(Slot, hdr_sun) == 2120 && offsetof(Slot, traced_steady) == 2128 && offsetof(Slot, water_sun) == 2144 && offsetof(Slot, weather) == 2192 && offsetof(Slot, lamp_peak) == 2320 && offsetof(Slot, lamp) == 2832 &&
+              sizeof(Lamp) == 32 && offsetof(Slot, body) == 19216 && sizeof(Slot) == 22288,
               "the slot's layout is part of the ABI");
 static_assert(offsetof(Control, sr_state) == 56 && offsetof(Control, link_serial) == 80 && offsetof(Control, generation) == 88 &&
               offsetof(Control, published) == 136, "the control block's layout is part of the ABI");
@@ -551,7 +579,7 @@ static_assert(offsetof(Control, sun_passes) == 192 && offsetof(Control, sun_body
               offsetof(Control, between_state) == 424 && offsetof(Control, between_most) == 432 && offsetof(Control, slots) == 440 &&
               offsetof(Control, sun_features) == 440 + slot_count * sizeof(Slot) && offsetof(Control, cpu_fences) == 444 + slot_count * sizeof(Slot) &&
               offsetof(Control, relay_inputs) == 448 + slot_count * sizeof(Slot) && offsetof(Control, nr_state) == 472 + slot_count * sizeof(Slot) &&
-              offsetof(Control, cost_want) == 480 + slot_count * sizeof(Slot) && sizeof(Control) == 544 + slot_count * sizeof(Slot), "the control block's layout is part of the ABI");
+              offsetof(Control, cost_want) == 480 + slot_count * sizeof(Slot) && offsetof(Control, weather_drawn) == 544 + slot_count * sizeof(Slot) && sizeof(Control) == 552 + slot_count * sizeof(Slot), "the control block's layout is part of the ABI");
 
 inline uint64_t read64(const volatile LONG64 &v) { return uint64_t(InterlockedCompareExchange64(const_cast<volatile LONG64 *>(&v), 0, 0)); }
 inline void write64(volatile LONG64 &v, uint64_t value) { InterlockedExchange64(&v, LONG64(value)); }

@@ -85,7 +85,23 @@ bool ZoneEnvironment::init(IDirect3DDevice8 &device, PublishLight publish, World
         if (const char *why = discover_effect_day(text, celestial_, effect_day))
             log("native: the effects' time of day unavailable (%s); the lamps keep the game's clock", why);
     }
+    // (local zonecull weather) The game's weather id: read each frame by the look (wet surfaces), never patched.
+    unsigned weather_matches = 0, weather_distinct = 0;
+    if (const char *why = discover_weather(text, weather_, weather_matches, weather_distinct))
+        log("zonecull: weather id unavailable (%s); no wet surfaces", why);
+    else
+        log("zonecull: weather id read at +0x%X (%u places hold the read, %u addresses; the first place's taken, as the add-ons)",
+            unsigned(weather_ - base), weather_matches, weather_distinct);
     return true;
+}
+
+int ZoneEnvironment::weather_id(uint32_t *raw) const {
+    if (!weather_ || active_ != this) return -1;
+    uint16_t word = 0;
+    __try { word = *reinterpret_cast<const volatile uint16_t *>(weather_); }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
+    if (raw) *raw = word;
+    return int(word & 0xFF);
 }
 
 uint32_t ZoneEnvironment::celestial_relative() const {

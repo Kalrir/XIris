@@ -32,7 +32,22 @@
 #include "look_bounce_truth_cs.h"
 #include "look_bounce_traced_cs.h"   // ... path tracing's program
 #include "look_bounce_mirrors_cs.h"  // ... ray tracing's water mirror
+#include "look_bounce_reach_copy_cs.h"   // ... the measured meters' reach squares into our copy (zonecull g1)
 #include "look_bounce_wipe_cs.h"
+#include "look_bounce_rain_map_cs.h"   // (local zonecull weather) the top-down rain map for wet surfaces
+#include "look_weather.hpp"            // ... and the rain, snow and lightning over the finished result
+#ifdef XI12_OMM   // (local zonecull wx16) ... those that trace the scenery, with opacity micromaps (shader model 6.9)
+#include "look_sun_main_omm_cs.h"
+#include "look_sun_lamps_omm_cs.h"
+#include "look_sun_occlusion_omm_cs.h"
+#include "look_sun_shafts_omm_cs.h"
+#include "look_bounce_meters_omm_cs.h"
+#include "look_bounce_view_omm_cs.h"
+#include "look_bounce_truth_omm_cs.h"
+#include "look_bounce_traced_omm_cs.h"
+#include "look_bounce_mirrors_omm_cs.h"
+#include "look_bounce_rain_map_omm_cs.h"
+#endif
 #include "look_soft_across_cs.h"   // look_soft.hlsl's six programs, the same way
 #include "look_soft_air_cs.h"      // ... path tracing's last step for the air
 #include "look_soft_compose_cs.h"
@@ -47,8 +62,16 @@
 #include "look_clean_finish_cs.h"
 #include "look_clean_prepare_cs.h"   // ... and AMD's Ray Regeneration's pictures from ours
 #include "look_clean_add_cs.h"       // ... and ray tracing's reflections laid back on (mirror_clean)
+#include "look_own_gather_cs.h"          // look_own.hlsl's three programs (our own grain remover's second design)
+#include "look_own_gather_mirrors_cs.h"  // ... and each with the mirror light
+#include "look_own_smooth_cs.h"
+#include "look_own_smooth_mirrors_cs.h"
+#include "look_own_finish_cs.h"
+#include "look_own_finish_mirrors_cs.h"
 #include "look_pq_cs.h"              // look_pq.hlsl: an HDR world's result in HDR10's form, for NVIDIA's frame generation
 #endif
+#include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdarg>
 #include <share.h>
@@ -202,6 +225,7 @@ enum EyePoint : unsigned { EyeSunBegin, EyeSunRays, EyeSunSoft, EyeLampRays, Eye
                            EyeMirrors, EyeMirrorClean, EyeAir,   // (ray tracing's reflections, their grain remover, the air over them)
                            EyeMirrorGather, EyeMirrorSpread,     // (the remover's first two steps; EyeMirrorClean then its smoothing)
                            EyeNr,                                // (DLSS 5)
+                       EyeRainMap, EyeWeather,               // (local zonecull weather: the rain map's rows, look_weather.hpp's draws)
                            kEyePoints };
 constexpr unsigned kTimePoints = TimeEye + 2 * kEyePoints, kNoPoint = kTimePoints;
 constexpr size_t kTimeRows = 65536;   // jobs kept for look-times.csv (as the renderer's frames)
@@ -255,6 +279,13 @@ struct BounceJob {
     float cave[4];                      // x: how much of the zone's light is a cave's fixed one (Slot::cave), 0 to 1; y, z: an HDR
                                         // world's dials, the sun's share and the open sky (hdr_dial; 1: as drawn)
     float water_sun[4], water_glow[4], water_fog[4];   // what the water mirrors (Slot's; water_sun a unit long)
+    // (local zonecull weather; path tracing's job only, traced_pass) x: how wet the open ground is, y: how full its puddles
+    // are (Slot::weather, 0 to 1), z: how light the sky is, w: 1 the rain map holds this zone (0: wet surfaces off).
+    // rain_window: the rain map pass's window (its first cell's x, the first row's z, the step between its rows; w: the
+    // rays' start height, bits). weather_more: x: the snow lying on open ground.
+    float weather[4];
+    int32_t rain_window[4];
+    float weather_more[4];
 };
 // look_lamps.hlsli's lamp_job: this job's lamps and torches and a grid of world columns over their reach, each column
 // listing the lamps that can touch it, so a pixel of the picture or a meter's spot looks at those alone; one block a ring
@@ -281,8 +312,9 @@ static_assert(sizeof(LampBlock) == 50496 && offsetof(LampBlock, at) == 64 && off
               sizeof(LampBlock) <= kLampBlock &&
               kLampBlock % 256 == 0 && kLampBlock <= 65536 && max_lamps <= 65536 && kLampColumnsMost * kLampColumnsMost <= kLampCells,
               "look_lamps.hlsli's lamp_job");
-// A ring slot's block; where its second and third jobs start (VR: the check views' and path tracing's right eye).
-constexpr UINT64 kBounceBlock = 3840, kBounceSecond = 1280, kBounceThird = 2560;
+// A ring slot's block; where its second and third jobs start (VR: the check views' and path tracing's right eye), and its
+// fourth (local zonecull weather: the rain map's).
+constexpr UINT64 kBounceBlock = 5120, kBounceSecond = 1280, kBounceThird = 2560, kBounceFourth = 3840;
 // `compose`'s constants (look_soft.hlsl's b1: four steps, then the mask), a block each of a ring slot's kComposeSlots.
 struct ComposeSteps {
     SoftJob sun, lamp, ao, shaft;
@@ -304,8 +336,8 @@ constexpr uint32_t kSunTable = 0, kLampTable = 12, kAoTable = 24, kRayTables = 3
 // and each pixel's own colour as layered (t10), then the game's sky round the eye (t11, a cube), then the sun pass's hard
 // shadow (t12: its soft edges' `shade`, read by ray tracing's reflections for the glint).
 constexpr uint32_t kTraceTable = kRayTables, kTraceViews = 11, kGenerationViews = kTraceTable + kTraceViews;
-static_assert(sizeof(BounceJob) == 1152 && sizeof(BounceJob) <= kBounceSecond && kBounceSecond + sizeof(BounceJob) <= kBounceThird &&
-              kBounceThird + sizeof(BounceJob) <= kBounceBlock && kBounceBlock % 256 == 0 && kBounceSecond % 256 == 0 &&
+static_assert(sizeof(BounceJob) == 1200 && sizeof(BounceJob) <= kBounceSecond && kBounceSecond + sizeof(BounceJob) <= kBounceThird &&
+              kBounceThird + sizeof(BounceJob) <= kBounceFourth && kBounceFourth + sizeof(BounceJob) <= kBounceBlock && kBounceFourth % 256 == 0 && kBounceBlock % 256 == 0 && kBounceSecond % 256 == 0 &&
               kBounceThird % 256 == 0, "look_bounce.hlsl's job (VR: a second at kBounceSecond, a third at kBounceThird)");
 constexpr uint32_t kBounceRays = 128;   // look_bounce.hlsl's RAYS
 // The air's step from a hand-off (look_soft.hlsl's air_light), over the sun filter's constants `sj`: the shafts' own
@@ -365,12 +397,15 @@ void air_steps(const Slot &slot, const SunJob &j, const SoftJob &sj, ComposeStep
 // finest grid out to 50 units a quarter cost about 2.2 ms a frame more). After
 // the scenery changed (a town's part swapped in) each turn's meters are measured anew, a quarter of its layers a job:
 // kBounceSettle jobs in all.
-constexpr uint32_t kBounceTurns = 8, kBounceSettle = 32;
+// (local zonecull) Above about 90 hand-offs a second the turns are twice as many (kBounceTurnsMost, half the meters a job):
+// at 144 a meter is then re-lit every 111 ms, still sooner than at 60 with kBounceTurns (133 ms). bounce_turns_ holds the
+// turns in use, a settling is four times that.
+constexpr uint32_t kBounceTurns = 8, kBounceTurnsMost = 16, kBounceSettle = 32;
 constexpr uint32_t kBounceMeters = bounce_meters;
 constexpr uint32_t kBounceLayers = bounce_count[0][2];   // the finest grid's z layers: a job's dispatch is that grid's size
 static_assert(bounce_count[0][2] % bounce_arrivals == 0 && bounce_count[1][2] % bounce_arrivals == 0 && bounce_count[2][2] % bounce_arrivals == 0 &&
               bounce_count[3][2] % bounce_arrivals == 0 && bounce_count[4][2] % bounce_arrivals == 0 &&
-              bounce_arrivals % kBounceTurns == 0 && kBounceSettle == kBounceTurns * 4 && kBounceRays % 64 == 0,
+              bounce_arrivals % kBounceTurns == 0 && bounce_arrivals == kBounceTurnsMost && kBounceSettle == kBounceTurns * 4 && kBounceRays % 64 == 0,
               "whole layers a turn and an arrival job; a settling job a quarter of its turn's layers (look_bounce.hlsl); whole rays a thread");
 // A sun pass's counts (look_sun.hlsl `counts`): rays, candidates (low, high), the bodies' rays; the turned faces'
 // rule's (L6 step B: the faces it shadowed, the pixels facing the light by under 0.1, of them those shadowed; one
@@ -411,7 +446,7 @@ bool invert4(const float *m, float *out) {
         out[i] = float(inv[i] / det);
     return true;
 }
-#ifdef XI12_NGX
+#if defined(XI12_NGX) || defined(XI12_SUN)
 void multiply4(const float *a, const float *b, float *out) {   // row-major, a then b (row vectors)
     for (unsigned i = 0; i < 4; ++i)
         for (unsigned j = 0; j < 4; ++j)
@@ -502,6 +537,13 @@ HRESULT make_root(ID3D12Device *dev, const D3D12_ROOT_SIGNATURE_DESC &desc, ComP
 }
 
 // A compute pipeline: `code` on `root`.
+// (local zonecull wx16) A program that traces the scenery: its build that reads the cut-outs' opacity micromaps where the
+// scene makes them (LookScene::leaf_maps).
+#ifdef XI12_OMM
+#define SCENE_CODE(name) (scene_.leaf_maps() ? D3D12_SHADER_BYTECODE{name##_omm, sizeof name##_omm} : D3D12_SHADER_BYTECODE{name, sizeof name})
+#else
+#define SCENE_CODE(name) D3D12_SHADER_BYTECODE{name, sizeof name}
+#endif
 HRESULT make_pipeline(ID3D12Device *dev, ID3D12RootSignature *root, D3D12_SHADER_BYTECODE code, ComPtr<ID3D12PipelineState> &out) {
     D3D12_COMPUTE_PIPELINE_STATE_DESC d{};
     d.pRootSignature = root;
@@ -532,6 +574,10 @@ template <class Job> void slot_camera(const Slot &slot, Job &j) {
 
 // One step of the world depth (a 24-bit depth's when the slot has none).
 float depth_step(const Slot &slot) { return slot.depth_step > 0 ? slot.depth_step : 1.f / 16777216.f; }
+
+// Path tracing's pictures of a surface's two colours, finer than 8 bits: the grain remover multiplies its light by the first (its
+// alpha tells 0, a half and 1 apart), and in parts the second holds the picture's part without grain (look_bounce.hlsl's in_parts).
+constexpr DXGI_FORMAT kTraceAlbedo = DXGI_FORMAT_R10G10B10A2_UNORM, kTraceSpecular = DXGI_FORMAT_R16G16B16A16_FLOAT;
 
 struct Opened {   // one generation's textures, as this process sees them
     Generation desc{};
@@ -586,6 +632,11 @@ struct Opened {   // one generation's textures, as this process sees them
     ComPtr<ID3D12DescriptorHeap> clean_heap;
     uint64_t clean_frames = 0;
     bool clean_mirror = false;
+    // ... and its second design's (look_own.hlsl's u0 to u12; its mirror light is clean[13]), where it runs before DLSS
+    // (own_remover; all or none), always unordered access; their table (t0 to t9, u0 to u14) and the frames filtered on them.
+    ComPtr<ID3D12Resource> own[13];
+    ComPtr<ID3D12DescriptorHeap> own_heap;
+    uint64_t own_frames = 0;
     // Frame generation's made frame (shared, flat, the result's size and format; null: none on these pictures).
     ComPtr<ID3D12Resource> between, between_more[max_between - 1];   // frame generation's made frames (between_count of them)
     unsigned between_count = 0;
@@ -754,14 +805,35 @@ class Helper {
     // constants per job slot, and four views in the scene's heap (our copies, then the shared pictures).
     ComPtr<ID3D12RootSignature> bounce_root_;
     ComPtr<ID3D12PipelineState> bounce_pso_, bounce_wipe_pso_, bounce_view_pso_;
+    // (zonecull g1) reach_copy, when the card loads R16G16_FLOAT from a UAV; else the rows' copy takes both pictures, as before
+    ComPtr<ID3D12PipelineState> bounce_reach_copy_pso_;
     // The true picture (look_bounce.hlsl's `truth`, on the bounce root): its program, and what its sum was last added from
     // (it starts over on another camera, generation or zone, or after a hand-off without it).
     ComPtr<ID3D12PipelineState> truth_pso_;
     // Path tracing (look_bounce.hlsl's `traced`, on the bounce root; look_rr.cpp).
     ComPtr<ID3D12PipelineState> traced_pso_;
+    // (local zonecull weather) The rain map (look_bounce.hlsl's rain_map, on the bounce root at u0 space 6): 256 x 256 cells
+    // of 0.5 units round the eye, world-fixed and wrapped (a cell's place is its world cell modulo 256, its key the cell),
+    // each the height of the first thing over it seen from above and of the first solid thing (cut-outs shelter by half).
+    // A sixteenth of its rows each job (a whole map on a new zone), only while the ground is wet or something falls. Path
+    // tracing reads it for how open to the sky each pixel is (weather_look), the falling weather for what stops it.
+    ComPtr<ID3D12Resource> rain_cells_;
+    ComPtr<ID3D12PipelineState> rain_pso_;
+    uint64_t rain_epoch_ = UINT64_MAX;
+    uint32_t rain_turn_ = 0;
+    const char *rain_why_ = "";   // (one log line at each change)
+    uint32_t rain_view_ = 0;      // flags beside us (read every 30th hand-off): 1 weather-view.flag (the wet surfaces' check view),
+                                  // 2 weather-nofilm.flag, 4 weather-filmray.flag, 8 weather-pudsheen.flag, 16 weather-nolook.flag
+                                  // (tests: no water film; every film by a ray; no puddle by a ray; no wet look, the map only)
+    void open_weather(uint32_t format);
+    void rain_map(ID3D12GraphicsCommandList2 *list, const Slot &slot, unsigned r, bool bounce_done);
+    void weather_pass(ID3D12GraphicsCommandList2 *list, Opened &g, const Slot &slot, uint32_t width, uint32_t height, unsigned r);
+    WeatherDraw weather_draw_;     // rain, snow and lightning over the finished result
+    bool weather_tried_ = false, rain_tried_ = false;
+    const char *weather_why_ = "";   // (one log line at each change)
     const char *traced_why_ = "";   // the last job's answer (one log line at each change)
     const char *mirror_why_ = "";   // ray tracing's reflections: the last job's answer (one log line at each change)
-    bool traced_pass(ID3D12GraphicsCommandList2 *list, Opened &g, const Slot &slot, uint32_t width, uint32_t height, unsigned r);
+    bool traced_pass(ID3D12GraphicsCommandList2 *list, Opened &g, const Slot &slot, uint32_t width, uint32_t height, unsigned r, bool parts);
     bool traced_air(ID3D12GraphicsCommandList2 *list, Opened &g, const Slot &slot, uint32_t width, uint32_t height, unsigned r,
                     ID3D12DescriptorHeap *heap, ID3D12Resource *onto);
     void traced_said(const char *why, const Slot &slot);
@@ -780,8 +852,18 @@ class Helper {
     ComPtr<ID3D12PipelineState> clean_pso_[6];   // gather, spread, smooth, finish; prepare (AMD's Ray Regeneration); add (mirror_clean)
     ComPtr<ID3D12RootSignature> pq_root_;   // look_pq.hlsl's (null: no NVIDIA frame generation with an HDR world)
     ComPtr<ID3D12PipelineState> pq_pso_;
-    bool clean_missed_[2]{true, true};   // the last job did not run it on this view: its history starts afresh
-    bool clean_pass(ID3D12GraphicsCommandList2 *list, Opened &g, const Slot &slot, bool afresh);
+    unsigned clean_ran_[2]{};   // the remover the last job ran on this view (1, 2; 0: none): another's history starts afresh
+    bool clean_pass(ID3D12GraphicsCommandList2 *list, Opened &g, const Slot &slot, bool afresh, unsigned r);
+    // Its second design (look_own.hlsl): its root and programs (gather, smooth, finish, each then with the mirror light), and
+    // each view's time of its last frame and between two of them (seconds, smoothed).
+    ComPtr<ID3D12RootSignature> own_root_;
+    ComPtr<ID3D12PipelineState> own_pso_[6];
+    std::chrono::steady_clock::time_point own_last_[2]{};
+    float own_seconds_[2]{1.f / 60, 1.f / 60};
+    void open_own_programs();
+    void open_own(Opened &g);
+    bool own_ready(const Opened &g, const Slot &slot) const;
+    bool own_pass(ID3D12GraphicsCommandList2 *list, Opened &g, const Slot &slot, bool afresh, unsigned r);
     bool mirror_missed_[2]{true, true};   // ... ray tracing's reflections' (mirror_clean): the same
     int mirror_smooth_said_ = -1;          // whether they were smoothed, as the log last told
     bool mirror_clean(ID3D12GraphicsCommandList2 *list, Opened &g, const Slot &slot, bool afresh, unsigned r);
@@ -808,9 +890,13 @@ class Helper {
     uint32_t bounce_arrived_ = 0;              // ... of the bounce_arrivals jobs that measure every meter on arriving, those done
     bool bounce_wiped_ = false;                // the pictures are empty (no scenery came yet)
     uint32_t bounce_turn_ = 0;                 // the jobs that lit a turn's rows so far
-    int32_t bounce_first_[kBounceTurns][bounce_grids][3]{};   // per turn: the grids' first cells when its rows were last lit
+    int32_t bounce_first_[kBounceTurnsMost][bounce_grids][3]{};   // per layer modulo the most turns: the grids' first cells when last lit
+    uint32_t bounce_turns_ = kBounceTurns;     // the turns in use (kBounceTurns, or kBounceTurnsMost at a high frame rate)
+    int64_t bounce_qpc_ = 0;                   // the last pass's time, and the hand-offs' interval in ms, smoothed
+    float bounce_ms_ = 16.f;
+    bool bounce_all_ = false;                  // the check: always kBounceTurns (meters-turns8.flag beside us)
     uint32_t bounce_grids_lit_ = bounce_grids_least;          // the grids lit (Slot::bounce)
-    uint32_t bounce_grid_jobs_[bounce_grids]{};                // ... each one's jobs since it was turned on (kBounceTurns: whole)
+    uint32_t bounce_grid_jobs_[bounce_grids]{};                // ... each one's jobs since it was turned on (bounce_turns_: whole)
     unsigned bounce_casters_ = 0, bounce_settle_ = 0;   // the scenery's size at the last job; jobs left measuring anew
     const char *bounce_why_ = "";              // the last pass's answer (one log line at each change)
     void open_bounce();
@@ -1020,7 +1106,8 @@ void Helper::open_sr(const Generation &g, unsigned view) {
         }
     in_use = up;
     if (!make_alone(*up, [&](ID3D12GraphicsCommandList *list) {
-            return up->create(list, g.render_width, g.render_height, g.result_width, g.result_height, g.dlss, (g.before & GenerationHdr) != 0);
+            return up->create(list, g.render_width, g.render_height, g.result_width, g.result_height, g.dlss, (g.before & GenerationHdr) != 0,
+                              own_edges(g));
         }, failed))
         return;
     InterlockedExchange(&c_->sr_result, LONG(up->result()));
@@ -1734,7 +1821,7 @@ void Helper::open_sun() {
             fprintf(log_, "sun: root signature: %.*s\n", int(errors->GetBufferSize()), static_cast<const char *>(errors->GetBufferPointer()));
     }
     if (SUCCEEDED(hr) && rays)
-        make_pipeline(dev_.Get(), sun_root_.Get(), {kLookSunCs, sizeof kLookSunCs}, sun_pso_);   // the map pipeline can still serve if this one fails
+        make_pipeline(dev_.Get(), sun_root_.Get(), SCENE_CODE(kLookSunCs), sun_pso_);   // the map pipeline can still serve if this one fails
     if (SUCCEEDED(hr)) {   // the shadow maps on every card (without them and without rays: no sun)
         HRESULT maps = make_pipeline(dev_.Get(), sun_root_.Get(), {kLookSunMaps_main, sizeof kLookSunMaps_main}, map_sun_pso_);
         if (SUCCEEDED(maps) && !sun_pso_)
@@ -1758,7 +1845,7 @@ void Helper::open_sun() {
         if (SUCCEEDED(lamps) && !(support.Support2 & D3D12_FORMAT_SUPPORT2_UAV_TYPED_LOAD))
             lamps = E_NOTIMPL;
         if (SUCCEEDED(lamps))
-            lamps = make_pipeline(dev_.Get(), sun_root_.Get(), {kLookSunLampsCs, sizeof kLookSunLampsCs}, lamp_pso_);
+            lamps = make_pipeline(dev_.Get(), sun_root_.Get(), SCENE_CODE(kLookSunLampsCs), lamp_pso_);
         if (SUCCEEDED(lamps))
             lamps = make_buffer(dev_.Get(), kRing * kLampBlock, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ, lamp_constants_);
         if (SUCCEEDED(lamps))
@@ -1773,9 +1860,9 @@ void Helper::open_sun() {
         }
     }
     if (SUCCEEDED(hr) && rays) {   // contact shading's ray pass; without it, none
-        if (FAILED(make_pipeline(dev_.Get(), sun_root_.Get(), {kLookSunOcclusionCs, sizeof kLookSunOcclusionCs}, ao_pso_)))
+        if (FAILED(make_pipeline(dev_.Get(), sun_root_.Get(), SCENE_CODE(kLookSunOcclusionCs), ao_pso_)))
             ao_pso_.Reset();
-        if (FAILED(make_pipeline(dev_.Get(), sun_root_.Get(), {kLookSunShaftsCs, sizeof kLookSunShaftsCs}, shaft_pso_)))   // ... and light shafts' walk
+        if (FAILED(make_pipeline(dev_.Get(), sun_root_.Get(), SCENE_CODE(kLookSunShaftsCs), shaft_pso_)))   // ... and light shafts' walk
             shaft_pso_.Reset();
     }
     if (SUCCEEDED(hr)) {
@@ -2247,9 +2334,9 @@ void Helper::open_bounce() {
                            fits(bounce_reach_.Get(), DXGI_FORMAT_R16G16_FLOAT, bounce_reach_width, bounce_reach_height)))
         hr = E_INVALIDARG;
     const D3D12_HEAP_PROPERTIES heap{D3D12_HEAP_TYPE_DEFAULT};
-    const auto copy_of = [&](ID3D12Resource *shared, ComPtr<ID3D12Resource> &out) {
+    const auto copy_of = [&](ID3D12Resource *shared, ComPtr<ID3D12Resource> &out, bool written = false) {
         D3D12_RESOURCE_DESC d = shared->GetDesc();
-        d.Flags = D3D12_RESOURCE_FLAG_NONE;
+        d.Flags = written ? D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS : D3D12_RESOURCE_FLAG_NONE;   // (our reach copy: reach_copy writes it)
         d.Alignment = 0;
         return dev_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &d, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, nullptr,
                                              IID_PPV_ARGS(&out));
@@ -2261,11 +2348,13 @@ void Helper::open_bounce() {
         hr = copy_of(bounce_light_.Get(), bounce_light_was_);
     }
     if (SUCCEEDED(hr))
-        hr = copy_of(bounce_reach_.Get(), bounce_reach_was_);
+        hr = copy_of(bounce_reach_.Get(), bounce_reach_was_, true);
     if (SUCCEEDED(hr))   // (never read before a meter's first measuring writes it)
         hr = make_buffer(dev, meters, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, bounce_spots_);
     if (SUCCEEDED(hr))   // (written with the spots)
         hr = make_buffer(dev, meters, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, bounce_spot_fills_);
+    if (SUCCEEDED(hr) && FAILED(make_buffer(dev, 256 * 256 * 16, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, rain_cells_)))
+        rain_cells_.Reset();   // (local zonecull weather: the rain map's cells; without them no wet surfaces, the rest works)
     if (SUCCEEDED(hr))
         hr = make_buffer(dev, kRing * kBounceBlock, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ, bounce_constants_);
     if (SUCCEEDED(hr))
@@ -2293,11 +2382,13 @@ void Helper::open_bounce() {
         ranges[10] = {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 10, 3, kTraceTable + 8};  // (each pixel's own colour as layered, t10)
         ranges[11] = {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 11, 3, kTraceTable + 9};  // (the game's sky round the eye, t11)
         ranges[12] = {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 12, 3, kTraceTable + 10}; // (the sun pass's hard shadow, t12)
-        D3D12_ROOT_PARAMETER params[14]{};
+        D3D12_ROOT_PARAMETER params[15]{};
         params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;   // b0: the job
         params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;   // t0: the scene
         params[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-        params[2].DescriptorTable = {2, ranges};
+        // (zonecull g1) the table also holds our reach copy as u0 space5 (reach_copy), the fifth view
+        const D3D12_DESCRIPTOR_RANGE table[3] = {ranges[0], ranges[1], {D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 1, 0, 5, 4}};
+        params[2].DescriptorTable = {3, table};
         params[3].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;   // u2: what the rays met
         params[3].Descriptor.ShaderRegister = 2;
         params[4].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;   // t3: the shapes' parts
@@ -2318,6 +2409,8 @@ void Helper::open_bounce() {
         params[11].Descriptor = {0, 4};
         params[12].Descriptor = {0, 4};
         params[13].Descriptor = {1, 4};
+        params[14].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;   // (local zonecull weather) the rain map, u0 space 6
+        params[14].Descriptor = {0, 6};
         D3D12_STATIC_SAMPLER_DESC samplers[2]{};   // s0: linear and wrapped, every level; s1: linear and clamped
         for (unsigned i = 0; i < 2; ++i) {
             samplers[i].Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
@@ -2326,7 +2419,7 @@ void Helper::open_bounce() {
             samplers[i].ShaderRegister = i;
         }
         D3D12_ROOT_SIGNATURE_DESC rd{};
-        rd.NumParameters = 14;
+        rd.NumParameters = 15;
         rd.pParameters = params;
         rd.NumStaticSamplers = 2;
         rd.pStaticSamplers = samplers;
@@ -2336,13 +2429,23 @@ void Helper::open_bounce() {
             fprintf(log_, "bounce: root signature: %.*s\n", int(errors->GetBufferSize()), static_cast<const char *>(errors->GetBufferPointer()));
     }
     if (SUCCEEDED(hr))
-        hr = make_pipeline(dev, bounce_root_.Get(), {kLookBounce_meters, sizeof kLookBounce_meters}, bounce_pso_);
+        hr = make_pipeline(dev, bounce_root_.Get(), SCENE_CODE(kLookBounce_meters), bounce_pso_);
     if (SUCCEEDED(hr))
         hr = make_pipeline(dev, bounce_root_.Get(), {kLookBounce_wipe, sizeof kLookBounce_wipe}, bounce_wipe_pso_);
+    if (SUCCEEDED(hr)) {   // (zonecull g1) reach_copy reads the reach picture as a UAV: only where R16G16_FLOAT loads from one
+        D3D12_FEATURE_DATA_FORMAT_SUPPORT fs{DXGI_FORMAT_R16G16_FLOAT};
+        const bool loads = SUCCEEDED(dev->CheckFeatureSupport(D3D12_FEATURE_FORMAT_SUPPORT, &fs, sizeof fs)) &&
+                           (fs.Support2 & D3D12_FORMAT_SUPPORT2_UAV_TYPED_LOAD);
+        const HRESULT made = loads ? make_pipeline(dev, bounce_root_.Get(), {kLookBounce_reach_copy, sizeof kLookBounce_reach_copy}, bounce_reach_copy_pso_) : E_NOTIMPL;
+        if (FAILED(made))
+            bounce_reach_copy_pso_.Reset();
+        if (log())
+            fprintf(log_, "bounce: reach copy by %s\n", bounce_reach_copy_pso_ ? "the measured meters" : "rows"), fflush(log_);
+    }
     // (the check views, the true picture and path tracing, on this root: open_views and open_traced, at their first use)
     if (SUCCEEDED(hr)) {
         step = "its views";
-        bounce_views_ = scene_.take_views(4);
+        bounce_views_ = scene_.take_views(5);   // (zonecull g1: 5, our reach copy's UAV last)
         if (bounce_views_.first == UINT32_MAX)
             hr = E_OUTOFMEMORY;
     }
@@ -2362,6 +2465,12 @@ void Helper::open_bounce() {
                 dev_->CreateUnorderedAccessView(pictures[i], nullptr, &uv, at);
             }
         }
+        {   // (zonecull g1) our reach copy as a UAV (u0 space5), after the four
+            D3D12_UNORDERED_ACCESS_VIEW_DESC uv{};
+            uv.Format = DXGI_FORMAT_R16G16_FLOAT;
+            uv.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
+            dev_->CreateUnorderedAccessView(bounce_reach_was_.Get(), nullptr, &uv, at);
+        }
     }
     InterlockedExchange(&c_->bounce_result, LONG(hr));
     InterlockedExchange(&c_->bounce_state, SUCCEEDED(hr) ? PartReady : PartFailed);
@@ -2375,6 +2484,7 @@ void Helper::open_bounce() {
     if (FAILED(hr)) {
         bounce_pso_.Reset();
         bounce_wipe_pso_.Reset();
+        bounce_reach_copy_pso_.Reset();
         bounce_view_pso_.Reset();
         truth_pso_.Reset();
         traced_pso_.Reset();
@@ -2382,6 +2492,7 @@ void Helper::open_bounce() {
         bounce_lamp_constant_values_ = nullptr;
         bounce_light_.Reset(), bounce_reach_.Reset(), bounce_light_was_.Reset(), bounce_reach_was_.Reset();
         bounce_spots_.Reset(), bounce_spot_fills_.Reset(), bounce_constants_.Reset(), bounce_lamp_constants_.Reset();
+        rain_cells_.Reset(), rain_pso_.Reset();
     }
 }
 
@@ -2409,6 +2520,27 @@ void Helper::open_parts(bool sun, bool bounce, bool traced, bool views) {
     }
 }
 
+// (local zonecull weather) The rain map's program and the falling weather's for a result in `format`: made with a
+// generation's pictures, so the first rain never waits for them (each once; the draws again for another format).
+void Helper::open_weather(uint32_t format) {
+    if (!weather_tried_) {
+        weather_tried_ = true;
+        const HRESULT hr = weather_draw_.open(dev_.Get(), kRing, uint32_t(kLampBlock));
+        if (log())
+            fprintf(log_, "weather: rain, snow and lightning %s (0x%08X)\n", weather_draw_.ready() ? "ready" : "unavailable", unsigned(hr)), fflush(log_);
+    }
+    if (!rain_tried_ && bounce_pso_) {   // (on bounce light's root)
+        rain_tried_ = true;
+        if (!rain_cells_ || FAILED(make_pipeline(dev_.Get(), bounce_root_.Get(), SCENE_CODE(kLookBounce_rain_map), rain_pso_)))
+            rain_pso_.Reset();
+        if (log())
+            fprintf(log_, "weather: the rain map %s\n", rain_pso_ ? "made" : "unavailable: no wet surfaces, rain or snow"), fflush(log_);
+    }
+    if (weather_draw_.ready())
+        if (const HRESULT hr = weather_draw_.programs(DXGI_FORMAT(format)); FAILED(hr) && log())
+            fprintf(log_, "weather: the draws' programs could not be made for format %u (0x%08X)\n", format, unsigned(hr)), fflush(log_);
+}
+
 // Bounce light's check views and the true picture (debugging views, on its root), for the first generation that asks for
 // them (Generation::before's bit 3). They read the sun pass's picture where they write it: only where the card reads such a
 // picture through an unordered-access view (without it, no check views; the rest works).
@@ -2416,9 +2548,9 @@ void Helper::open_views() {
     views_tried_ = true;
     D3D12_FEATURE_DATA_FORMAT_SUPPORT f{DXGI_FORMAT_R8G8B8A8_UNORM};
     if (SUCCEEDED(dev_->CheckFeatureSupport(D3D12_FEATURE_FORMAT_SUPPORT, &f, sizeof f)) && (f.Support2 & D3D12_FORMAT_SUPPORT2_UAV_TYPED_LOAD) &&
-        FAILED(make_pipeline(dev_.Get(), bounce_root_.Get(), {kLookBounce_view, sizeof kLookBounce_view}, bounce_view_pso_)))
+        FAILED(make_pipeline(dev_.Get(), bounce_root_.Get(), SCENE_CODE(kLookBounce_view), bounce_view_pso_)))
         bounce_view_pso_.Reset();
-    if (bounce_view_pso_ && FAILED(make_pipeline(dev_.Get(), bounce_root_.Get(), {kLookBounce_truth, sizeof kLookBounce_truth}, truth_pso_)))
+    if (bounce_view_pso_ && FAILED(make_pipeline(dev_.Get(), bounce_root_.Get(), SCENE_CODE(kLookBounce_truth), truth_pso_)))
         truth_pso_.Reset();
     if (log())
         fprintf(log_, "bounce: check views %s%s\n", bounce_view_pso_ ? "made" : "unavailable on this card", bounce_view_pso_ && !truth_pso_ ? " (not the true picture)" : ""),
@@ -2430,7 +2562,7 @@ void Helper::open_views() {
 void Helper::open_traced() {
     traced_tried_ = true;
     if (!bounce_root_ ||
-        FAILED(make_pipeline(dev_.Get(), bounce_root_.Get(), {kLookBounce_traced, sizeof kLookBounce_traced}, traced_pso_)))   // (it writes pictures of its own)
+        FAILED(make_pipeline(dev_.Get(), bounce_root_.Get(), SCENE_CODE(kLookBounce_traced), traced_pso_)))   // (it writes pictures of its own)
         traced_pso_.Reset();
     // Path tracing's own grain remover: its constants (12 values) and one table (t0 to t8, u0 to u14). Its pictures
     // are read back while written (a typed load of half floats), which every card with ray tracing does; a card that
@@ -2461,8 +2593,45 @@ void Helper::open_traced() {
         if (log())
             fprintf(log_, "traced: our own grain remover unavailable (0x%08X); no path tracing with FSR\n", unsigned(clean)), fflush(log_);
     }
+    if (SUCCEEDED(clean))
+        open_own_programs();
     if (log())
         fprintf(log_, traced_pso_ ? "traced: its program made\n" : "traced: its program could not be made; no path tracing\n"), fflush(log_);
+}
+
+// The grain remover's second design: its constants (32 values), one table (t0 to t9, u0 to u14), its six
+// programs. Two of its formats are read back while written beyond the set open_traced asked for: each has its own question.
+void Helper::open_own_programs() {
+    HRESULT hr = S_OK;
+    for (const DXGI_FORMAT format : {DXGI_FORMAT_R32G32_UINT, DXGI_FORMAT_R16G16_FLOAT}) {
+        D3D12_FEATURE_DATA_FORMAT_SUPPORT f{format};
+        if (SUCCEEDED(hr))
+            hr = dev_->CheckFeatureSupport(D3D12_FEATURE_FORMAT_SUPPORT, &f, sizeof f);
+        if (SUCCEEDED(hr) && !(f.Support2 & D3D12_FORMAT_SUPPORT2_UAV_TYPED_LOAD))
+            hr = E_NOTIMPL;
+    }
+    const D3D12_DESCRIPTOR_RANGE table[2] = {{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 10, 0, 0, 0}, {D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 15, 0, 0, 10}};
+    D3D12_ROOT_PARAMETER params[2]{};
+    params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+    params[0].Constants.Num32BitValues = 32;
+    params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+    params[1].DescriptorTable = {2, table};
+    D3D12_ROOT_SIGNATURE_DESC rd{};
+    rd.NumParameters = 2;
+    rd.pParameters = params;
+    if (SUCCEEDED(hr))
+        hr = make_root(dev_.Get(), rd, own_root_);
+    const D3D12_SHADER_BYTECODE code[6] = {{kLookOwn_gather, sizeof kLookOwn_gather}, {kLookOwn_gather_mirrors, sizeof kLookOwn_gather_mirrors},
+                                           {kLookOwn_smooth, sizeof kLookOwn_smooth}, {kLookOwn_smooth_mirrors, sizeof kLookOwn_smooth_mirrors},
+                                           {kLookOwn_finish, sizeof kLookOwn_finish}, {kLookOwn_finish_mirrors, sizeof kLookOwn_finish_mirrors}};
+    for (unsigned i = 0; i < 6 && SUCCEEDED(hr); ++i)
+        hr = make_pipeline(dev_.Get(), own_root_.Get(), code[i], own_pso_[i]);
+    if (FAILED(hr)) {
+        for (auto &p : own_pso_)
+            p.Reset();
+        if (log())
+            fprintf(log_, "own clean: the second remover's programs could not be made (0x%08X)\n", unsigned(hr)), fflush(log_);
+    }
 }
 
 // NVIDIA's frame generation with an HDR world (between_pq): its HDR10 copy's program, made for the first generation that
@@ -2613,6 +2782,7 @@ bool Helper::bounce_pass(ID3D12GraphicsCommandList2 *list, const Slot &slot, uns
     const D3D12_GPU_VIRTUAL_ADDRESS tlas = scene_.tlas(slot.scene_frame, mip_bias);
     const float spacing = slot.bounce_spacing;
     BounceJob j{};
+    j.weather_more[2] = slot.weather[27] > 0.5f ? 1.f : 0.f;   // (local zonecull: open country, truth_shine_at)
     const float lx = -slot.sun_light[0], ly = -slot.sun_light[1], lz = -slot.sun_light[2];   // toward the light
     const float len = sqrtf(lx * lx + ly * ly + lz * lz);
     const char *why = !(spacing >= 0.25f && spacing <= 16.f) ? "a spacing outside 0.25 to 16 units" : !tlas ? "no scenery yet: emptied" :
@@ -2638,6 +2808,36 @@ bool Helper::bounce_pass(ID3D12GraphicsCommandList2 *list, const Slot &slot, uns
     }
     if (!tlas && bounce_wiped_)
         return false;   // already empty
+    // (local zonecull) How many turns: by the hand-offs' interval, with a gap between the two limits so it holds still.
+    {
+        LARGE_INTEGER now, rate;
+        QueryPerformanceCounter(&now), QueryPerformanceFrequency(&rate);
+        const float ms = bounce_qpc_ ? float(double(now.QuadPart - bounce_qpc_) * 1000. / double(rate.QuadPart)) : 16.f;
+        bounce_qpc_ = now.QuadPart;
+        bounce_ms_ += 0.02f * ((ms < 50.f ? ms : 50.f) - bounce_ms_);
+        if (slot.n % 30 == 0) {
+            static const std::wstring all = own_folder() + L"\\meters-turns8.flag";
+            bounce_all_ = GetFileAttributesW(all.c_str()) != INVALID_FILE_ATTRIBUTES;
+        }
+        const uint32_t turns = bounce_all_ || bounce_ms_ > 13.f ? kBounceTurns : bounce_ms_ < 11.f ? kBounceTurnsMost : bounce_turns_;
+        if (turns != bounce_turns_ && bounce_lit_) {
+            // A job of fewer turns lights two of the other's: where their grids stood at different places, all it lights
+            // is new (one window a job tells the kept cells). A grid not whole yet starts its count again.
+            if (turns == kBounceTurns)
+                for (uint32_t t = 0; t < kBounceTurns; ++t)
+                    if (std::memcmp(bounce_first_[t], bounce_first_[t + kBounceTurns], sizeof bounce_first_[t]))
+                        for (auto &grid : bounce_first_[t])
+                            grid[0] = grid[1] = grid[2] = INT32_MIN / 2;
+            for (auto &jobs : bounce_grid_jobs_)
+                jobs = jobs >= bounce_turns_ ? turns : 0;
+            bounce_turn_ = bounce_turn_ / bounce_turns_ * turns;
+            if (bounce_settle_) bounce_settle_ = turns * 4;
+            if (log())
+                fprintf(log_, "bounce: %u turns (%.1f ms a hand-off%s) from hand-off %llu\n", turns, double(bounce_ms_),
+                        bounce_all_ ? ", meters-turns8.flag" : "", static_cast<unsigned long long>(slot.n)), fflush(log_);
+            bounce_turns_ = turns;
+        }
+    }
     // The grids lit (Slot::bounce: as far as the land drawn reaches). One turned on is measured anew, every meter at its
     // turn (its rows' first cells far away, so all are new), and read from no one until all its meters are (kBounceTurns
     // jobs; while arriving, every meter is new in any case).
@@ -2658,7 +2858,7 @@ bool Helper::bounce_pass(ID3D12GraphicsCommandList2 *list, const Slot &slot, uns
     for (unsigned g = 0; g < bounce_grids; ++g, grid_spacing *= float(bounce_step)) {
         for (unsigned k = 0; k < 3; ++k)
             j.grid[g][k] = float(slot.bounce_first[g][k]);
-        j.grid[g][3] = g < grids && (!bounce_lit_ || bounce_grid_jobs_[g] >= kBounceTurns) ? grid_spacing : 0.f;
+        j.grid[g][3] = g < grids && (!bounce_lit_ || bounce_grid_jobs_[g] >= bounce_turns_) ? grid_spacing : 0.f;
     }
     std::memcpy(j.middle, slot.bounce_middle, sizeof j.middle);
     const bool lit = len > 1e-6f && (slot.bounce_sun[0] > 0 || slot.bounce_sun[1] > 0 || slot.bounce_sun[2] > 0);
@@ -2693,17 +2893,17 @@ bool Helper::bounce_pass(ID3D12GraphicsCommandList2 *list, const Slot &slot, uns
     }
     // This job's z layers: on arriving, a sixteenth of every grid's (every meter new) until all are lit; then one turn's.
     const bool arriving = !bounce_lit_;
-    const uint32_t turn = bounce_turn_ % kBounceTurns;
-    const uint32_t first_layer = arriving ? bounce_arrived_ : turn, step = arriving ? bounce_arrivals : kBounceTurns;
+    const uint32_t turn = bounce_turn_ % bounce_turns_;
+    const uint32_t first_layer = arriving ? bounce_arrived_ : turn, step = arriving ? bounce_arrivals : bounce_turns_;
     if (scene_.instances() != bounce_casters_) {   // the scenery changed: each turn's meters measure once more, over sixteen jobs
         bounce_casters_ = scene_.instances();
-        bounce_settle_ = kBounceSettle;
+        bounce_settle_ = bounce_turns_ * 4;
     }
     if (tlas) {
         j.rows[0] = first_layer;
         j.rows[1] = step;
-        j.rows[2] = bounce_turn_ / kBounceTurns;
-        j.rows[3] = arriving ? 1u : bounce_settle_ ? 8u | (((kBounceSettle - bounce_settle_) / kBounceTurns) << 4) : 0u;
+        j.rows[2] = bounce_turn_ / bounce_turns_;
+        j.rows[3] = arriving ? 1u : bounce_settle_ ? 8u | (((bounce_turns_ * 4 - bounce_settle_) / bounce_turns_) << 4) : 0u;
         for (unsigned g = 0; g < bounce_grids; ++g)
             for (unsigned k = 0; k < 3; ++k)
                 j.before[g][k] = arriving ? slot.bounce_first[g][k] : bounce_first_[turn][g][k];
@@ -2797,18 +2997,19 @@ bool Helper::bounce_pass(ID3D12GraphicsCommandList2 *list, const Slot &slot, uns
         list->SetPipelineState(bounce_pso_.Get());
         list->SetComputeRootUnorderedAccessView(3, bounce_spots_->GetGPUVirtualAddress());
         list->Dispatch(bounce_count[0][0] * bounce_count[0][1], kBounceLayers / step, grids);
-        std::memcpy(bounce_first_[first_layer % kBounceTurns], slot.bounce_first, sizeof bounce_first_[0]);
+        for (uint32_t t = first_layer; t < kBounceTurnsMost; t += step)   // (every layer this job lit, modulo the most turns)
+            std::memcpy(bounce_first_[t], slot.bounce_first, sizeof bounce_first_[0]);
         if (arriving) {
             if (++bounce_arrived_ == bounce_arrivals) {   // every meter lit: the renderer may read them from this hand-off on
                 bounce_lit_ = true;
                 for (auto &jobs : bounce_grid_jobs_)
-                    jobs = kBounceTurns;   // (every lit grid's meters measured)
+                    jobs = bounce_turns_;   // (every lit grid's meters measured)
                 InterlockedExchange(&c_->bounce_ready, LONG(uint32_t(slot.n) ? uint32_t(slot.n) : 1u));
             }
         } else {
             ++bounce_turn_;
             for (uint32_t g = 0; g < grids; ++g)
-                if (bounce_grid_jobs_[g] < kBounceTurns)
+                if (bounce_grid_jobs_[g] < bounce_turns_)
                     ++bounce_grid_jobs_[g];
             if (bounce_settle_)
                 --bounce_settle_;
@@ -2825,13 +3026,29 @@ bool Helper::bounce_pass(ID3D12GraphicsCommandList2 *list, const Slot &slot, uns
     // Our copies follow: the whole pictures (emptied), or this job's layers' rows of squares.
     b[0].Transition.StateBefore = b[1].Transition.StateBefore = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
     b[0].Transition.StateAfter = b[1].Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_SOURCE;
+    // (zonecull g1) the reach picture's measured squares by reach_copy, its rows not copied: the reach picture stays a UAV
+    // (a UAV barrier) and our copy becomes one
+    const bool by_meters = tlas && bounce_reach_copy_pso_;
+    if (by_meters) {
+        b[1] = {};
+        b[1].Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+        b[1].UAV.pResource = bounce_reach_.Get();
+        b[3].Transition.StateAfter = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+    }
     list->ResourceBarrier(4, b);
     mark(list, r, TimeMetersEnd);
+    if (by_meters) {   // one group per meter of this job's layers (reach_copy's order: finest grid first)
+        uint32_t total = 0;
+        for (uint32_t g = 0; g < grids; ++g)
+            total += bounce_count[g][0] * bounce_count[g][1] * ((bounce_count[g][2] - first_layer + step - 1) / step);
+        list->SetPipelineState(bounce_reach_copy_pso_.Get());
+        list->Dispatch(total, 1, 1);
+    }
     if (!tlas) {
         list->CopyResource(bounce_light_was_.Get(), bounce_light_.Get());
         list->CopyResource(bounce_reach_was_.Get(), bounce_reach_.Get());
     } else
-        for (unsigned picture = 0; picture < 2; ++picture) {
+        for (unsigned picture = 0; picture < (by_meters ? 1u : 2u); ++picture) {   // (with reach_copy: the light picture's only)
             const UINT tile = picture ? bounce_reach_tile : bounce_light_tile, width = picture ? bounce_reach_width : bounce_light_width;
             D3D12_TEXTURE_COPY_LOCATION to{}, from{};
             to.pResource = res[2 + picture];
@@ -2848,6 +3065,10 @@ bool Helper::bounce_pass(ID3D12GraphicsCommandList2 *list, const Slot &slot, uns
         b[i].Transition.StateBefore = i < 2 ? D3D12_RESOURCE_STATE_COPY_SOURCE : D3D12_RESOURCE_STATE_COPY_DEST;
         b[i].Transition.StateAfter = i < 2 ? D3D12_RESOURCE_STATE_COMMON : D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
     }
+    if (by_meters) {   // (the reach picture back from a UAV barrier to a transition; both from UNORDERED_ACCESS)
+        b[1] = transition(bounce_reach_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
+        b[3].Transition.StateBefore = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+    }
     list->ResourceBarrier(4, b);
     mark(list, r, TimeRowsEnd);
     return tlas != 0;
@@ -2863,6 +3084,8 @@ void Helper::bounce_bind(ID3D12GraphicsCommandList2 *list, const Slot &slot, D3D
     list->SetComputeRootConstantBufferView(0, bounce_constants_->GetGPUVirtualAddress() + at);
     list->SetComputeRootConstantBufferView(8, bounce_lamp_constants_->GetGPUVirtualAddress() + r * kLampBlock);
     list->SetComputeRootDescriptorTable(2, {start.ptr + UINT64(bounce_views_.first) * srv_size_});
+    // (local zonecull weather) the rain map's cells (without them the meters' rays' buffer stands in: never read then)
+    list->SetComputeRootUnorderedAccessView(14, (rain_cells_ ? rain_cells_ : bounce_spots_)->GetGPUVirtualAddress());
     if (!tlas)
         return;
     list->SetComputeRootShaderResourceView(1, tlas);
@@ -2909,7 +3132,10 @@ bool Helper::bounce_view(ID3D12GraphicsCommandList2 *list, Opened &g, const Slot
         added.UAV.pResource = g.truth_sum.Get();
         list->ResourceBarrier(1, &added);
     }
-    list->Dispatch((width + 7) / 8, (height + 7) / 8, 1);
+    if (truth)
+        list->Dispatch((width + 31) / 32, (height + 31) / 32, 1);   // (look_bounce.hlsl's truth: 32 x 32 threads a group)
+    else
+        list->Dispatch((width + 7) / 8, (height + 7) / 8, 1);
     std::swap(b.Transition.StateBefore, b.Transition.StateAfter);
     list->ResourceBarrier(1, &b);
     return true;
@@ -2963,7 +3189,90 @@ void Helper::traced_said(const char *why, const Slot &slot) {
     if (log())
         fprintf(log_, "traced: %s (hand-off %llu)\n", why, static_cast<unsigned long long>(slot.n)), fflush(log_);
 }
-bool Helper::traced_pass(ID3D12GraphicsCommandList2 *list, Opened &g, const Slot &slot, uint32_t width, uint32_t height, unsigned r) {
+// (local zonecull weather) The rain map round the eye brought up to date (look_bounce.hlsl's rain_map), once a job before
+// the view's picture (VR: with the left eye's camera, for both), while the ground is wet or something falls: a sixteenth
+// of its rows, world-fixed, by turns; the whole map on a new zone.
+void Helper::rain_map(ID3D12GraphicsCommandList2 *list, const Slot &slot, unsigned r, bool bounce_done) {
+    const float *w = slot.weather;
+    if (!rain_pso_ || !bounce_done || !(w[7] > 0.5f) || !(w[0] > 0.f || w[1] > 0.f || w[2] > 0.f || w[3] > 0.f || w[4] > 0.f || w[23] > 0.f || w[24] > 0.f || w[25] > 0.f))
+        return;
+    float mip_bias = 0;
+    const D3D12_GPU_VIRTUAL_ADDRESS tlas = scene_.tlas(slot.scene_frame, mip_bias);
+    BounceJob j;
+    std::memcpy(&j, bounce_constant_values_ + r * kBounceBlock, sizeof j);
+    if (!tlas || !(j.size[0] > 0))
+        return;
+    const float ex = j.inverse_view[12], ey = j.inverse_view[13], ez = j.inverse_view[14];   // (the eye: the view's inverse's last row)
+    const int32_t cx = int32_t(floorf(ex / 0.5f)) - 128, cz = int32_t(floorf(ez / 0.5f)) - 128;
+    const bool full = scene_.epoch() != rain_epoch_;
+    rain_epoch_ = scene_.epoch();
+    const uint32_t turn = rain_turn_++ & 15u;
+    j.rain_window[0] = cx;
+    j.rain_window[1] = full ? cz : cz + int32_t((turn - uint32_t(cz)) & 15u);
+    j.rain_window[2] = full ? 1 : 16;
+    const float top = ey - 150.f;   // (+y is down: 150 units over the eye, the rays down 300 from there)
+    std::memcpy(&j.rain_window[3], &top, sizeof top);
+    if (full && log())
+        fprintf(log_, "weather: the rain map made whole round (%.0f %.0f) (hand-off %llu, wet %.2f, puddles %.2f, rain %.2f, snow %.2f)\n", double(ex), double(ez),
+                static_cast<unsigned long long>(slot.n), double(w[0]), double(w[1]), double(w[2]), double(w[3])), fflush(log_);
+    const UINT64 at = r * kBounceBlock + kBounceFourth;
+    std::memcpy(bounce_constant_values_ + at, &j, sizeof j);
+    bounce_bind(list, slot, tlas, at, r, nullptr);
+    list->SetPipelineState(rain_pso_.Get());
+    list->Dispatch(256 / 64, full ? 256u : 16u, 1);   // (64 cells a group, a row of the map a group's row: 4096 rays a job)
+    D3D12_RESOURCE_BARRIER u{};
+    u.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+    u.UAV.pResource = rain_cells_.Get();
+    list->ResourceBarrier(1, &u);
+    mark(list, r, TimeEye + EyeRainMap);
+}
+
+// (local zonecull weather) Rain, snow and lightning over the flat view's finished result (look_weather.hpp), after Ray
+// Reconstruction or the upscaler. Rain and snow only with the rain map (without it they would fall through roofs); the
+// renderer hides the game's own only while weather_drawn says ours fell.
+void Helper::weather_pass(ID3D12GraphicsCommandList2 *list, Opened &g, const Slot &slot, uint32_t width, uint32_t height, unsigned r) {
+    const char *why = "nothing falls";
+    if (WeatherDraw::wanted(slot)) {
+        const bool mapped = rain_pso_ && rain_epoch_ == scene_.epoch();
+        const Slot *use = &slot;
+        static Slot dry;   // (one job at a time)
+        if (!mapped) {
+            dry = slot;
+            dry.weather[2] = dry.weather[3] = dry.weather[24] = dry.weather[25] = dry.weather[26] = 0.f;
+            use = &dry;
+        }
+        if (g.desc.views == 2 || slot.right.present)
+            why = "not drawn in VR";
+        else if (!weather_draw_.ready())
+            why = "unavailable: its programs or buffers could not be made";
+        else if (!WeatherDraw::wanted(*use))
+            why = "waiting: no rain map (it needs ray tracing's scenery and light meters); the game's own rain and snow stay";
+        else {
+            if (time_pending_ != kNoPoint && passes_) {   // (the upscaler's time ends here, before our own barriers)
+                D3D12_RESOURCE_BARRIER u{};
+                u.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+                u.UAV.pResource = g.result.Get();
+                list->ResourceBarrier(1, &u);
+                stamp(list, r);
+            }
+            const bool drew = weather_draw_.draw(list, {g.result.Get(), g.depth.Get(), g.sun_surface.Get(), mapped ? rain_cells_.Get() : nullptr,
+                                                        bounce_lamp_constants_ && mapped ? bounce_lamp_constants_->GetGPUVirtualAddress() + r * kLampBlock : 0,
+                                                        width, height, use, r});
+            why = weather_draw_.why();
+            if (drew) {
+                mark(list, r, TimeEye + EyeWeather);
+                if (mapped && (slot.weather[2] > 0.f || slot.weather[3] > 0.f))
+                    InterlockedExchange(&c_->weather_drawn, LONG(uint32_t(slot.n)));
+            }
+        }
+    }
+    if (strcmp(why, weather_why_) && (weather_why_ = why, log()))
+        fprintf(log_, "weather: rain and snow: %s (hand-off %llu, rain %.2f, snow %.2f, flash %.2f)\n", why, static_cast<unsigned long long>(slot.n),
+                double(slot.weather[2]), double(slot.weather[3]), double(slot.weather[4])), fflush(log_);
+}
+
+// `parts`: the picture in parts, for own_pass (look_bounce.hlsl's in_parts).
+bool Helper::traced_pass(ID3D12GraphicsCommandList2 *list, Opened &g, const Slot &slot, uint32_t width, uint32_t height, unsigned r, bool parts) {
     float mip_bias = 0;
     const D3D12_GPU_VIRTUAL_ADDRESS tlas = scene_.tlas(slot.scene_frame, mip_bias);
     BounceJob j;
@@ -2997,7 +3306,8 @@ bool Helper::traced_pass(ID3D12GraphicsCommandList2 *list, Opened &g, const Slot
     const float bounces = slot.traced_set[TracedBounces];
     j.traced[0] = (bounces >= 2.5f ? 3u : bounces >= 1.5f ? 2u : 1u) | (g.paint ? 256u : 0u) |   // (bit 8: the layered own colour)
                   (g.paint && (slot.traced_flags & TracedWaterDepth) ? 512u : 0u) |              // (bit 9: its depth under our own water)
-                  (g.sky && (slot.traced_flags & TracedSkyRound) ? 1024u : 0u);                  // (bit 10: the game's sky round the eye)
+                  (g.sky && (slot.traced_flags & TracedSkyRound) ? 1024u : 0u) |                 // (bit 10: the game's sky round the eye)
+                  (parts ? 8192u : 0u);                                                          // (bit 13: the picture in parts)
     const float view = slot.traced_set[TracedView], characters = slot.traced_set[TracedCharacters];
     j.traced[1] = view >= 0.5f && view < float(TracedViews) ? uint32_t(view + 0.5f) : 0u;   // a check view
     const float body_dial = characters >= 0.5f && characters <= 3.f ? characters : 1.f;
@@ -3007,6 +3317,37 @@ bool Helper::traced_pass(ID3D12GraphicsCommandList2 *list, Opened &g, const Slot
     float dials[4] = {1.f, 1.f, 0.f, 0.f};
     if (!j.traced[1]) hdr_dials(g.desc, slot, dials);   // an HDR world's dials, in the picture (no check view)
     j.cave[1] = dials[0], j.cave[2] = dials[1];
+    // (local zonecull weather) Wet surfaces (Slot::weather; look_bounce.hlsl's weather_look): the ground's wetness and
+    // puddles, by the rain map (rain_map, just before). No ray of the picture's is added: a wet pixel picks its mirror or
+    // its bounce (truth_pixel's lobe choice). Off: weather.w 0.
+    const auto unit = [](float v) { return v > 0.f ? (v < 1.f ? v : 1.f) : 0.f; };
+    const bool wet = rain_pso_ && slot.weather[7] > 0.5f && (slot.weather[0] > 0.f || slot.weather[1] > 0.f || slot.weather[23] > 0.f) && j.size[0] > 0;
+    const bool mapped = wet && rain_epoch_ == scene_.epoch();
+    if (slot.n % 30 == 0) {   // (the check view: weather.w 2)
+        static const std::wstring flags[5] = {own_folder() + L"\\weather-view.flag", own_folder() + L"\\weather-nofilm.flag",
+                                              own_folder() + L"\\weather-filmray.flag", own_folder() + L"\\weather-pudsheen.flag",
+                                              own_folder() + L"\\weather-nolook.flag"};
+        uint32_t view = 0;
+        for (uint32_t i = 0; i < 5; ++i)
+            if (GetFileAttributesW(flags[i].c_str()) != INVALID_FILE_ATTRIBUTES) view |= 1u << i;
+        if (view != rain_view_ && log())
+            fprintf(log_, "weather: test flags %u (1 check view, 2 no film, 4 every film by a ray, 8 no puddle ray, 16 no wet look: the map only) (hand-off %llu)\n", view, static_cast<unsigned long long>(slot.n)), fflush(log_);
+        rain_view_ = view;
+    }
+    if (mapped) {
+        j.weather[0] = unit(slot.weather[0]), j.weather[1] = unit(slot.weather[1]);
+        // (how light the sky is: by night the wet film's sky is black, and a puddle's ray meets lamps: both cost for little)
+        const float sky = 0.2126f * j.sky[0] + 0.7152f * j.sky[1] + 0.0722f * j.sky[2];
+        j.weather[2] = unit((sky - 0.1f) / 0.25f);
+        j.weather[3] = 1.f + float(rain_view_);
+        j.weather_more[0] = unit(slot.weather[23]);
+        j.weather_more[1] = unit(slot.weather[2]);   // (the sun behind rain clouds: wet_glint)
+    }
+    const char *rain_why = mapped ? "wet surfaces on" : !rain_pso_ ? "wet surfaces unavailable (no rain map)" : slot.weather[7] > 0.5f ? "dry: wet surfaces idle" :
+                           "wet surfaces off (or the weather unknown, indoors)";
+    if (strcmp(rain_why, rain_why_) && (rain_why_ = rain_why, log()))
+        fprintf(log_, "weather: %s (hand-off %llu, wet %.2f, puddles %.2f, rain %.2f, the sky's light %.2f)\n", rain_why, static_cast<unsigned long long>(slot.n),
+                double(slot.weather[0]), double(slot.weather[1]), double(slot.weather[2]), double(j.weather[2])), fflush(log_);
     std::memcpy(bounce_constant_values_ + at, &j, sizeof j);
     D3D12_RESOURCE_BARRIER b[6]{};
     ID3D12Resource *written[6] = {g.trace_colour.Get(), g.trace_albedo.Get(), g.trace_normal.Get(), g.trace_specular.Get(), g.trace_far.Get(),
@@ -3020,7 +3361,7 @@ bool Helper::traced_pass(ID3D12GraphicsCommandList2 *list, Opened &g, const Slot
     list->SetPipelineState(traced_pso_.Get());
     list->SetComputeRootShaderResourceView(12, job_bodies_ ? job_bodies_ : tlas);   // (no bodies: never traced, view.w says so)
     list->SetComputeRootShaderResourceView(13, job_bodies_ && bodies_.ready() ? bodies_.fades(r) : tlas);
-    list->Dispatch((width + 7) / 8, (height + 7) / 8, 1);
+    list->Dispatch((width + 31) / 32, (height + 15) / 16, 1);   // (look_bounce.hlsl's traced: 32 x 16 threads a group)
     for (unsigned i = 0; i < 6; ++i)
         std::swap(b[i].Transition.StateBefore, b[i].Transition.StateAfter);
     list->ResourceBarrier(6, b);
@@ -3036,7 +3377,7 @@ void Helper::open_mirrors() {
     D3D12_FEATURE_DATA_D3D12_OPTIONS options{};
     if (bounce_root_ && SUCCEEDED(dev_->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS, &options, sizeof options)) &&
         options.TypedUAVLoadAdditionalFormats &&
-        FAILED(make_pipeline(dev_.Get(), bounce_root_.Get(), {kLookBounce_mirrors, sizeof kLookBounce_mirrors}, mirror_pso_)))
+        FAILED(make_pipeline(dev_.Get(), bounce_root_.Get(), SCENE_CODE(kLookBounce_mirrors), mirror_pso_)))
         mirror_pso_.Reset();
     if (log())
         fprintf(log_, mirror_pso_ ? "mirrors: its program made (%llu ms)\n" : "mirrors: its program could not be made; no reflections in ray tracing (%llu ms)\n",
@@ -3174,7 +3515,7 @@ bool Helper::traced_air(ID3D12GraphicsCommandList2 *list, Opened &g, const Slot 
 // last one writing the sun pass's picture, which FSR then upscales as it does the game's. The matte light and the mirror
 // light are smoothed apart, the mirror's only while something can mirror (surface shine, or water's mirror). `afresh`: no
 // history (a cut, a check view or a job without it before this one).
-bool Helper::clean_pass(ID3D12GraphicsCommandList2 *list, Opened &g, const Slot &slot, bool afresh) {
+bool Helper::clean_pass(ID3D12GraphicsCommandList2 *list, Opened &g, const Slot &slot, bool afresh, unsigned r) {
     if (!g.clean_heap || !clean_root_ || !clean_pso_[3] || !g.sun_lit || slot.projection[14] == 0)
         return false;
     const uint32_t w = g.desc.render_width, h = g.desc.render_height;
@@ -3247,14 +3588,20 @@ bool Helper::clean_pass(ID3D12GraphicsCommandList2 *list, Opened &g, const Slot 
     if (!amd) {
         // The matte light's gather reads the mirror light as traced, so it runs before the mirror light's smoothing, whose
         // last step leaves its result in that picture; the smoothing's two pictures serve the mirror light, then the matte.
+        // (Its times: both gathers in the first; with a mirror light the matte light's spread falls to the smoothing's.)
+        const unsigned eye = TimeEye + (g.view & 1) * kEyePoints, first = mirrors ? 0 : 1;
         run(0);   // gather
-        for (unsigned turn = mirrors ? 0 : 1; turn < 2; ++turn) {   // the mirror light (lane 1), then the matte light
+        for (unsigned turn = first; turn < 2; ++turn) {   // the mirror light (lane 1), then the matte light
             const unsigned lane = 1 - turn;
             j.step[1] = lane ? mirror_fresh : fresh;
             j.step[3] = lane << 4;
             if (lane)
                 run(0);
+            if (turn == first)
+                mark(list, r, eye + EyeMirrorGather);
             run(1);   // spread (into the first smoothing picture)
+            if (turn == first)
+                mark(list, r, eye + EyeMirrorSpread);
             for (unsigned k = 0; k < 4; ++k) {   // smooth: 1, 2, 4 and 8 pixels apart, back and forth (the last into the first; the mirror light's into its own picture)
                 j.step[2] = 1u << k;
                 j.step[3] = effects | (k & 1) << 2 | ((k & 1) ^ 1) << 3 | lane << 4 | (lane && k == 3 ? 32u : 0u);
@@ -3269,6 +3616,119 @@ bool Helper::clean_pass(ID3D12GraphicsCommandList2 *list, Opened &g, const Slot 
     std::swap(t.Transition.StateBefore, t.Transition.StateAfter);
     list->ResourceBarrier(1, &t);
     return true;
+}
+
+// The second design's pictures and table on one view's pictures (own_remover), all or none, with the pictures themselves (92
+// bytes a pixel; the first design's then go, all but the mirror light as traced). None: clean_pass runs in its place.
+void Helper::open_own(Opened &g) {
+    const uint32_t w = g.desc.render_width, h = g.desc.render_height;
+    const char *why = !own_pso_[5] ? "its programs could not be made" : !g.trace_colour || !g.clean[13] || !g.sun_lit ? "no path tracing pictures here" :
+                      nullptr;
+    if (!why) {
+        // look_own.hlsl's u0 to u12: the histories (matte, mirror, the visibility with the matte light's measures: two each), the
+        // surfaces, the packed lights and mirror lights (two each), the slopes.
+        constexpr DXGI_FORMAT half4 = DXGI_FORMAT_R16G16B16A16_FLOAT, one = DXGI_FORMAT_R32_UINT, two = DXGI_FORMAT_R32G32_UINT;
+        const DXGI_FORMAT kept[13] = {half4, half4, half4, half4, half4, half4, one, one, two, two, two, two, DXGI_FORMAT_R16G16_FLOAT};
+        bool made = true;
+        for (unsigned i = 0; i < 13 && made; ++i)
+            made = SUCCEEDED(make_picture(dev_.Get(), kept[i], w, h, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, g.own[i]));
+        if (made && SUCCEEDED(make_table(dev_.Get(), 25, g.own_heap))) {
+            D3D12_CPU_DESCRIPTOR_HANDLE at = g.own_heap->GetCPUDescriptorHandleForHeapStart();
+            ID3D12Resource *read[10] = {g.trace_under.Get(), g.trace_colour.Get(), g.trace_albedo.Get(), g.trace_specular.Get(), g.trace_normal.Get(),
+                                        g.depth.Get(), g.motion.Get(), g.colour.Get(), g.before.Get(), g.trace_far.Get()};
+            const DXGI_FORMAT read_format[10] = {half4, half4, kTraceAlbedo, kTraceSpecular, half4, DXGI_FORMAT_R32_FLOAT, DXGI_FORMAT_R16G16_FLOAT,
+                                                 DXGI_FORMAT(g.desc.colour_format), DXGI_FORMAT(g.desc.colour_format), DXGI_FORMAT_R16_FLOAT};
+            for (unsigned i = 0; i < 10; ++i, at.ptr += srv_size_) {
+                const D3D12_SHADER_RESOURCE_VIEW_DESC sv = plain_view(read_format[i]);
+                dev_->CreateShaderResourceView(read[i], &sv, at);
+            }
+            D3D12_UNORDERED_ACCESS_VIEW_DESC uv{};
+            uv.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
+            for (unsigned i = 0; i < 15; ++i, at.ptr += srv_size_) {   // (u13 the mirror light as traced, u14 the picture)
+                uv.Format = i < 13 ? kept[i] : i == 13 ? half4 : lit_format(g.desc);
+                dev_->CreateUnorderedAccessView(i < 13 ? g.own[i].Get() : i == 13 ? g.clean[13].Get() : g.sun_lit.Get(), nullptr, &uv, at);
+            }
+            for (unsigned i = 0; i < 13; ++i)   // (never used yet: no job has seen these pictures)
+                g.clean[i].Reset();
+            g.clean_heap.Reset();
+        } else {
+            for (auto &p : g.own)
+                p.Reset();
+            g.own_heap.Reset();
+            why = "no room for its pictures";
+        }
+    }
+    if (log())
+        fprintf(log_, "own clean: the new grain remover %s%s%s, %ux%u%s\n", why ? "not made: " : "made", why ? why : "",
+                g.view & 1 ? " (the right eye)" : "", w, h, why ? "; the first one runs instead" : ""), fflush(log_);
+}
+
+// It can run on this frame (asked before the traced pass, which writes the picture in parts for it alone).
+bool Helper::own_ready(const Opened &g, const Slot &slot) const {
+    const float *p = slot.projection;
+    return g.own_heap && p[0] != 0 && p[5] != 0 && p[10] != 0 && p[11] != 0 && p[14] != 0;
+}
+
+// Path tracing's own grain remover, the second design (look_own.hlsl), in clean_pass's place on the picture in parts.
+bool Helper::own_pass(ID3D12GraphicsCommandList2 *list, Opened &g, const Slot &slot, bool afresh, unsigned r) {
+    if (!own_ready(g, slot))
+        return false;
+    const uint32_t w = g.desc.render_width, h = g.desc.render_height;
+    struct {
+        float size[4], lens[4], before[3][4], ray[4], tune[4];
+        uint32_t step[4];
+    } j{};
+    static_assert(sizeof j == 32 * 4, "look_own.hlsl's Job");
+    const float *p = slot.projection;
+    j.size[0] = float(w), j.size[1] = float(h), j.size[2] = 1.f / float(w), j.size[3] = 1.f / float(h);
+    j.lens[0] = p[14], j.lens[1] = p[11] * p[10], j.lens[2] = slot.sun_jitter[0], j.lens[3] = slot.sun_jitter[1];   // (the draws' own shift)
+    // Last frame's clip x, y and w of a still point, by its clip x and y, its view distance and 1 now (its clip z is
+    // deep * w + P._43).
+    static constexpr float still[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+    Framegen::Camera c{};
+    const float *m = between_camera(slot, c) ? c.clip_to_prev_clip : still, deep = p[10] / p[11];
+    for (unsigned k = 0; k < 3; ++k) {
+        const unsigned to = k < 2 ? k : 3;
+        j.before[k][0] = m[to], j.before[k][1] = m[4 + to], j.before[k][2] = deep * m[8 + to] + m[12 + to], j.before[k][3] = p[14] * m[8 + to];
+    }
+    j.ray[0] = 1 / p[0], j.ray[1] = 1 / p[5], j.ray[2] = -p[11] * p[8] / p[0], j.ray[3] = -p[11] * p[9] / p[5];
+    // The history's memory in time, not in frames: a tenth of a new frame at 60 frames a second.
+    const unsigned v = g.view & 1, eye = TimeEye + v * kEyePoints;
+    const auto t = std::chrono::steady_clock::now();
+    const float took = std::clamp(std::chrono::duration<float>(t - own_last_[v]).count(), 0.002f, 0.1f);
+    own_seconds_[v] += 0.1f * (took - own_seconds_[v]), own_last_[v] = t;
+    j.tune[0] = std::clamp(6 * own_seconds_[v], 0.0625f, 0.2f);
+    j.tune[1] = (std::min)(2 * j.tune[0], 1.f), j.tune[2] = 20.f;
+    j.step[0] = uint32_t(g.own_frames & 1), j.step[1] = afresh || !g.own_frames ? 1u : 0u;
+    ++g.own_frames;
+    // (something can mirror: surface shine, water, or wet ground, whose puddles send rays with the shine's dial down too)
+    const bool wet = slot.weather[7] > 0.5f && (slot.weather[0] > 0.f || slot.weather[1] > 0.f);
+    const unsigned mirrors = slot.traced_set[TracedShine] > 0.f || water_mirror(slot) || wet ? 1 : 0;
+    const uint32_t effects = g.before && (slot.traced_flags & TracedBefore) ? 2u : 0u;
+    D3D12_RESOURCE_BARRIER between{};   // (every unordered access done before the next program reads it)
+    between.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+    ID3D12DescriptorHeap *own[] = {g.own_heap.Get()};
+    list->SetDescriptorHeaps(1, own);
+    list->SetComputeRootSignature(own_root_.Get());
+    list->SetComputeRootDescriptorTable(1, g.own_heap->GetGPUDescriptorHandleForHeapStart());
+    list->ResourceBarrier(1, &between);   // (the traced pass wrote the mirror light)
+    const auto run = [&](unsigned program, uint32_t spacing, uint32_t from) {   // 0 gather, 2 smooth, 4 finish; one more: with mirrors
+        j.step[2] = spacing, j.step[3] = effects | from;   // (`from`: which of the two packed lights it reads)
+        list->SetComputeRoot32BitConstants(0, sizeof j / 4, &j, 0);
+        list->SetPipelineState(own_pso_[program + mirrors].Get());
+        list->Dispatch((w + 7) / 8, (h + 7) / 8, 1);
+        list->ResourceBarrier(1, &between);
+    };
+    run(0, 0, 0);
+    mark(list, r, eye + EyeMirrorGather);
+    run(2, 1, 0), run(2, 2, 1), run(2, 5, 0);
+    mark(list, r, eye + EyeMirrorSpread);   // (this design's three smoothing steps)
+    D3D12_RESOURCE_BARRIER lit = transition(g.sun_lit.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    list->ResourceBarrier(1, &lit);
+    run(4, 11, 1);
+    std::swap(lit.Transition.StateBefore, lit.Transition.StateAfter);
+    list->ResourceBarrier(1, &lit);
+    return true;   // (the caller marks EyeMirrorClean)
 }
 
 // Ray tracing's reflections smoothed by our own grain remover (GenerationMirrors), after the reflection pass wrote their
@@ -3532,9 +3992,9 @@ HRESULT Helper::open_generation(const Generation &g, Opened &out, unsigned view)
         // their views after the ray passes' tables (empty views without them: the true picture's program names the last).
         if ((g.before & 2) && out.sun_lit && out.sun_views.first != UINT32_MAX && out.before && traced_pso_ && out.sun_lamps &&
             !(picture(DXGI_FORMAT_R16G16B16A16_FLOAT, g.render_width, g.render_height, out.trace_colour) &&
-              picture(DXGI_FORMAT_R8G8B8A8_UNORM, g.render_width, g.render_height, out.trace_albedo) &&
+              picture(kTraceAlbedo, g.render_width, g.render_height, out.trace_albedo) &&
               picture(DXGI_FORMAT_R16G16B16A16_FLOAT, g.render_width, g.render_height, out.trace_normal) &&
-              picture(DXGI_FORMAT_R8G8B8A8_UNORM, g.render_width, g.render_height, out.trace_specular) &&
+              picture(kTraceSpecular, g.render_width, g.render_height, out.trace_specular) &&
               picture(DXGI_FORMAT_R16_FLOAT, g.render_width, g.render_height, out.trace_far) &&
               picture(DXGI_FORMAT_R16G16B16A16_FLOAT, g.render_width, g.render_height, out.trace_under)))
             out.trace_colour.Reset(), out.trace_albedo.Reset(), out.trace_normal.Reset(), out.trace_specular.Reset(), out.trace_far.Reset(),
@@ -3580,7 +4040,7 @@ HRESULT Helper::open_generation(const Generation &g, Opened &out, unsigned view)
                 dev_->CreateUnorderedAccessView(written[i], nullptr, &uv, at);
             }
         }
-        // Our own grain remover's pictures and table, where path tracing runs before FSR (all or none); or, for ray tracing's
+        // Our own grain remover's pictures and table, where path tracing runs before FSR or before DLSS by the player's choice (own_remover; all or none); or, for ray tracing's
         // reflections (GenerationMirrors, no path tracing), the mirror light's alone and the normal the reflection pass
         // writes beside it (the matte light's history and moments, and AMD's view distance, none: views of nothing).
         const bool mirror_light_only = !(g.before & 2) && (g.before & GenerationMirrors) && clean_pso_[5] && out.sun_lit &&
@@ -3588,7 +4048,7 @@ HRESULT Helper::open_generation(const Generation &g, Opened &out, unsigned view)
         if (mirror_light_only && FAILED(make_picture(dev_.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT, g.render_width, g.render_height,
                                                      D3D12_RESOURCE_STATE_UNORDERED_ACCESS, out.trace_normal)))
             out.trace_normal.Reset();
-        if ((out.trace_colour && clean_pso_[3] && (g.before & 2) && generation_upscaler(g) == UpscalerFsr) || (mirror_light_only && out.trace_normal)) {
+        if ((out.trace_colour && clean_pso_[3] && (g.before & 2) && (generation_upscaler(g) == UpscalerFsr || own_remover(g))) || (mirror_light_only && out.trace_normal)) {
             const DXGI_FORMAT kept[14] = {DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R16G16_FLOAT,
                                           DXGI_FORMAT_R16G16_FLOAT, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R16G16B16A16_FLOAT,
                                           DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R32_FLOAT,
@@ -3607,8 +4067,8 @@ HRESULT Helper::open_generation(const Generation &g, Opened &out, unsigned view)
                 D3D12_CPU_DESCRIPTOR_HANDLE at = out.clean_heap->GetCPUDescriptorHandleForHeapStart();
                 ID3D12Resource *read[9] = {out.trace_under.Get(), out.trace_colour.Get(), out.trace_albedo.Get(), out.trace_specular.Get(),
                                            out.trace_normal.Get(), out.depth.Get(), out.motion.Get(), out.colour.Get(), out.before.Get()};
-                const DXGI_FORMAT read_format[9] = {DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R8G8B8A8_UNORM,
-                                                    DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R32_FLOAT,
+                const DXGI_FORMAT read_format[9] = {DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R16G16B16A16_FLOAT, kTraceAlbedo,
+                                                    kTraceSpecular, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R32_FLOAT,
                                                     DXGI_FORMAT_R16G16_FLOAT, DXGI_FORMAT(g.colour_format), DXGI_FORMAT(g.colour_format)};
                 for (unsigned i = 0; i < 9; ++i, at.ptr += srv_size_) {
                     const D3D12_SHADER_RESOURCE_VIEW_DESC sv = plain_view(read_format[i]);
@@ -3640,7 +4100,7 @@ HRESULT Helper::open_generation(const Generation &g, Opened &out, unsigned view)
             D3D12_UNORDERED_ACCESS_VIEW_DESC uv{};
             uv.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
             for (unsigned i = 0; i < 7; ++i, h.ptr += srv_size_) {
-                uv.Format = i == 4 ? DXGI_FORMAT_R16_FLOAT : i == 1 || i == 3 ? DXGI_FORMAT_R8G8B8A8_UNORM : DXGI_FORMAT_R16G16B16A16_FLOAT;
+                uv.Format = i == 4 ? DXGI_FORMAT_R16_FLOAT : i == 1 ? kTraceAlbedo : i == 3 ? kTraceSpecular : DXGI_FORMAT_R16G16B16A16_FLOAT;
                 dev_->CreateUnorderedAccessView(traced[i], nullptr, &uv, h);   // (those not made: views of nothing)
             }
             const D3D12_SHADER_RESOURCE_VIEW_DESC sv = plain_view(DXGI_FORMAT(g.colour_format));
@@ -3813,7 +4273,7 @@ HRESULT Helper::open_generation(const Generation &g, Opened &out, unsigned view)
     // Path tracing wanted on these pictures (Generation::before): Ray Reconstruction made for them now (each view its own),
     // before the generation is acknowledged; not wanted: its feature goes (its video memory with it).
     if (SUCCEEDED(hr) && view < 2) {
-        if ((g.before & 2) && generation_upscaler(g) != UpscalerFsr && out.trace_colour && out.sr_out)
+        if ((g.before & 2) && generation_upscaler(g) != UpscalerFsr && !own_remover(g) && out.trace_colour && out.sr_out)
             open_rr(g, (g.before >> 4) & 3, view);
         else if (rr_[view].ready()) {
             if (!wait_own(fence_value_))
@@ -3822,8 +4282,8 @@ HRESULT Helper::open_generation(const Generation &g, Opened &out, unsigned view)
             rr_missed_[view] = true;
             InterlockedExchange(&c_->traced_state, PartOff);
             if (log())
-                fprintf(log_, "rr: Ray Reconstruction let go (path tracing is off on these pictures, or FSR upscales them)\n"), fflush(log_);
-        } else if ((g.before & 2) && generation_upscaler(g) != UpscalerFsr) {   // (today's light: the renderer is told)
+                fprintf(log_, "rr: Ray Reconstruction let go (path tracing is off on these pictures, or our own grain remover runs there)\n"), fflush(log_);
+        } else if ((g.before & 2) && generation_upscaler(g) != UpscalerFsr && !own_remover(g)) {   // (today's light: the renderer is told)
             InterlockedExchange(&c_->traced_result, LONG(E_OUTOFMEMORY));
             InterlockedExchange(&c_->traced_state, PartFailed);
             if (log())
@@ -3832,16 +4292,19 @@ HRESULT Helper::open_generation(const Generation &g, Opened &out, unsigned view)
     }
 #endif
 #ifdef XI12_SUN
-    // Path tracing before FSR: our own grain remover, its pictures made above (the renderer's state, as Ray
-    // Reconstruction's).
-    if (SUCCEEDED(hr) && view < 2 && (g.before & 2) && generation_upscaler(g) == UpscalerFsr) {
-        InterlockedExchange(&c_->traced_result, out.clean_heap ? 0 : LONG(E_OUTOFMEMORY));
-        InterlockedExchange(&c_->traced_state, out.clean_heap ? PartReady : PartFailed);
+    // Path tracing before FSR, or before DLSS by the player's choice: our own grain remover, its pictures made above (the
+    // renderer's state, as Ray Reconstruction's).
+    if (SUCCEEDED(hr) && view < 2 && (g.before & 2) && (generation_upscaler(g) == UpscalerFsr || own_remover(g))) {
+        if (own_remover(g))
+            open_own(out);
+        const bool made = out.clean_heap || out.own_heap;
+        InterlockedExchange(&c_->traced_result, made ? 0 : LONG(E_OUTOFMEMORY));
+        InterlockedExchange(&c_->traced_state, made ? PartReady : PartFailed);
         if (log())
-            fprintf(log_, "traced: our own grain remover %s%s, %ux%u, then FSR to %ux%u\n",
-                    out.clean_heap ? "made" : !clean_pso_[3] ? "unavailable on this card" : !out.trace_colour ? "not made: no path tracing pictures here" : "not made: no room for its pictures",
+            fprintf(log_, "traced: our own grain remover %s%s, %ux%u, then %s to %ux%u\n",
+                    made ? "made" : !clean_pso_[3] ? "unavailable on this card" : !out.trace_colour ? "not made: no path tracing pictures here" : "not made: no room for its pictures",
                     g.views == 2 ? (view ? " for the right eye" : " for the left eye") : "", g.render_width, g.render_height,
-                    g.result_width, g.result_height),
+                    own_remover(g) ? "DLSS" : "FSR", g.result_width, g.result_height),
                 fflush(log_);
     }
 #ifdef XI12_FFX_REGEN
@@ -3918,6 +4381,7 @@ bool Helper::generations() {
     // The parts these pictures ask for that are not open yet, now, before they are acknowledged (no hand-off waits on it).
 #ifdef XI12_SUN
     open_parts(g.sun != 0, (g.before & GenerationBounce) != 0, (g.before & (2 | GenerationMirrors)) != 0, (g.before & GenerationViews) != 0);
+    open_weather(g.result_format);   // (local zonecull weather)
     if (between_pq(g.before) && !pq_tried_)
         open_pq();
     if ((g.before & GenerationMirrors) && !mirror_tried_ && bounce_pso_)   // (on bounce light's root, as path tracing)
@@ -4083,7 +4547,7 @@ bool Helper::record(Opened &g, const Slot *slot, uint32_t width, uint32_t height
     if (slot)
         scene_.want_maps(map_sun_pso_ && (!sun_pso_ || slot->sun_maps));
     const auto meters = std::make_tuple(bounce_epoch_, bounce_spacing_, bounce_lit_, bounce_wiped_, bounce_arrived_, bounce_turn_,
-                                        bounce_casters_, bounce_settle_);   // (put back for a retry below)
+                                        bounce_casters_, bounce_settle_, bounce_turns_);   // (put back for a retry below)
     bounce_done = slot && slot->bounce && bounce_pass(list, *slot, r);
 #endif
     bool sr_wanted = false, sr_done = false, viewed = false, sun_done = false;
@@ -4153,7 +4617,8 @@ bool Helper::record(Opened &g, const Slot *slot, uint32_t width, uint32_t height
 #ifdef XI12_SUN
             // The spoiled list's meters never ran: the copy measures the same rows, not the next ones.
             std::tie(bounce_epoch_, bounce_spacing_, bounce_lit_, bounce_wiped_, bounce_arrived_, bounce_turn_, bounce_casters_,
-                     bounce_settle_) = meters;
+                     bounce_settle_, bounce_turns_) = meters;
+            rain_epoch_ = UINT64_MAX;   // (local zonecull weather: nor its rain map's rows)
 #endif
             Slot copy = *slot;
             copy.mode = ModeCopy;
@@ -4205,36 +4670,46 @@ void Helper::view_job(ID3D12GraphicsCommandList2 *list, Opened &g, const Slot *s
     bool traced = false;
     bool cleaned = false;   // path tracing's picture made by our own grain remover (FSR then upscales it as the game's)
 #ifdef XI12_SUN
+    if (slot && !v)   // (local zonecull weather)
+        rain_map(list, *slot, r, bounce_done);
     // Path tracing (the flat view or each eye, no check view): its own pass in the sun pass's place, where this view's Ray
     // Reconstruction (or, before FSR, our own grain remover and FSR) is ready for these pictures and the job's meters ran;
     // else today's light.
-    const bool fsr = generation_upscaler(g.desc) == UpscalerFsr;
+    const bool own = generation_upscaler(g.desc) == UpscalerFsr || own_remover(g.desc);   // (our remover, not Ray Reconstruction)
+    unsigned remover = 0;
     const bool asked = slot && slot->traced && !slot->sun_view && !slot->bounce_view && bounce_done && slot->sr && slot->sun &&
                        g.desc.sun && g.sr_out;
-    if (slot && slot->traced && fsr) {
+    if (slot && slot->traced && own) {
         Upscaler *up = up_[v];
-        if (asked && g.clean_heap && up && up->fits(g.desc)) {
-            traced = traced_pass(list, g, *slot, width, height, r);
-            cleaned = traced && clean_pass(list, g, *slot, slot->reset != 0 || viewed_before_[v] || clean_missed_[v]);
-            if (cleaned)   // ground mist and light shafts over its picture, before FSR (as the sun pass's `compose` does)
-                traced_air(list, g, *slot, width, height, r, g.soft_heap.Get(), g.sun_lit.Get());
+        if (asked && (g.clean_heap || g.own_heap) && up && up->fits(g.desc)) {
+            const bool parts = own_ready(g, *slot);
+            remover = parts ? 2 : 1;
+            const bool afresh = slot->reset != 0 || viewed_before_[v] || clean_ran_[v] != remover;
+            traced = traced_pass(list, g, *slot, width, height, r, parts);
+            cleaned = traced && (parts ? own_pass(list, g, *slot, afresh, r) : clean_pass(list, g, *slot, afresh, r));
+            if (cleaned) {   // ground mist and light shafts over its picture, before the upscaler (as the sun pass's `compose` does)
+                mark(list, r, eye + EyeMirrorClean);
+                if (traced_air(list, g, *slot, width, height, r, g.soft_heap.Get(), g.sun_lit.Get()))
+                    mark(list, r, eye + EyeAir);
+            }
             traced = cleaned;   // (traced but not filtered: today's light this frame, never Ray Reconstruction's branch)
         } else
-            traced_said(!g.clean_heap ? "waiting: our own grain remover is not made for these pictures" :
-                        !up || !up->fits(g.desc) ? "waiting: FSR is not made for these pictures" :
-                        !bounce_done ? "waiting: the light meters did not run" : "waiting: a check view, or no FSR or sun in this job", *slot);
+            traced_said(!g.clean_heap && !g.own_heap ? "waiting: our own grain remover is not made for these pictures" :
+                        !up || !up->fits(g.desc) ? "waiting: the upscaler is not made for these pictures" :
+                        !bounce_done ? "waiting: the light meters did not run" : "waiting: a check view, or no upscaler or sun in this job", *slot);
     }
-    clean_missed_[v] = !cleaned;
+    clean_ran_[v] = cleaned ? remover : 0;
 #ifdef XI12_NGX
     Rr &rr = rr_[v];
-    if (!fsr && asked && rr.ready() && rr.mode() == g.desc.dlss && rr.render_width() == g.desc.render_width &&
+    if (!own && asked && rr.ready() && rr.mode() == g.desc.dlss && rr.render_width() == g.desc.render_width &&
         rr.render_height() == g.desc.render_height && rr.output_width() == g.desc.result_width &&
         rr.output_height() == g.desc.result_height) {
-        traced = traced_pass(list, g, *slot, width, height, r);
+        traced = traced_pass(list, g, *slot, width, height, r, false);
         if (traced)   // ground mist and light shafts over the traced picture, after the game's effects, before Ray Reconstruction
-            traced_air(list, g, *slot, width, height, r, g.air_heap.Get(), g.trace_colour.Get());
+            if (traced_air(list, g, *slot, width, height, r, g.air_heap.Get(), g.trace_colour.Get()))
+                mark(list, r, eye + EyeAir);
     }
-    else if (!fsr && slot && slot->traced)
+    else if (!own && slot && slot->traced)
         traced_said(!rr.ready() ? "waiting: Ray Reconstruction is not made for these pictures" : !bounce_done ? "waiting: the light meters did not run" :
                     "waiting: a check view, or no DLSS or sun in this job", *slot);
 #endif
@@ -4354,6 +4829,10 @@ void Helper::view_job(ID3D12GraphicsCommandList2 *list, Opened &g, const Slot *s
         direct_done = direct && sr_done;
     }
     if (direct_done) {   // (no final pass)
+#ifdef XI12_SUN
+        if (slot && !v && !viewed && !held)   // (local zonecull weather; a held picture has it already)
+            weather_pass(list, g, *slot, width, height, r);
+#endif
 #ifdef XI12_NGX
         if (slot && !v && !viewed && !held)   // DLSS 5 on DLSS's own result (a held picture has it already)
             nr_job(list, g, *slot, r);
@@ -4374,6 +4853,10 @@ void Helper::view_job(ID3D12GraphicsCommandList2 *list, Opened &g, const Slot *s
         list->Dispatch((out_w + 7) / 8, (out_h + 7) / 8, 1);
         ended(eye + EyeFinal);   // (stamped after the next barrier: the right eye's first, or the job's end)
     }
+#ifdef XI12_SUN
+    if (slot && !v && !viewed)   // (local zonecull weather)
+        weather_pass(list, g, *slot, width, height, r);
+#endif
 #ifdef XI12_NGX
     if (slot && !v && !viewed)   // DLSS 5 on the finished result (never on a check view)
         nr_job(list, g, *slot, r);
@@ -4531,7 +5014,7 @@ bool Helper::time_dump() const {
         {"sun_rays_ms", EyeSunRays}, {"sun_soft_ms", EyeSunSoft}, {"lamp_rays_ms", EyeLampRays}, {"lamp_soft_ms", EyeLampSoft},
         {"ao_filter_ms", EyeAoFilter}, {"compose_ms", EyeCompose},
         {"dlss_ms", EyeDlssEnd}, {"final_ms", EyeFinal}};
-    unsigned points[sizeof world / sizeof *world + 2 * (sizeof each / sizeof *each) + 1 + 2 * 6], columns = 0;
+    unsigned points[sizeof world / sizeof *world + 2 * (sizeof each / sizeof *each) + 1 + 2 * 8], columns = 0;
     fputs("n,eyes,job_ms", f);
     for (const auto &w : world)
         fprintf(f, ",%s", w.name), points[columns++] = w.point;
@@ -4541,7 +5024,8 @@ bool Helper::time_dump() const {
     fputs(",between_ms", f), points[columns++] = TimeBetween;   // (frame generation's evaluate, after the final)
     static const struct { const char *name; unsigned point; } later[] = {   // (added after: ray tracing's reflections)
         {"mirrors_ms", EyeMirrors}, {"mirror_clean_ms", EyeMirrorClean}, {"air_ms", EyeAir},
-        {"mirror_gather_ms", EyeMirrorGather}, {"mirror_spread_ms", EyeMirrorSpread}, {"dlss5_ms", EyeNr}};
+        {"mirror_gather_ms", EyeMirrorGather}, {"mirror_spread_ms", EyeMirrorSpread}, {"dlss5_ms", EyeNr},
+        {"weather_map_ms", EyeRainMap}, {"weather_post_ms", EyeWeather}};   // (local zonecull weather)
     for (unsigned e = 0; e < 2; ++e)
         for (const auto &c : later)
             fprintf(f, ",%s_%u", c.name, e), points[columns++] = TimeEye + e * kEyePoints + c.point;

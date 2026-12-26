@@ -3,12 +3,15 @@
 #include "xi.hpp"
 #include "pipeline.hpp"
 #include "rt_assets.hpp"
+#include "zc_crew.hpp"
 #include "look_motion.hpp"
 #include "look_settings.hpp"
 #include <d3dcompiler.h>
 #include <algorithm>
+#include <unordered_map>
 #include <cfloat>
 #include <cstddef>
+#include <emmintrin.h>
 
 namespace xi12::native {
 using namespace DirectX;
@@ -206,6 +209,9 @@ Vertex vs_main(Input v) {
 // `own_bump`: a bump piece's normal in the game's tangent frame from the material maps (w 1; ps_sun_own), in place of the
 // game's own bump map (w 0). `lit_n`: the normal the meters are asked with, bent by the piece's relief (ps_sun_own's
 // rn; 0: the smooth one). `met_light`: the meters' light as read here (0: not read), for relief_marked.
+// (local zonecull) `sun_less`: what the least light raised this pixel by over the share of it the sun adds to (least.w), taken
+// off the sun's or moon's share: sunlit ground is as the default minimum brightness has it, shade keeps the raised light.
+static float3 sun_less=0;
 float4 shade(Vertex v,float visibility,out float3 shadowed,float3 added,bool cutout,float4 own_bump,float3 lit_n,out float3 met_light) {
  // A surface with no texture shows its painted colour, as Direct3D passes the colour on through a stage with none bound
  // (device.cpp's rule): half white against the doubling below (2*texel.rgb); its alpha stays whole, as before.
@@ -225,6 +231,7 @@ float4 shade(Vertex v,float visibility,out float3 shadowed,float3 added,bool cut
   alone=met.rgb*bounce.y;
   const float3 held=steady.w>0 ? lerp(1,steady.rgb,bounce_closed(met,sky,steady.w)) : 1;   // (closed in: the day's light, not the hour's)
   swap=(max(alone,held*max(met.a*bounce.z*ambient.rgb,least.rgb))-met.a*ambient.rgb)*v.color.rgb;
+  sun_less=(max(alone,held*max(met.a*bounce.z*ambient.rgb,least.rgb))-max(alone,held*max(met.a*bounce.z*ambient.rgb,least.rgb*least.w)))*v.color.rgb;
   if(closed.x>0) inside=bounce_closed(met,sky,closed.x);
   if(closed.w>0) no_sky=bounce_closed(met,sky,closed.w);
  }
@@ -233,11 +240,11 @@ float4 shade(Vertex v,float visibility,out float3 shadowed,float3 added,bool cut
   float3 n=normal_map.Sample(sampler1,v.uv).xyz*2-1;
   if(own_bump.w>.5) n=own_bump.xyz;
   const float3 lit=v.direct*saturate(dot(n,v.tangent_light*2-1));
-  rgb=2*texel.rgb*(lit*visibility+v.indirect+added+swap);
+  rgb=2*texel.rgb*((own_view.w>.5 ? lit*visibility+max(added-sun_less,0) : max(lit*visibility+added-sun_less,0))+v.indirect+swap);
   if(own_view.w>.5) rgb0=2*texel.rgb*(lit+v.indirect+swap);
   kept=2*texel.rgb*(lit*lerp(1,closed.y,shadow_flags.z)+v.kept);
  } else {
-  rgb=2*texel.rgb*saturate(lerp(v.indirect,v.direct,visibility)+added+swap);
+  rgb=2*texel.rgb*saturate(v.indirect+(own_view.w>.5 ? (v.direct-v.indirect)*visibility+max(added-sun_less,0) : max((v.direct-v.indirect)*visibility+added-sun_less,0))+swap);
   kept=2*texel.rgb*saturate(v.kept);
  }
  [branch] if(inside>0) { rgb=lerp(rgb,kept,inside); rgb0=lerp(rgb0,kept,inside); }
@@ -476,7 +483,7 @@ OwnOut ps_sun_own(OwnVertex o) {
   float4 texel=(!bump && material.z<.5) ? float4(.5,.5,.5,1) : base_map.Sample(sampler0,v.uv);
   const float3 alone=adds ? saturate(added) : !receives ? 0 : bump ? v.direct*saturate(dot(m,v.tangent_light*2-1))*visibility :
                      own_view.y>.5 ? saturate(v.color.rgb*cs*max(fndl,0)) : saturate(o.sun)*soft*relief;
-  r.term.rgb=saturate(v.fog)*saturate(2*texel.rgb*alone);
+  r.term.rgb=saturate(v.fog)*saturate(2*texel.rgb*max(alone-sun_less,0));
  }
  r.depth=o.v.p.z;
  // ... and its finish for path tracing's shine, in the lowest 4 bits of each half of the true face (a 2 048th of its
@@ -592,6 +599,12 @@ struct Constants {
 };
 static_assert(offsetof(Constants,bounce)%16==0 && sizeof(Constants)%16==0,"the shader's Object block");
 XMFLOAT4 unpack_color(DWORD value) { return {float((value>>16)&255)/255,float((value>>8)&255)/255,float(value&255)/255,float(value>>24)/255}; }
+// (local zonecull p2) A draw's constants into the upload ring with streaming stores (the same bytes; no read of the
+// ring's lines first). The caller fences once after its last.
+inline void zc_stream_copy(void *dst,const void *src,size_t bytes) {
+    auto *d=static_cast<__m128i *>(dst); auto *s=static_cast<const __m128i *>(src);
+    for(size_t i=0;i<bytes/16;++i) _mm_stream_si128(d+i,_mm_loadu_si128(s+i));
+}
 
 }
 bool SceneryRenderer::pipeline() {
@@ -640,7 +653,7 @@ bool SceneryRenderer::pipeline() {
     }
     return SUCCEEDED(r_->dev->CreateRootSignature(0,blob->GetBufferPointer(),blob->GetBufferSize(),IID_PPV_ARGS(&root_)));
 }
-ID3D12PipelineState *SceneryRenderer::state(DXGI_FORMAT color,DXGI_FORMAT depth,const ScenerySurface &surface,bool reverse_cull,unsigned bias,bool rigid,bool ours,bool layer) {
+ID3D12PipelineState *SceneryRenderer::state(DXGI_FORMAT color,DXGI_FORMAT depth,const ScenerySurface &surface,bool reverse_cull,unsigned bias,bool rigid,bool ours,bool layer,PsoMemo *memo) {
     const unsigned cull=surface.two_sided ? D3D12_CULL_MODE_NONE : reverse_cull ? D3D12_CULL_MODE_FRONT : D3D12_CULL_MODE_BACK;
     const bool sun=sun_;   // the ray-traced sun's two targets beside the colour
     const bool own=sun && sun_own_;   // our own sun light: its surface as a fourth target, for every draw of the pass
@@ -650,7 +663,13 @@ ID3D12PipelineState *SceneryRenderer::state(DXGI_FORMAT color,DXGI_FORMAT depth,
     const bool wire=wireframe_;   // Ashita's /fillmode
     layer=layer && ours && surface.blend && !rigid;   // a ground layer's surface draw: the surface target alone
     const uint64_t key=unsigned(color)|(uint64_t(unsigned(depth))<<16)|(uint64_t(cull)<<32)|(uint64_t(surface.blend)<<36)|(uint64_t(bias)<<40)|(uint64_t(rigid)<<49)|(uint64_t(sun)<<50)|(uint64_t(own)<<51)|(uint64_t(ours)<<52)|(uint64_t(lamps)<<53)|(uint64_t(paint)<<54)|(uint64_t(wire)<<55)|(uint64_t(layer)<<56);
-    auto found=pipelines_.find(key); if(found!=pipelines_.end()) return found->second.Get();
+    const unsigned memo_at=unsigned((key>>32)^(key>>37)^(key>>43)^(key>>52))&31;
+    if(memo && memo->key[memo_at]==key) return memo->pso[memo_at];
+    {
+        std::shared_lock<std::shared_mutex> lock(pipelines_lock_);
+        auto found=pipelines_.find(key);
+        if(found!=pipelines_.end()) { if(memo) { memo->key[memo_at]=key; memo->pso[memo_at]=found->second.Get(); } return found->second.Get(); }
+    }
     D3D12_GRAPHICS_PIPELINE_STATE_DESC p{};
     p.pRootSignature=root_.Get(); p.VS={vs_->GetBufferPointer(),vs_->GetBufferSize()}; p.PS={ps_->GetBufferPointer(),ps_->GetBufferSize()};
     // Stream 1 is the whole vertex (upload); these offsets and look_motion.cpp's COLOR/TEXCOORD follow SceneryVertex.
@@ -714,6 +733,7 @@ ID3D12PipelineState *SceneryRenderer::state(DXGI_FORMAT color,DXGI_FORMAT depth,
     if(const HRESULT built=r_->dev->CreateGraphicsPipelineState(&p,IID_PPV_ARGS(&result));FAILED(built))
         log("native: scenery: a pipeline could not be built (error 0x%08x, key 0x%llx): the draws that need it are left out, and it is not tried again",
             unsigned(built),static_cast<unsigned long long>(key));
+    std::unique_lock<std::shared_mutex> lock(pipelines_lock_);   // (made by the other part meanwhile: that one stays)
     return pipelines_.emplace(key,std::move(result)).first->second.Get();
 }
 const SceneryRenderer::AssetBuffers *SceneryRenderer::upload(const std::shared_ptr<SceneryAsset> &asset) {
@@ -901,7 +921,9 @@ const std::vector<SceneryRenderer::Draw> &SceneryRenderer::select(const SceneReg
 #endif
         const float x=o.origin.x-eye.x,y=o.origin.y-eye.y,z=o.origin.z-eye.z;
         for(unsigned s=0;s<asset->surfaces.size();++s) {
-            (asset->surfaces[s].blend && o.family!=SceneFamily::Transport?blend:opaque).push_back({&o,asset.get(),&buffers->surfaces[s],s,pose,x*x+y*y+z*z});
+            const bool through=asset->surfaces[s].blend;
+            auto &list=through && o.family!=SceneFamily::Transport?blend:opaque;
+            list.push_back({&o,asset.get(),&buffers->surfaces[s],s,pose,x*x+y*y+z*z}); list.back().blend=through;
         }
     };
     scene.for_each_candidate(eye,scene.view_radius(),&vp,0,visit);
@@ -950,6 +972,18 @@ void SceneryRenderer::dump_views(FILE *file) const {
 #endif
 void SceneryRenderer::shutdown() {
     if(!r_) return;
+    join();   // (local zonecull w2: the worker's list goes with the next submission; then the thread ends)
+    if(job_thread_) {
+        InterlockedExchange(&job_quit_,1); InterlockedIncrement(&job_seq_); WakeByAddressSingle(const_cast<LONG *>(&job_seq_));
+        WaitForSingleObject(job_thread_,2000); CloseHandle(job_thread_); job_thread_=nullptr;
+        log("zonecull: w2 scenery worker stopped");
+    }
+    if(job_thread2_) {   // (local zonecull wx19)
+        InterlockedIncrement(&job_seq2_); WakeByAddressSingle(const_cast<LONG *>(&job_seq2_));
+        WaitForSingleObject(job_thread2_,2000); CloseHandle(job_thread2_); job_thread2_=nullptr;
+    }
+    zc_crew.stop();   // (wx48)
+    delete job_motion_draws_; job_motion_draws_=nullptr; delete job_motion_draws2_; job_motion_draws2_=nullptr;
     materials_.close(*r_);
     map_release(water_tex_); map_release(sheets_tex_); map_release(inside_tex_);
     material_grids_.destroy(device_);
@@ -957,7 +991,502 @@ void SceneryRenderer::shutdown() {
     assets_.clear(); for(auto &[key,p]:pipelines_) r_->release_later(p.Detach()); pipelines_.clear();
     r_->release_later(root_.Detach()); vs_.Reset(); ps_.Reset(); own_vs_.Reset(); own_ps_.Reset(); layer_ps_.Reset(); pipeline_attempted_ = false; uploaded_epoch_ = UINT64_MAX;
 }
-bool SceneryRenderer::render(const SceneRegistry &scene,Image &color,Image &depth,const XMFLOAT4X4 &vp,const XMFLOAT3 &eye,const ZoneLight *light,const XMFLOAT4X4 &view,const LookShift &shift) {
+
+// (local zonecull: occlusion census) On a request (zc-occ.flag beside d3d8.dll, read once per 30 frames by
+// hitch_frame_end), the main view's depth right after our scenery pass is copied out, and once the GPU is past the copy
+// each selected piece's screen box (its selected level's bounds, nearest corner depth) is tested against it: hidden at
+// full resolution, and against 16 and 64 pixel tiles' farthest depth (what a coarse depth pyramid could prove). Logged.
+int zc_occ_request = 0;
+namespace {
+struct ZcOccItem { float x0,y0,x1,y1,zmin; bool close_in; unsigned surfaces,blend; bool culls=false; unsigned family=0; };
+struct ZcOccPending {
+    Microsoft::WRL::ComPtr<ID3D12Resource> rb; uint64_t fence=0; D3D12_PLACED_SUBRESOURCE_FOOTPRINT fp{}; UINT rows=0;
+    unsigned kind=0,width=0,height=0,draws=0; uint64_t frame=0; uint32_t list=0; bool lists=false; XMFLOAT3 eye{};
+    std::vector<ZcOccItem> items; bool waiting=false;
+};
+ZcOccPending zc_occ;
+template<class D> void zc_occ_begin(Renderer &r,Image &depth,unsigned width,unsigned height,const std::vector<D> &draws,
+                  const XMFLOAT4X4 &vp,const XMFLOAT3 &eye,const SceneRegistry &scene) {
+    const auto rd=depth.res->GetDesc();
+    if(rd.SampleDesc.Count>1) { log("zonecull: occlusion census: depth is multisampled (%u), skipped",rd.SampleDesc.Count); return; }
+    auto &p=zc_occ; p={};
+    UINT64 row_bytes=0,total=0;
+    r.dev->GetCopyableFootprints(&rd,0,1,0,&p.fp,&p.rows,&row_bytes,&total);
+    D3D12_HEAP_PROPERTIES heap{}; heap.Type=D3D12_HEAP_TYPE_READBACK;
+    D3D12_RESOURCE_DESC b{}; b.Dimension=D3D12_RESOURCE_DIMENSION_BUFFER; b.Width=total; b.Height=1; b.DepthOrArraySize=1; b.MipLevels=1;
+    b.SampleDesc.Count=1; b.Layout=D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+    if(FAILED(r.dev->CreateCommittedResource(&heap,D3D12_HEAP_FLAG_NONE,&b,D3D12_RESOURCE_STATE_COPY_DEST,nullptr,IID_PPV_ARGS(&p.rb)))) { log("zonecull: occlusion census: no readback buffer"); return; }
+    const auto df=format_info(depth.format).srv;
+    p.kind=df==DXGI_FORMAT_R32_FLOAT?1:df==DXGI_FORMAT_R16_UNORM?2:0;
+    p.width=width; p.height=height; p.draws=unsigned(draws.size()); p.frame=r.frame; p.eye=eye;
+    p.list=scene.view_main_list; p.lists=scene.view_has_lists;
+    // One item a piece (its draws follow each other in select's order only for solid ones: group by object).
+    std::unordered_map<const SceneObject *,size_t> at;
+    for(const auto &d:draws) {
+        auto found=at.find(d.object);
+        if(found==at.end()) {
+            ZcOccItem it{FLT_MAX,FLT_MAX,-FLT_MAX,-FLT_MAX,FLT_MAX,false,0,0};
+            it.family=unsigned(d.object->family); it.culls=!d.object->moving && (d.object->family==SceneFamily::Scenery || d.object->family==SceneFamily::Wind);
+            XMFLOAT4X4 clip; XMStoreFloat4x4(&clip,XMLoadFloat4x4(&d.object->world)*XMLoadFloat4x4(&vp));
+            const auto &bb=d.asset->bounds; const auto m=XMLoadFloat4x4(&clip);
+            for(unsigned i=0;i<8;++i) {
+                XMFLOAT4 q; XMStoreFloat4(&q,XMVector4Transform(XMVectorSet(i&1?bb.max.x:bb.min.x,i&2?bb.max.y:bb.min.y,i&4?bb.max.z:bb.min.z,1),m));
+                if(!(q.w>1e-4f)) { it.close_in=true; continue; }
+                const float x=(q.x/q.w*.5f+.5f)*float(width),y=(.5f-q.y/q.w*.5f)*float(height),z=q.z/q.w;
+                it.x0=(std::min)(it.x0,x); it.x1=(std::max)(it.x1,x); it.y0=(std::min)(it.y0,y); it.y1=(std::max)(it.y1,y); it.zmin=(std::min)(it.zmin,z);
+            }
+            if(it.zmin<0) it.close_in=true;
+            found=at.emplace(d.object,p.items.size()).first; p.items.push_back(it);
+        }
+        auto &it=p.items[found->second]; ++it.surfaces; it.blend+=d.asset->surfaces[d.surface].blend?1u:0u;
+    }
+    r.ensure_open();
+    const auto before=depth.state;
+    r.transition(depth.res,depth.state,D3D12_RESOURCE_STATE_COPY_SOURCE);
+    D3D12_TEXTURE_COPY_LOCATION to{},from{};
+    to.pResource=p.rb.Get(); to.Type=D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT; to.PlacedFootprint=p.fp; to.PlacedFootprint.Offset=0;
+    from.pResource=depth.res; from.Type=D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX; from.SubresourceIndex=0;
+    r.list->CopyTextureRegion(&to,0,0,0,&from,nullptr);
+    r.transition(depth.res,depth.state,before);
+    p.fence=r.pending_value(); p.waiting=true;
+}
+void zc_occ_finish(Renderer &r) {
+    auto &p=zc_occ;
+    if(!p.waiting || r.completed()<p.fence) return;
+    p.waiting=false;
+    const UINT W=(std::min)(p.width,p.fp.Footprint.Width),H=(std::min)(p.height,p.rows);
+    void *mapped=nullptr; const D3D12_RANGE range{0,SIZE_T(p.fp.Footprint.RowPitch)*p.rows},none{};
+    if(!W || !H || FAILED(p.rb->Map(0,&range,&mapped))) { log("zonecull: occlusion census: map failed"); p.rb.Reset(); return; }
+    std::vector<float> z(size_t(W)*H);
+    size_t sky=0; float lo=FLT_MAX,hi=-FLT_MAX;
+    for(UINT y=0;y<H;++y) {
+        const auto *row=static_cast<const uint8_t *>(mapped)+SIZE_T(p.fp.Footprint.RowPitch)*y;
+        for(UINT x=0;x<W;++x) {
+            float v;
+            if(p.kind==1) memcpy(&v,row+4*x,4);
+            else if(p.kind==2) { uint16_t u; memcpy(&u,row+2*x,2); v=float(u)/65535.f; }
+            else { uint32_t u; memcpy(&u,row+4*x,4); v=float(u&0xFFFFFFu)/16777215.f; }
+            z[size_t(y)*W+x]=v; sky+=v>=0.999999f; lo=(std::min)(lo,v); hi=(std::max)(hi,v);
+        }
+    }
+    p.rb->Unmap(0,&none); p.rb.Reset();
+    // Farthest depth over 16 and 64 pixel tiles.
+    const auto tiles=[&](UINT t,std::vector<float> &out,UINT &tw,UINT &th) {
+        tw=(W+t-1)/t; th=(H+t-1)/t; out.assign(size_t(tw)*th,0.f);
+        for(UINT y=0;y<H;++y) for(UINT x=0;x<W;++x) { float &m=out[size_t(y/t)*tw+x/t]; m=(std::max)(m,z[size_t(y)*W+x]); }
+    };
+    std::vector<float> t16,t64; UINT w16,h16,w64,h64; tiles(16,t16,w16,h16); tiles(64,t64,w64,h64);
+    const float eps=p.kind==2?2.f/65535.f:p.kind==1?1e-6f:2.f/16777215.f;
+    unsigned objects=0,hid[3]{},close_in=0,outside=0; unsigned surf=0,hs[3]{},blend=0,hb[3]{}; unsigned cull_s=0,skip_s=0,fam_s[5]{};
+    for(const auto &it:p.items) {
+        ++objects; surf+=it.surfaces; blend+=it.blend;
+        if(it.close_in) { ++close_in; continue; }
+        const int x0=(std::max)(0,int(std::floor(it.x0))-1),x1=(std::min)(int(W)-1,int(std::ceil(it.x1))+1);
+        const int y0=(std::max)(0,int(std::floor(it.y0))-1),y1=(std::min)(int(H)-1,int(std::ceil(it.y1))+1);
+        if(x0>x1 || y0>y1) { ++outside; continue; }
+        const float limit=it.zmin-eps;
+        bool full=true;
+        for(int y=y0;y<=y1 && full;++y) for(int x=x0;x<=x1;++x) if(z[size_t(y)*W+x]>=limit) { full=false; break; }
+        const auto tiled=[&](const std::vector<float> &t,UINT tw,UINT s) {
+            for(int y=y0/int(s);y<=y1/int(s);++y) for(int x=x0/int(s);x<=x1/int(s);++x) if(t[size_t(y)*tw+x]>=limit) return false;
+            return true;
+        };
+        const bool b16=full && tiled(t16,w16,16),b64=b16 && tiled(t64,w64,64);
+        const bool h[3]{full,b16,b64};
+        for(unsigned k=0;k<3;++k) if(h[k]) { ++hid[k]; hs[k]+=it.surfaces; hb[k]+=it.blend; }
+        if(full) { if(it.culls) cull_s+=it.surfaces; else { skip_s+=it.surfaces; fam_s[(std::min)(it.family,4u)]+=it.surfaces; } }
+    }
+    log("zonecull: occlusion census frame=%llu eye=%.1f,%.1f,%.1f list=%u lists=%d depth=%ux%u kind=%u sky=%.1f%% z=[%.6f,%.6f] "
+        "objects=%u close_in=%u outside=%u surfaces=%u (blend %u); hidden full-res: objects=%u surfaces=%u (blend %u) = %.1f%% of surfaces; "
+        "16px tiles: objects=%u surfaces=%u (%.1f%%); 64px tiles: objects=%u surfaces=%u (%.1f%%)",
+        p.frame,p.eye.x,p.eye.y,p.eye.z,p.list,int(p.lists),W,H,p.kind,100.0*double(sky)/double(size_t(W)*H),lo,hi,
+        objects,close_in,outside,surf,blend,hid[0],hs[0],hb[0],surf?100.0*hs[0]/surf:0.0,hid[1],hs[1],surf?100.0*hs[1]/surf:0.0,hid[2],hs[2],surf?100.0*hs[2]/surf:0.0);
+    log("zonecull: occlusion census: hidden full-res surfaces the culler may drop (static Scenery/Wind) %u, it leaves %u (by family: scenery/wind moving %u+%u, fixed %u, transport %u, actor %u)",
+        cull_s,skip_s,fam_s[0],fam_s[1],fam_s[2],fam_s[3],fam_s[4]);
+    (void)r;
+}
+}
+
+// (local zonecull: occlusion culling prototype) The main view's scenery depth, reduced on the GPU to the farthest depth
+// of each 16 x 16 pixel tile right after our scenery pass and read back 1-3 frames later. A solid or see-through piece
+// of the zone's static scenery whose box (its selected level's bounds, nearest corner) lies behind every tile it covers
+// in that older frame, seen from that frame's camera, is not drawn. Only while the camera has not moved or turned since
+// that frame (zone, size and camera checked), so nothing can appear late; the ray-traced scene, the selection's
+// records and the bounce reach are untouched (they come from select). zc-cull.off beside d3d8.dll (or zc-ab.off)
+// switches it off at the next 30th frame.
+int zc_cull_off = 0;
+int zc_cullmove_off = 0;   // (zc-cullmove.off beside d3d8.dll: only the still-camera culling, as c1c)
+int zc_orbit = 0;          // (TEST ONLY: zc-orbit.flag beside d3d8.dll moves our scenery camera along a scripted path)
+int zc_audit_request = 0;  // (zc-audit.flag beside d3d8.dll: every 30th frame one culling frame's culled pieces are checked)
+namespace {
+constexpr unsigned kZcTile=8;   // (pixels a side of a tile; c1b had 16)
+// Moving camera (c1d): the depth's frame is 1-3 frames old. A point P hidden from that frame's eye E behind scenery
+// whose nearest distance there is d stays hidden from an eye moved by t (|t| < d) as long as every ray within
+// asin(|t|/d) of E->P also ends in front of P: the segment from the new eye to P, seen from E, never strays further
+// from P's direction than that before it is nearer than any scenery there. So the box is tested in the OLD frame (turning
+// alone changes nothing) against tiles over its screen box widened by that angle (with the off-centre stretch of a flat
+// picture), the nearest scenery taken from the tiles' nearest depth over the widened box. What this cannot see: geometry
+// that was itself hidden in the old frame (a hole behind a pillar) may show through a sliver of new parallax.
+constexpr float kZcMoveMax=1.5f;     // (camera travel since the depth's frame, world units, above which nothing is culled)
+constexpr float kZcTurnCos=0.866f;   // (and turn: 30 degrees)
+struct ZcHizCount { uint64_t why[5]{}; float sample_d=0,sample_need=0,sample_zn=0; };   // (moving tests: outside the old picture, a tile not in front, scenery too near, not settled, culled)
+struct ZcHiz : ZcHizCount {
+    Microsoft::WRL::ComPtr<ID3D12RootSignature> root; Microsoft::WRL::ComPtr<ID3D12PipelineState> pso; bool failed=false,built=false;
+    UINT srv=UINT_MAX; Microsoft::WRL::ComPtr<ID3D12Resource> tiles; D3D12_RESOURCE_STATES tiles_state=D3D12_RESOURCE_STATE_COMMON; UINT64 tiles_bytes=0;
+    struct Slot { Microsoft::WRL::ComPtr<ID3D12Resource> rb; UINT64 bytes=0; uint64_t fence=0,epoch=0; bool used=false; XMFLOAT4X4 vp{},view{}; UINT w=0,h=0,tw=0,th=0; };
+    Slot slots[4]; unsigned next=0;
+    std::vector<float> z,zn; XMFLOAT4X4 vp{},view{}; UINT w=0,h=0,tw=0,th=0; uint64_t epoch=0,fence=0; bool valid=false;
+    XMFLOAT3 eye{}; float p11=1,p22=1,p33=1,p34=1,p43=0;   // (the depth's frame: its eye and projection)
+    // per frame
+    int mode=0; float t=0;   // (1 = same camera, 2 = moved by t)
+    bool active=false; uint64_t frames=0,culling_frames=0,draws=0,culled=0,tests=0; double test_ms=0;
+    uint64_t moving_frames=0,moving_draws=0,moving_culled=0; double moving_t=0;
+};
+ZcHiz zc_hiz;
+bool zc_hiz_build(Renderer &r) {
+    auto &h=zc_hiz; if(h.built) return !h.failed; h.built=true; h.failed=true;
+    static const char cs[]=R"(
+Texture2D<float> depth : register(t0);
+RWByteAddressBuffer tiles : register(u0);
+cbuffer C : register(b0) { uint width; uint height; uint tw; uint pad; };
+groupshared uint m;
+groupshared uint n;
+[numthreads(T,T,1)] void main(uint3 g : SV_GroupID, uint3 t : SV_GroupThreadID, uint gi : SV_GroupIndex) {
+  if (gi == 0) { m = 0; n = 0x7F7FFFFF; }
+  GroupMemoryBarrierWithGroupSync();
+  uint2 p = g.xy * T + t.xy;
+  bool inside = p.x < width && p.y < height;
+  float d = inside ? depth.Load(int3(p, 0)) : 0;
+  InterlockedMax(m, asuint(max(d, 0)));
+  if (inside) InterlockedMin(n, asuint(max(d, 0)));
+  GroupMemoryBarrierWithGroupSync();
+  if (gi == 0) tiles.Store2((g.y * tw + g.x) * 8, uint2(m, n));
+})";
+    Microsoft::WRL::ComPtr<ID3DBlob> code,error,sig;
+    char tile[8]; snprintf(tile,sizeof tile,"%u",kZcTile); const D3D_SHADER_MACRO defines[2]{{"T",tile},{nullptr,nullptr}};
+    if(FAILED(D3DCompile(cs,sizeof(cs)-1,"zonecull hiz",defines,nullptr,"main","cs_5_0",D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&code,&error))) {
+        log("zonecull: hiz shader: %s",error?static_cast<const char *>(error->GetBufferPointer()):"failed"); return false;
+    }
+    D3D12_DESCRIPTOR_RANGE range{D3D12_DESCRIPTOR_RANGE_TYPE_SRV,1,0,0,0};
+    D3D12_ROOT_PARAMETER p[3]{};
+    p[0].ParameterType=D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE; p[0].DescriptorTable={1,&range};
+    p[1].ParameterType=D3D12_ROOT_PARAMETER_TYPE_UAV;
+    p[2].ParameterType=D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS; p[2].Constants.Num32BitValues=4;
+    D3D12_ROOT_SIGNATURE_DESC rs{}; rs.NumParameters=3; rs.pParameters=p;
+    if(FAILED(D3D12SerializeRootSignature(&rs,D3D_ROOT_SIGNATURE_VERSION_1,&sig,&error)) ||
+       FAILED(r.dev->CreateRootSignature(0,sig->GetBufferPointer(),sig->GetBufferSize(),IID_PPV_ARGS(&h.root)))) { log("zonecull: hiz root signature failed"); return false; }
+    D3D12_COMPUTE_PIPELINE_STATE_DESC ps{}; ps.pRootSignature=h.root.Get(); ps.CS={code->GetBufferPointer(),code->GetBufferSize()};
+    if(FAILED(r.dev->CreateComputePipelineState(&ps,IID_PPV_ARGS(&h.pso)))) { log("zonecull: hiz pipeline failed"); return false; }
+    h.srv=r.srv_cpu.alloc(); if(h.srv==UINT_MAX) return false;
+    h.failed=false; log("zonecull: occlusion culling ready (%u px tiles, farthest and nearest; moving camera up to %.1f units)",kZcTile,kZcMoveMax);
+    return true;
+}
+bool zc_buffer(Renderer &r,UINT64 bytes,D3D12_HEAP_TYPE type,D3D12_RESOURCE_FLAGS flags,D3D12_RESOURCE_STATES state,Microsoft::WRL::ComPtr<ID3D12Resource> &out) {
+    D3D12_HEAP_PROPERTIES heap{}; heap.Type=type;
+    D3D12_RESOURCE_DESC b{}; b.Dimension=D3D12_RESOURCE_DIMENSION_BUFFER; b.Width=bytes; b.Height=1; b.DepthOrArraySize=1; b.MipLevels=1;
+    b.SampleDesc.Count=1; b.Layout=D3D12_TEXTURE_LAYOUT_ROW_MAJOR; b.Flags=flags;
+    return SUCCEEDED(r.dev->CreateCommittedResource(&heap,D3D12_HEAP_FLAG_NONE,&b,state,nullptr,IID_PPV_ARGS(&out)));
+}
+// The newest reduction the GPU has finished becomes the one tested against.
+void zc_hiz_collect(Renderer &r) {
+    auto &h=zc_hiz; const uint64_t done=r.completed(); ZcHiz::Slot *best=nullptr;
+    for(auto &s:h.slots) if(s.used && s.fence<=done && (!best || s.fence>best->fence)) best=&s;
+    if(!best || (h.valid && best->fence==h.fence)) return;
+    void *p=nullptr; const size_t n=size_t(best->tw)*best->th; const UINT64 bytes=UINT64(n)*8; const D3D12_RANGE range{0,SIZE_T(bytes)},none{};
+    if(FAILED(best->rb->Map(0,&range,&p))) return;
+    h.z.resize(n); h.zn.resize(n); const auto *u=static_cast<const float *>(p);
+    for(size_t i=0;i<n;++i) { h.z[i]=u[2*i]; h.zn[i]=u[2*i+1]; }
+    best->rb->Unmap(0,&none);
+    h.vp=best->vp; h.view=best->view; h.w=best->w; h.h=best->h; h.tw=best->tw; h.th=best->th; h.epoch=best->epoch; h.fence=best->fence; h.valid=true;
+    const XMMATRIX iv=XMMatrixInverse(nullptr,XMLoadFloat4x4(&h.view)); XMStoreFloat3(&h.eye,iv.r[3]);
+    XMFLOAT4X4 proj; XMStoreFloat4x4(&proj,iv*XMLoadFloat4x4(&h.vp)); h.p11=fabsf(proj._11); h.p22=fabsf(proj._22); h.p33=proj._33; h.p34=proj._34; h.p43=proj._43;
+    for(auto &s:h.slots) if(s.used && s.fence<=best->fence) s.used=false;   // (older finished ones are not wanted any more)
+}
+// After the main view's scenery: the reduction and its copy for a later frame.
+// (local zonecull w2) rec: on the scenery worker's list, with the depth's state at the split (its field is the game
+// thread's) and the job's submission as the slot's fence.
+void zc_hiz_record(Renderer &r,Image &depth,UINT w,UINT h_,const XMFLOAT4X4 &vp,const XMFLOAT4X4 &view,uint64_t epoch,ZcRec *rec=nullptr,
+                   D3D12_RESOURCE_STATES depth_state=D3D12_RESOURCE_STATE_COMMON) {
+    auto &h=zc_hiz;
+    if(!zc_hiz_build(r)) return;
+    if(depth.res->GetDesc().SampleDesc.Count>1) return;
+    ZcHiz::Slot *slot=nullptr; for(auto &s:h.slots) if(!s.used) { slot=&s; break; }
+    if(!slot) return;   // (all four still in flight)
+    const UINT tw=(w+kZcTile-1)/kZcTile,th=(h_+kZcTile-1)/kZcTile; const UINT64 bytes=UINT64(tw)*th*8;
+    if(h.tiles_bytes<bytes) {
+        if(h.tiles) r.release_later(h.tiles.Detach());
+        h.tiles_state=D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+        if(!zc_buffer(r,bytes,D3D12_HEAP_TYPE_DEFAULT,D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,h.tiles_state,h.tiles)) { h.failed=true; return; }
+        h.tiles_bytes=bytes;
+    }
+    if(slot->bytes<bytes) {
+        if(slot->rb) r.release_later(slot->rb.Detach());
+        if(!zc_buffer(r,bytes,D3D12_HEAP_TYPE_READBACK,D3D12_RESOURCE_FLAG_NONE,D3D12_RESOURCE_STATE_COPY_DEST,slot->rb)) return;
+        slot->bytes=bytes;
+    }
+    const auto df=format_info(depth.format).srv;
+    D3D12_SHADER_RESOURCE_VIEW_DESC v{}; v.Format=df; v.Shader4ComponentMapping=D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+    v.ViewDimension=D3D12_SRV_DIMENSION_TEXTURE2D; v.Texture2D.MipLevels=1;
+    r.dev->CreateShaderResourceView(depth.res,&v,r.srv_cpu.at(h.srv)); r.srv_cpu.touch(h.srv);
+    if(rec) {
+        auto *l=rec->list;
+        const auto bar=[&](ID3D12Resource *res,D3D12_RESOURCE_STATES from,D3D12_RESOURCE_STATES to) {
+            if(from==to) return;
+            D3D12_RESOURCE_BARRIER b{}; b.Type=D3D12_RESOURCE_BARRIER_TYPE_TRANSITION; b.Transition.pResource=res;
+            b.Transition.Subresource=D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES; b.Transition.StateBefore=from; b.Transition.StateAfter=to;
+            l->ResourceBarrier(1,&b);
+        };
+        bar(depth.res,depth_state,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        bar(h.tiles.Get(),h.tiles_state,D3D12_RESOURCE_STATE_UNORDERED_ACCESS); h.tiles_state=D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+        const D3D12_CPU_DESCRIPTOR_HANDLE table[1]{r.srv_cpu.at(h.srv)};
+        l->SetComputeRootSignature(h.root.Get()); l->SetPipelineState(h.pso.Get());
+        l->SetComputeRootDescriptorTable(0,r.zc_rec_srv_table(*rec,table,1));
+        l->SetComputeRootUnorderedAccessView(1,h.tiles->GetGPUVirtualAddress());
+        const UINT c[4]{w,h_,tw,0}; l->SetComputeRoot32BitConstants(2,4,c,0);
+        l->Dispatch(tw,th,1);
+        bar(h.tiles.Get(),h.tiles_state,D3D12_RESOURCE_STATE_COPY_SOURCE); h.tiles_state=D3D12_RESOURCE_STATE_COPY_SOURCE;
+        l->CopyBufferRegion(slot->rb.Get(),0,h.tiles.Get(),0,bytes);
+        bar(depth.res,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,depth_state);
+        slot->used=true; slot->fence=rec->fence; slot->epoch=epoch; slot->vp=vp; slot->view=view; slot->w=w; slot->h=h_; slot->tw=tw; slot->th=th;
+        return;
+    }
+    r.ensure_open(); auto *l=r.list;
+    const auto before=depth.state;
+    r.transition(depth.res,depth.state,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    r.transition(h.tiles.Get(),h.tiles_state,D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    const D3D12_CPU_DESCRIPTOR_HANDLE table[1]{r.srv_cpu.at(h.srv)};
+    l->SetComputeRootSignature(h.root.Get()); l->SetPipelineState(h.pso.Get());
+    l->SetComputeRootDescriptorTable(0,r.gpu_srv_table(table,1));
+    l->SetComputeRootUnorderedAccessView(1,h.tiles->GetGPUVirtualAddress());
+    const UINT c[4]{w,h_,tw,0}; l->SetComputeRoot32BitConstants(2,4,c,0);
+    l->Dispatch(tw,th,1);
+    r.transition(h.tiles.Get(),h.tiles_state,D3D12_RESOURCE_STATE_COPY_SOURCE);
+    l->CopyBufferRegion(slot->rb.Get(),0,h.tiles.Get(),0,bytes);
+    r.transition(depth.res,depth.state,before);
+    slot->used=true; slot->fence=r.pending_value(); slot->epoch=epoch; slot->vp=vp; slot->view=view; slot->w=w; slot->h=h_; slot->tw=tw; slot->th=th;
+}
+// Whether this frame may cull, and how: 1 = the kept reduction is from this zone, this picture size and (nearly) this
+// camera; 2 = the camera has moved by t (at most kZcMoveMax) and turned less than 30 degrees since (zc-cullmove.off: never).
+int zc_hiz_usable(UINT w,UINT h_,const XMFLOAT4X4 &vp,const XMFLOAT4X4 &view,uint64_t epoch,float &t) {
+    const auto &h=zc_hiz; t=0;
+    if(!h.valid || h.epoch!=epoch || h.w!=w || h.h!=h_) return 0;
+    // Same camera: every element of the view and of the view-projection within a small tolerance (position 1 cm,
+    // direction ~0.03 degrees; the projection, the jitter aside, the same).
+    bool same=true;
+    for(unsigned i=0;i<16 && same;++i) {
+        const float a=(&view._11)[i],b=(&h.view._11)[i]; if(fabsf(a-b)>(i>=12?0.01f:5e-4f)) same=false;
+    }
+    for(unsigned i=0;i<16 && same;++i) {
+        const float a=(&vp._11)[i],b=(&h.vp._11)[i]; if(fabsf(a-b)>1e-3f*(std::max)(1.f,fabsf(b))) same=false;
+    }
+    if(same) return 1;
+    if(zc_cullmove_off) return 0;
+    XMFLOAT3 e; XMStoreFloat3(&e,XMMatrixInverse(nullptr,XMLoadFloat4x4(&view)).r[3]);
+    const float dx=e.x-h.eye.x,dy=e.y-h.eye.y,dz=e.z-h.eye.z; t=sqrtf(dx*dx+dy*dy+dz*dz);
+    if(!(t<=kZcMoveMax)) return 0;
+    const float an=sqrtf(view._13*view._13+view._23*view._23+view._33*view._33),bn=sqrtf(h.view._13*h.view._13+h.view._23*h.view._23+h.view._33*h.view._33);
+    const float c=(view._13*h.view._13+view._23*h.view._23+view._33*h.view._33)/(an*bn);   // (the view direction then and now)
+    if(!(c>=kZcTurnCos)) return 0;
+    return 2;
+}
+// (local zonecull wx12) A row's tiles from x on, four at a time while they last (x moves past them): false when one
+// reaches to the limit.
+inline bool zc_row_behind(const float *row,int &x,int last,float limit) {
+    const __m128 l=_mm_set1_ps(limit);
+    for(;x+3<=last;x+=4) if(_mm_movemask_ps(_mm_cmpge_ps(_mm_loadu_ps(row+x),l))) return false;
+    return true;
+}
+// (local zonecull wx12) The box's eight corners on the kept reduction's screen, four at a time, in the same order of
+// operations as one by one. False: a corner at or behind the eye.
+bool zc_hiz_box(const SceneObject &o,const CasterBounds &bb,float &x0,float &y0,float &x1,float &y1,float &zmin) {
+    const auto &h=zc_hiz;
+    const XMMATRIX m=XMLoadFloat4x4(&o.world)*XMLoadFloat4x4(&h.vp);
+    const __m128 bx=_mm_setr_ps(bb.min.x,bb.max.x,bb.min.x,bb.max.x),by=_mm_setr_ps(bb.min.y,bb.min.y,bb.max.y,bb.max.y);
+    const __m128 bz[2]{_mm_set1_ps(bb.min.z),_mm_set1_ps(bb.max.z)};
+    const auto row=[&](const __m128 &z,const __m128 &r0,const __m128 &r1,const __m128 &r2,const __m128 &r3) {
+        return _mm_add_ps(_mm_add_ps(_mm_add_ps(r3,_mm_mul_ps(z,r2)),_mm_mul_ps(by,r1)),_mm_mul_ps(bx,r0));
+    };
+    #define ZC_ROW(z,k) row(z,_mm_shuffle_ps(m.r[0],m.r[0],k*0x55),_mm_shuffle_ps(m.r[1],m.r[1],k*0x55),_mm_shuffle_ps(m.r[2],m.r[2],k*0x55),_mm_shuffle_ps(m.r[3],m.r[3],k*0x55))
+    const __m128 one=_mm_set1_ps(1.f),half=_mm_set1_ps(.5f),W=_mm_set1_ps(float(h.w)),H=_mm_set1_ps(float(h.h)),eps=_mm_set1_ps(1e-4f);
+    __m128 lx=_mm_set1_ps(FLT_MAX),ly=lx,lz=lx,hx=_mm_set1_ps(-FLT_MAX),hy=hx;
+    for(const __m128 &z:bz) {
+        const __m128 w=ZC_ROW(z,3);
+        if(_mm_movemask_ps(_mm_cmpgt_ps(w,eps))!=15) return false;
+        const __m128 iw=_mm_div_ps(one,w);
+        const __m128 x=_mm_mul_ps(_mm_add_ps(_mm_mul_ps(_mm_mul_ps(ZC_ROW(z,0),iw),half),half),W);
+        const __m128 y=_mm_mul_ps(_mm_sub_ps(half,_mm_mul_ps(_mm_mul_ps(ZC_ROW(z,1),iw),half)),H);
+        lx=_mm_min_ps(x,lx); hx=_mm_max_ps(x,hx); ly=_mm_min_ps(y,ly); hy=_mm_max_ps(y,hy); lz=_mm_min_ps(_mm_mul_ps(ZC_ROW(z,2),iw),lz);
+    }
+    #undef ZC_ROW
+    const auto least=[](__m128 v) { v=_mm_min_ps(v,_mm_movehl_ps(v,v)); return _mm_cvtss_f32(_mm_min_ss(v,_mm_shuffle_ps(v,v,1))); };
+    const auto most=[](__m128 v) { v=_mm_max_ps(v,_mm_movehl_ps(v,v)); return _mm_cvtss_f32(_mm_max_ss(v,_mm_shuffle_ps(v,v,1))); };
+    x0=least(lx); y0=least(ly); zmin=least(lz); x1=most(hx); y1=most(hy);
+    return true;
+}
+bool zc_hiz_hidden(const SceneObject &o,const CasterBounds &bb,ZcHizCount &count) {   // (count: the calling thread's own)
+    const auto &h=zc_hiz;
+    if(o.moving || (o.family!=SceneFamily::Scenery && o.family!=SceneFamily::Wind)) return false;
+    float x0=FLT_MAX,y0=FLT_MAX,x1=-FLT_MAX,y1=-FLT_MAX,zmin=FLT_MAX;
+    const bool at_once=!(zc_p2_off&1024);
+    if(at_once && !zc_hiz_box(o,bb,x0,y0,x1,y1,zmin)) return false;
+    if(!at_once) {
+      XMFLOAT4X4 clip; XMStoreFloat4x4(&clip,XMLoadFloat4x4(&o.world)*XMLoadFloat4x4(&h.vp));
+      const auto m=XMLoadFloat4x4(&clip);
+      for(unsigned i=0;i<8;++i) {
+        XMFLOAT4 q; XMStoreFloat4(&q,XMVector4Transform(XMVectorSet(i&1?bb.max.x:bb.min.x,i&2?bb.max.y:bb.min.y,i&4?bb.max.z:bb.min.z,1),m));
+        if(!(q.w>1e-4f)) return false;
+        const float iw=1.f/q.w,x=(q.x*iw*.5f+.5f)*float(h.w),y=(.5f-q.y*iw*.5f)*float(h.h),z=q.z*iw;
+        x0=(std::min)(x0,x); x1=(std::max)(x1,x); y0=(std::min)(y0,y); y1=(std::max)(y1,y); zmin=(std::min)(zmin,z);
+      }
+    }
+    if(!(zmin>0.f) || !(zmin<=1.f)) return false;
+    const int T=int(kZcTile);
+    const float limit=zmin-4e-6f;
+    if(h.mode!=2) {
+        const int tx0=(std::max)(0,(int(std::floor(x0))-2)/T),tx1=(std::min)(int(h.tw)-1,(int(std::ceil(x1))+2)/T);
+        const int ty0=(std::max)(0,(int(std::floor(y0))-2)/T),ty1=(std::min)(int(h.th)-1,(int(std::ceil(y1))+2)/T);
+        if(tx0>tx1 || ty0>ty1) return false;
+        for(int y=ty0;y<=ty1;++y) { const float *row=h.z.data()+size_t(y)*h.tw; int x=tx0; if(at_once && !zc_row_behind(row,x,tx1,limit)) return false; for(;x<=tx1;++x) if(row[x]>=limit) return false; }
+        return true;
+    }
+    // Moved camera (see kZcMoveMax): the box widened by ex pixels must lie in the old picture and behind every tile there;
+    // ex grows until it covers the angle the nearest scenery found in it allows.
+    const float W=float(h.w),H=float(h.h),f=(std::max)(h.p11*W*.5f,h.p22*H*.5f),t=h.t;
+    float ex=2.f;
+    for(int pass=0;pass<4;++pass) {
+        const float rx0=x0-ex,rx1=x1+ex,ry0=y0-ex,ry1=y1+ex;
+        if(!(rx0>=0.f) || !(ry0>=0.f) || !(rx1<=W) || !(ry1<=H)) { ++count.why[0]; return false; }
+        const int tx0=int(rx0)/T,tx1=(std::min)(int(h.tw)-1,int(std::ceil(rx1))/T);
+        const int ty0=int(ry0)/T,ty1=(std::min)(int(h.th)-1,int(std::ceil(ry1))/T);
+        float zn=FLT_MAX;
+        for(int y=ty0;y<=ty1;++y) {
+            const float *row=h.z.data()+size_t(y)*h.tw,*near_row=h.zn.data()+size_t(y)*h.tw;
+            int x=tx0;
+            if(at_once) {
+                const int first=x;
+                if(!zc_row_behind(row,x,tx1,limit)) { ++count.why[1]; return false; }
+                if(x>first) {
+                    __m128 v=_mm_loadu_ps(near_row+first); for(int k=first+4;k<x;k+=4) v=_mm_min_ps(v,_mm_loadu_ps(near_row+k));
+                    v=_mm_min_ps(v,_mm_movehl_ps(v,v)); zn=(std::min)(zn,_mm_cvtss_f32(_mm_min_ss(v,_mm_shuffle_ps(v,v,1))));
+                }
+            }
+            for(;x<=tx1;++x) { if(row[x]>=limit) { ++count.why[1]; return false; } zn=(std::min)(zn,near_row[x]); }
+        }
+        const float d=h.p43/(zn-h.p33/h.p34);   // (the nearest scenery there, along the old view axis: clip w; p34 = -1 for a right-handed projection)
+        count.sample_d=d; count.sample_zn=zn;
+        if(!(d>2.f*t)) { ++count.why[2]; return false; }
+        const float ax=(std::max)(fabsf(rx0/W*2.f-1.f),fabsf(rx1/W*2.f-1.f))/h.p11,ay=(std::max)(fabsf(ry0/H*2.f-1.f),fabsf(ry1/H*2.f-1.f))/h.p22;
+        const float need=2.f+f*(1.f+ax*ax+ay*ay)*t/sqrtf(d*d-t*t);
+        count.sample_need=need;
+        if(need<=ex) { ++count.why[4]; return true; }
+        ex=need*1.05f;
+    }
+    ++count.why[3]; return false;
+}
+bool zc_hiz_hidden(const SceneObject &o,const CasterBounds &bb) { return zc_hiz_hidden(o,bb,zc_hiz); }
+const ZcHiz *zc_cull_now=nullptr;
+// (TEST ONLY, zc-orbit.flag) Our scenery's camera moved from the game's along a scripted path: sideways 3 units and
+// forward 1.5 at up to ~4.8 units a second each, turning +-14 degrees. Only our scenery pass and its culling see it.
+// #define ZC_ORBIT_TEST 1   // (TEST BUILDS ONLY: zc-orbit.flag scripted camera; off in builds meant for the user)
+#ifdef ZC_ORBIT_TEST
+void zc_orbit_apply(XMFLOAT4X4 &vp,XMFLOAT4X4 &view,XMFLOAT3 &eye) {
+    static LARGE_INTEGER start{}; LARGE_INTEGER now,f; QueryPerformanceCounter(&now); QueryPerformanceFrequency(&f);
+    if(!start.QuadPart) start=now;
+    const float s=float(zc_orbit)*float(double(now.QuadPart-start.QuadPart)/double(f.QuadPart));   // (zc_orbit 3: three times as fast)
+    const float dx=3.f*sinf(1.6f*s),dz=1.5f*sinf(3.2f*s),yaw=.25f*sinf(1.3f*s);
+    const XMMATRIX v=XMLoadFloat4x4(&view),proj=XMMatrixInverse(nullptr,v)*XMLoadFloat4x4(&vp);
+    const XMMATRIX v2=v*XMMatrixTranslation(-dx,0,-dz)*XMMatrixRotationY(yaw);
+    XMStoreFloat4x4(&view,v2); XMStoreFloat4x4(&vp,v2*proj); XMStoreFloat3(&eye,XMMatrixInverse(nullptr,v2).r[3]);
+}
+#endif
+// (zc-audit.flag) Each culled piece of one culling frame, checked against that same frame's full depth once the GPU is
+// past it: "proven" when every pixel of its screen box (this frame's camera) is nearer than its nearest corner;
+// "unproven" otherwise; "behind" when some pixel there is farther than its farthest corner (something behind all of
+// it shows inside its box: likely missing). With a still camera every cull is proven by construction (the control).
+struct ZcAuditBox { float x0,y0,x1,y1,zmin,zmax; bool close_in; };
+struct ZcAudit {
+    std::vector<std::pair<const SceneObject *,const SceneryAsset *>> culled; bool want=false;
+    Microsoft::WRL::ComPtr<ID3D12Resource> rb; uint64_t fence=0,frame=0; D3D12_PLACED_SUBRESOURCE_FOOTPRINT fp{}; UINT rows=0;
+    unsigned kind=0,width=0,height=0; int mode=0; float t=0; std::vector<ZcAuditBox> boxes; bool waiting=false;
+};
+ZcAudit zc_audit;
+void zc_audit_begin(Renderer &r,Image &depth,unsigned width,unsigned height,const XMFLOAT4X4 &vp,int mode,float t) {
+    auto &a=zc_audit; a.boxes.clear();
+    const auto rd=depth.res->GetDesc();
+    if(rd.SampleDesc.Count>1) return;
+    UINT64 row_bytes=0,total=0; r.dev->GetCopyableFootprints(&rd,0,1,0,&a.fp,&a.rows,&row_bytes,&total);
+    if(!a.rb || a.rb->GetDesc().Width<total) {
+        a.rb.Reset();
+        if(!zc_buffer(r,total,D3D12_HEAP_TYPE_READBACK,D3D12_RESOURCE_FLAG_NONE,D3D12_RESOURCE_STATE_COPY_DEST,a.rb)) { log("zonecull: audit: no readback buffer"); return; }
+    }
+    const auto df=format_info(depth.format).srv;
+    a.kind=df==DXGI_FORMAT_R32_FLOAT?1:df==DXGI_FORMAT_R16_UNORM?2:0; a.width=width; a.height=height; a.mode=mode; a.t=t; a.frame=r.frame;
+    for(const auto &[o,asset]:a.culled) {
+        ZcAuditBox b{FLT_MAX,FLT_MAX,-FLT_MAX,-FLT_MAX,FLT_MAX,-FLT_MAX,false};
+        XMFLOAT4X4 clip; XMStoreFloat4x4(&clip,XMLoadFloat4x4(&o->world)*XMLoadFloat4x4(&vp)); const auto m=XMLoadFloat4x4(&clip);
+        const auto &bb=asset->bounds;
+        for(unsigned i=0;i<8;++i) {
+            XMFLOAT4 q; XMStoreFloat4(&q,XMVector4Transform(XMVectorSet(i&1?bb.max.x:bb.min.x,i&2?bb.max.y:bb.min.y,i&4?bb.max.z:bb.min.z,1),m));
+            if(!(q.w>1e-4f)) { b.close_in=true; continue; }
+            const float x=(q.x/q.w*.5f+.5f)*float(width),y=(.5f-q.y/q.w*.5f)*float(height),z=q.z/q.w;
+            b.x0=(std::min)(b.x0,x); b.x1=(std::max)(b.x1,x); b.y0=(std::min)(b.y0,y); b.y1=(std::max)(b.y1,y); b.zmin=(std::min)(b.zmin,z); b.zmax=(std::max)(b.zmax,z);
+        }
+        a.boxes.push_back(b);
+    }
+    r.ensure_open();
+    const auto before=depth.state;
+    r.transition(depth.res,depth.state,D3D12_RESOURCE_STATE_COPY_SOURCE);
+    D3D12_TEXTURE_COPY_LOCATION to{},from{};
+    to.pResource=a.rb.Get(); to.Type=D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT; to.PlacedFootprint=a.fp; to.PlacedFootprint.Offset=0;
+    from.pResource=depth.res; from.Type=D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX; from.SubresourceIndex=0;
+    r.list->CopyTextureRegion(&to,0,0,0,&from,nullptr);
+    r.transition(depth.res,depth.state,before);
+    a.fence=r.pending_value(); a.waiting=true;
+}
+void zc_audit_finish(Renderer &r) {
+    auto &a=zc_audit;
+    if(!a.waiting || r.completed()<a.fence) return;
+    a.waiting=false;
+    const UINT W=(std::min)(a.width,a.fp.Footprint.Width),H=(std::min)(a.height,a.rows);
+    void *mapped=nullptr; const D3D12_RANGE range{0,SIZE_T(a.fp.Footprint.RowPitch)*a.rows},none{};
+    if(!W || !H || FAILED(a.rb->Map(0,&range,&mapped))) { log("zonecull: audit: map failed"); return; }
+    std::vector<float> z(size_t(W)*H);
+    for(UINT y=0;y<H;++y) {
+        const auto *row=static_cast<const uint8_t *>(mapped)+SIZE_T(a.fp.Footprint.RowPitch)*y;
+        for(UINT x=0;x<W;++x) {
+            float v;
+            if(a.kind==1) memcpy(&v,row+4*x,4);
+            else if(a.kind==2) { uint16_t u; memcpy(&u,row+2*x,2); v=float(u)/65535.f; }
+            else { uint32_t u; memcpy(&u,row+4*x,4); v=float(u&0xFFFFFFu)/16777215.f; }
+            z[size_t(y)*W+x]=v;
+        }
+    }
+    a.rb->Unmap(0,&none);
+    constexpr UINT S=8; const UINT tw=(W+S-1)/S,th=(H+S-1)/S; std::vector<float> tmax(size_t(tw)*th,0.f);
+    for(UINT y=0;y<H;++y) for(UINT x=0;x<W;++x) { float &m=tmax[size_t(y/S)*tw+x/S]; m=(std::max)(m,z[size_t(y)*W+x]); }
+    const float eps=a.kind==2?2.f/65535.f:a.kind==1?1e-6f:2.f/16777215.f;
+    unsigned close_in=0,offscreen=0,proven=0,unproven=0,behind=0; uint64_t unproven_px=0,behind_px=0; unsigned max_behind_px=0;
+    for(const auto &b:a.boxes) {
+        if(b.close_in) { ++close_in; continue; }
+        // (pixels whose centre lies in the box, widened by half a pixel for the camera jitter)
+        const int x0=(std::max)(0,int(std::ceil(b.x0-1.f))),x1=(std::min)(int(W)-1,int(std::floor(b.x1)));
+        const int y0=(std::max)(0,int(std::ceil(b.y0-1.f))),y1=(std::min)(int(H)-1,int(std::floor(b.y1)));
+        if(x0>x1 || y0>y1) { ++offscreen; continue; }
+        const float limit=b.zmin-eps,far_limit=b.zmax+eps; unsigned up=0,bp=0;
+        for(int ty=y0/int(S);ty<=y1/int(S);++ty) for(int tx=x0/int(S);tx<=x1/int(S);++tx) {
+            if(tmax[size_t(ty)*tw+tx]<limit) continue;
+            for(int y=(std::max)(y0,ty*int(S));y<=(std::min)(y1,ty*int(S)+int(S)-1);++y) for(int x=(std::max)(x0,tx*int(S));x<=(std::min)(x1,tx*int(S)+int(S)-1);++x) {
+                const float v=z[size_t(y)*W+x]; up+=v>=limit; bp+=v>=far_limit;
+            }
+        }
+        if(up) { ++unproven; unproven_px+=up; } else ++proven;
+        if(bp) { ++behind; behind_px+=bp; max_behind_px=(std::max)(max_behind_px,bp); }
+    }
+    log("zonecull: audit frame=%llu mode=%s t=%.3f culled=%zu close_in=%u offscreen=%u proven=%u unproven=%u (%llu px) behind=%u (%llu px, most %u)",
+        a.frame,a.mode==2?"moving":"still",a.t,a.boxes.size(),close_in,offscreen,proven,unproven,(unsigned long long)unproven_px,behind,(unsigned long long)behind_px,max_behind_px);
+}
+}
+bool SceneryRenderer::render(const SceneRegistry &scene,Image &color,Image &depth,const XMFLOAT4X4 &vp_in,const XMFLOAT3 &eye_in,const ZoneLight *light,const XMFLOAT4X4 &view_in,const LookShift &shift,bool defer) {
     if(!r_ || !color.res || !depth.res) return false;
     r_->ensure_open(); r_->transition(color.res,color.state,D3D12_RESOURCE_STATE_RENDER_TARGET); r_->transition(depth.res,depth.state,D3D12_RESOURCE_STATE_DEPTH_WRITE);
     const auto df=format_info(depth.format).srv;
@@ -965,9 +1494,67 @@ bool SceneryRenderer::render(const SceneRegistry &scene,Image &color,Image &dept
         df==DXGI_FORMAT_R16_UNORM?DXGI_FORMAT_D16_UNORM:df==DXGI_FORMAT_R32_FLOAT?DXGI_FORMAT_D32_FLOAT:DXGI_FORMAT_D24_UNORM_S8_UINT,
         color.rtv_handle(device_,0),depth.dsv_handle(device_)};
     target.jitter[0]=shift.x; target.jitter[1]=shift.y; target.mip_bias=shift.bias;   // (main view only)
-    return render(scene,target,vp,eye,light,view);
+    XMFLOAT4X4 vp=vp_in,view=view_in; XMFLOAT3 eye=eye_in;
+#ifdef ZC_ORBIT_TEST
+    if(zc_orbit && target.view_id==0) zc_orbit_apply(vp,view,eye);   // (TEST ONLY)
+#endif
+    zc_occ_finish(*r_); zc_audit_finish(*r_);
+    const bool cull=!zc_cull_off && !zc_ab_off && target.view_id==0;
+    zc_hiz.mode=0; zc_hiz.t=0;
+    if(cull) {
+        zc_hiz_collect(*r_); float t=0;
+        if(const int mode=zc_hiz_usable(target.width,target.height,vp,view,scene.epoch,t)) { zc_hiz.mode=mode; zc_hiz.t=t; zc_cull_now=&zc_hiz; }
+    }
+    zc_audit.culled.clear(); zc_audit.want=zc_audit_request && !zc_audit.waiting && zc_cull_now;
+    // (local zonecull w2) The pass's game-thread half here; its draw recording on the scenery worker when the caller and
+    // the frame allow it (no sun's, bounce light's, maps' or water's work, no zone preload, nothing missing, the last job
+    // complete), else right here as before.
+    LARGE_INTEGER wq0,wq1,wq2,wf; QueryPerformanceCounter(&wq0); QueryPerformanceFrequency(&wf);
+    PassState p; const bool prepared=prepare_pass(scene,target,vp,eye,view,p);
+    zc_cull_now=nullptr;
+    QueryPerformanceCounter(&wq1); const double a_ms=1e3*double(wq1.QuadPart-wq0.QuadPart)/double(wf.QuadPart);
+    if(target.view_id==0) {
+        w2_log(); ++w2_frames_; w2_a_ms_+=a_ms;
+        // (local zonecull w2d: the sun's, bounce light's, maps' and water's work goes too, unless zc-w2d.off)
+        const bool other=zc_audit.want || zc_occ_request || (zc_w2d_off && (sun_ || bounce_on_ || p.maps || p.wet)) ||
+            (p.maps && !p.premapped) || !r_->zc_idle()
+#ifdef XI12_SCENE_DEBUG
+            || trace_
+#endif
+            ;
+        if(!prepared) ++w2_other_;
+        else if(zc_w2_off || zc_w2a_off) ++w2_off_;
+        else if(!defer) ++w2_nodefer_;
+        else if(p.report) ++w2_report_;
+        else if(!p.complete || p.missing_textures) ++w2_incomplete_;
+        else if(!job_last_ok_) { ++w2_lastbad_; job_last_ok_=true; }   // (one frame here after a bad job, then the worker again)
+        else if(other) ++w2_other_;
+        else if(post_job(scene,target,vp,eye,light,view,p,depth,cull,a_ms)) {
+            if(sun_) ++w2_sun_;
+            if(!cull) zc_hiz.valid=false;
+            zc_audit.want=false; zc_audit.culled.clear();
+            return true;   // (drawn: the game's own scenery is left out as for a pass drawn here)
+        }
+        else ++w2_other_;
+    }
+    const bool drawn=prepared && record_pass(scene,target,vp,eye,light,view,p,nullptr);
+    if(target.view_id==0) {
+        QueryPerformanceCounter(&wq2); const double b_ms=1e3*double(wq2.QuadPart-wq1.QuadPart)/double(wf.QuadPart);
+        w2_inline_b_ms_+=b_ms;
+        if(r_->frame_times) r_->frame_times->w2(0,float(a_ms),float(b_ms),0.f);
+    }
+    if(drawn && zc_audit.want && !zc_audit.culled.empty()) { zc_audit_request=0; zc_audit_begin(*r_,depth,target.width,target.height,vp,zc_hiz.mode,zc_hiz.t); }
+    zc_audit.want=false; zc_audit.culled.clear();
+    if(drawn && cull) zc_hiz_record(*r_,depth,target.width,target.height,vp,view,scene.epoch);
+    if(!cull) zc_hiz.valid=false;
+    if(drawn && zc_occ_request && target.view_id==0 && !zc_occ.waiting) { zc_occ_request=0; zc_occ_begin(*r_,depth,target.width,target.height,sorted_,vp,eye,scene); }
+    return drawn;
 }
 bool SceneryRenderer::render(const SceneRegistry &scene,const SceneryTarget &target,const XMFLOAT4X4 &vp,const XMFLOAT3 &eye,const ZoneLight *light,const XMFLOAT4X4 &view) {
+    PassState p;
+    return prepare_pass(scene,target,vp,eye,view,p) && record_pass(scene,target,vp,eye,light,view,p,nullptr);
+}
+bool SceneryRenderer::prepare_pass(const SceneRegistry &scene,const SceneryTarget &target,const XMFLOAT4X4 &vp,const XMFLOAT3 &eye,const XMFLOAT4X4 &view,PassState &p) {
     if(!r_ || !pipeline()) return false;
     for(auto i=assets_.begin();i!=assets_.end();) {
         if(i->second.owner.expired()) { r_->buffer_free(i->second.memory); i=assets_.erase(i); } else ++i;
@@ -987,14 +1574,97 @@ bool SceneryRenderer::render(const SceneRegistry &scene,const SceneryTarget &tar
         log("native: scenery zone preload epoch=%llu assets=%u/%u (all resident LODs/poses) ms=%.2f",scene.epoch,ready,admitted,
             1e3*double(preload_ended.QuadPart-preload_started.QuadPart)/double(preload_frequency.QuadPart));
     }
-    bool complete=true; const auto &opaque=select(scene,vp,eye,target.view_id,complete);
+    bool complete=true; const auto &selected=select(scene,vp,eye,target.view_id,complete);
+    // (local zonecull change) The solid surfaces grouped by asset, surface and pose, so that the draws of one asset's
+    // surface follow each other and share their pipeline, views and buffers; the see-through ones after them, as selected.
+    static const bool group_draws=cfg_int("native.zc_group",1)!=0;
+    auto &opaque=sorted_;
+    // (local zonecull wx12) Grouped by piece: a piece's solid surfaces follow each other in select's list, so it is the
+    // pieces that are put in order (by model, then as below) and each model's surfaces written out after them, the same
+    // order as sorting every draw, with the hidden pieces left out before it. (hidden_draws: how many draws those had.)
+    const bool by_piece=group_draws && !zc_ab_off && !(zc_p2_off&512);
+    size_t hidden_draws=0;
+    if(!by_piece) opaque.assign(selected.begin(),selected.end());
+    // (local zonecull p2) The occlusion answer once per piece and model, here where a piece's surfaces follow each other
+    // (after the grouping below they lie apart, and each was tested again); the same answer, used where it was.
+    const bool zc_memo=target.view_id==0 && zc_cull_now && !zc_ab_off && !(zc_p2_off&32);
+    double zc_memo_ms=0;
+    if(by_piece) {
+        struct Piece { uint64_t key; float distance; uint32_t first,count; };
+        static std::vector<Piece> pieces; static std::vector<uint32_t> through;   // (the game thread's)
+        pieces.clear(); through.clear(); opaque.clear();
+        const Draw *const from=selected.data(); const size_t n=selected.size();
+        LARGE_INTEGER t0,t1,f; if(zc_memo) QueryPerformanceCounter(&t0);
+        const SceneObject *last=nullptr; const SceneryAsset *last_asset=nullptr; bool hidden=false;
+        // (wx48) The occlusion tests first, by several threads: they read the old depth's tiles and the pieces, and each
+        // writes its own answer. What they count is each chunk's own, added up after.
+        static std::vector<uint32_t> tests; static std::vector<uint8_t> answers;
+        const bool ahead=zc_memo && !(zc_p2_off&4194304); size_t test=0;
+        if(ahead) {
+            tests.clear();
+            for(size_t i=0;i<n;++i) if(!i || from[i].object!=from[i-1].object || from[i].asset!=from[i-1].asset) tests.push_back(uint32_t(i));
+            answers.resize(tests.size());
+            constexpr size_t kChunk=64; static std::vector<ZcHizCount> counts; counts.assign((tests.size()+kChunk-1)/kChunk,{});
+            zc_crew.run(tests.size(),kChunk,true,[&](size_t a,size_t b) {
+                ZcHizCount count;
+                for(size_t k=a;k<b;++k) { const Draw &d=from[tests[k]]; answers[k]=zc_hiz_hidden(*d.object,d.asset->bounds,count); }
+                counts[a/kChunk]=count;
+            });
+            for(const auto &c:counts) { for(int k=0;k<5;++k) zc_hiz.why[k]+=c.why[k]; if(c.sample_d!=0) { zc_hiz.sample_d=c.sample_d; zc_hiz.sample_zn=c.sample_zn; zc_hiz.sample_need=c.sample_need; } }
+        }
+        for(size_t i=0,j;i<n;i=j) {
+            const Draw &d=from[i];
+            for(j=i+1;j<n && from[j].object==d.object && from[j].asset==d.asset && from[j].blend==d.blend;) ++j;
+            if(zc_memo && (d.object!=last || d.asset!=last_asset)) {
+                last=d.object; last_asset=d.asset; hidden=ahead ? answers[test++]!=0 : zc_hiz_hidden(*d.object,d.asset->bounds); ++zc_hiz.tests;
+                if(hidden && zc_audit.want) zc_audit.culled.emplace_back(d.object,d.asset);
+            }
+            if(hidden) hidden_draws+=j-i;
+            else if(d.blend) for(size_t k=i;k<j;++k) through.push_back(uint32_t(k));
+            else pieces.push_back({uint64_t(uint32_t(uintptr_t(d.asset)))<<32 | uint64_t((std::min)(d.pose,0xffffu))<<16 |
+                uint64_t(uint8_t(d.object->alpha_mode))<<8 | uint64_t(d.object->reverse_cull),d.distance,uint32_t(i),uint32_t(j-i)});
+        }
+        if(zc_memo) { QueryPerformanceCounter(&t1); QueryPerformanceFrequency(&f); zc_memo_ms=1e3*double(t1.QuadPart-t0.QuadPart)/double(f.QuadPart); }
+        std::sort(pieces.begin(),pieces.end(),[](const Piece &a,const Piece &b) { return a.key!=b.key ? a.key<b.key : a.distance<b.distance; });
+        opaque.reserve(n);
+        for(size_t g=0,e;g<pieces.size();g=e) {
+            uint32_t most=0;
+            for(e=g;e<pieces.size() && pieces[e].key>>32==pieces[g].key>>32;++e) most=(std::max)(most,pieces[e].count);
+            for(uint32_t s=0;s<most;++s) for(size_t k=g;k<e;++k) if(s<pieces[k].count) opaque.push_back(from[pieces[k].first+s]);
+        }
+        for(const uint32_t k:through) opaque.push_back(from[k]);
+    }
+    if(zc_memo && !by_piece) {
+        LARGE_INTEGER t0,t1,f; QueryPerformanceCounter(&t0);
+        auto &h=zc_hiz; const SceneObject *last=nullptr; const SceneryAsset *last_asset=nullptr; bool hidden=false;
+        for(auto &d:opaque) {
+            if(d.object!=last || d.asset!=last_asset) {
+                last=d.object; last_asset=d.asset; hidden=zc_hiz_hidden(*d.object,d.asset->bounds); ++h.tests;
+                if(hidden && zc_audit.want) zc_audit.culled.emplace_back(d.object,d.asset);
+            }
+            d.zc_hide=hidden?1:0;
+        }
+        QueryPerformanceCounter(&t1); QueryPerformanceFrequency(&f); zc_memo_ms=1e3*double(t1.QuadPart-t0.QuadPart)/double(f.QuadPart);
+    }
+    if(group_draws && !zc_ab_off && !by_piece) {
+        const auto split=std::stable_partition(opaque.begin(),opaque.end(),[](const Draw &d){return !d.asset->surfaces[d.surface].blend;});
+        const auto order=[](const Draw &a,const Draw &b){
+            if(a.asset!=b.asset) return std::less<const void *>()(a.asset,b.asset);
+            if(a.surface!=b.surface) return a.surface<b.surface;
+            if(a.pose!=b.pose) return a.pose<b.pose;
+            if(a.object->alpha_mode!=b.object->alpha_mode) return a.object->alpha_mode<b.object->alpha_mode;
+            if(a.object->reverse_cull!=b.object->reverse_cull) return a.object->reverse_cull<b.object->reverse_cull;
+            return a.distance<b.distance;
+        };
+        std::sort(opaque.begin(),split,order);
+    }
     if(motion_) for(int clamp=0;clamp<2;++clamp) motion_->cut_samplers[clamp]=base_sampler(clamp,target.mip_bias);   // the cut-out covers the same pixels
-    last_surfaces_=unsigned(opaque.size());
+    last_surfaces_=unsigned(opaque.size()+hidden_draws);
 #ifdef XI12_SCENE_DEBUG
     if(trace_) fprintf(trace_,"owned view %u target %ux%u shift %.6g %.6g bias %.6g\n",target.view_id,target.width,target.height,
         target.jitter[0],target.jitter[1],target.mip_bias);   // what this call's draws take
 #endif
-    if(report) log("native: scenery owned color epoch=%llu selected_surfaces=%zu target=%ux%u",scene.epoch,opaque.size(),target.width,target.height);
+    if(report) log("native: scenery owned color epoch=%llu selected_surfaces=%zu target=%ux%u",scene.epoch,opaque.size()+hidden_draws,target.width,target.height);
     // Material maps on our own light's pieces (the bump pieces' in place of the game's own): the maps the reader thread
     // has read are put on the GPU here, before the pass sets its state (a large upload may submit the list), once a frame
     // and as far as the frame's budget goes, and new ones asked of it; a piece whose maps wait draws without them until
@@ -1008,18 +1678,45 @@ bool SceneryRenderer::render(const SceneRegistry &scene,const SceneryTarget &tar
     if(maps) {
         D3D12_CPU_DESCRIPTOR_HANDLE views[2];
         unsigned bump=0,cut=0,plain=0;
-        for(const auto &d:opaque) {
+        for(const auto &d:selected) {   // (the hidden ones too: their maps are kept)
             const auto &s=d.asset->surfaces[d.surface];
             bump+=s.bump; cut+=d.object->alpha_mode==1; plain+=!s.texture;
             if(mappable(*d.object,s)) materials_.prepare(*r_,static_cast<Texture8 *>(s.texture.Get())->img,views,true,s.texture_identity);
         }
-        materials_.census(unsigned(opaque.size()),bump,cut,plain);
+        materials_.census(unsigned(selected.size()),bump,cut,plain);
         if(materials_.spent()) r_->reserve_upload(32ull<<20);
     }
     // The zone's water (with our own light, where the zone has a water map): its map as a texture, made anew when the
     // zone's changes (before the pass's state is set: a large upload may end the command list).
     // Our own water's: two 32 bits a unit square (the level's bits, and the upper water's or, off the water, the shore's). The game's sea sheets': the
     // height over each 4 units' square, and how much of the sheet shows there (WaterSheets).
+    if(target.view_id==0) {   // (local zonecull: occlusion culling, see ZcHiz)
+        auto &h=zc_hiz; ++h.frames; h.draws+=opaque.size()+hidden_draws;
+        if(zc_cull_now) {
+            LARGE_INTEGER t0,t1,f; QueryPerformanceCounter(&t0);
+            ++h.culling_frames; const SceneObject *last=nullptr; const SceneryAsset *last_asset=nullptr; bool hidden=false;
+            const auto before=opaque.size()+hidden_draws;
+            if(!by_piece || !zc_memo) opaque.erase(std::remove_if(opaque.begin(),opaque.end(),[&](const Draw &d) {
+                if(zc_memo) return d.zc_hide!=0;   // (local zonecull p2: worked out above)
+                if(d.object!=last || d.asset!=last_asset) { last=d.object; last_asset=d.asset; hidden=zc_hiz_hidden(*d.object,d.asset->bounds); ++h.tests; if(hidden && zc_audit.want) zc_audit.culled.emplace_back(d.object,d.asset); }
+                return hidden;
+            }),opaque.end());
+            h.culled+=before-opaque.size();
+            if(h.mode==2) { ++h.moving_frames; h.moving_draws+=before; h.moving_culled+=before-opaque.size(); h.moving_t+=h.t; }
+            QueryPerformanceCounter(&t1); QueryPerformanceFrequency(&f); h.test_ms+=zc_memo_ms+1e3*double(t1.QuadPart-t0.QuadPart)/double(f.QuadPart);
+        }
+        if(h.frames>=600 && zc_summary_due(0)) {   // (local zonecull n1: a summary at most every 5 minutes)
+            log("zonecull: occlusion frames=%llu culling=%llu (%.0f%%) draws/frame %.0f culled/frame %.1f (%.1f%% of all draws) tests/culling frame %.0f test ms/culling frame %.3f",
+                h.frames,h.culling_frames,100.0*h.culling_frames/double(h.frames),double(h.draws)/h.frames,double(h.culled)/h.frames,
+                h.draws?100.0*h.culled/double(h.draws):0.0,h.culling_frames?double(h.tests)/h.culling_frames:0.0,h.culling_frames?h.test_ms/h.culling_frames:0.0);
+            log("zonecull: occlusion moving frames=%llu (%.0f%%) draws/moving frame %.0f culled/moving frame %.1f (%.1f%%) mean travel %.3f",
+                h.moving_frames,100.0*h.moving_frames/double(h.frames),h.moving_frames?double(h.moving_draws)/h.moving_frames:0.0,
+                h.moving_frames?double(h.moving_culled)/h.moving_frames:0.0,h.moving_draws?100.0*h.moving_culled/double(h.moving_draws):0.0,h.moving_frames?h.moving_t/h.moving_frames:0.0);
+            log("zonecull: moving tests outside=%llu tiles=%llu near=%llu unsettled=%llu culled=%llu; p11 %.3f p22 %.3f p33 %.7f p34 %.3f p43 %.5f; last d %.3f (zn %.7f) need %.1f px",
+                h.why[0],h.why[1],h.why[2],h.why[3],h.why[4],h.p11,h.p22,h.p33,h.p34,h.p43,h.sample_d,h.sample_zn,h.sample_need);
+            h.frames=h.culling_frames=h.draws=h.culled=h.tests=0; h.test_ms=0; h.moving_frames=h.moving_draws=h.moving_culled=0; h.moving_t=0; for(auto &w:h.why) w=0;
+        }
+    }
     const WaterMap &map=scene.water_map; const WaterSheets &sheets=scene.water_sheets;
     const bool wet=sun_own_ && water_on_ && !map.empty() && map_upload(water_tex_,scene.water_generation,map.width,map.height,DXGI_FORMAT_R32G32_UINT,[&](uint32_t *row,UINT y) {
         for(size_t x=0,i=size_t(y)*map.width;x<size_t(map.width);++x,++i) {
@@ -1033,9 +1730,92 @@ bool SceneryRenderer::render(const SceneRegistry &scene,const SceneryTarget &tar
     const bool inside=wet && map.inside.size()==map.level.size() && map_upload(inside_tex_,scene.water_generation,map.width,map.height,DXGI_FORMAT_R8_UNORM,[&](uint32_t *row,UINT y) {
         memcpy(row,&map.inside[size_t(y)*map.width],size_t(map.width));
     });
-    r_->ensure_open();
-    if(sun_) { const D3D12_CPU_DESCRIPTOR_HANDLE targets[6]{target.rtv,sun_rtv_[0],sun_rtv_[1],sun_rtv_[2],sun_rtv_[3],sun_paint_rtv_}; r_->list->OMSetRenderTargets(sun_paint_?6:sun_lamps_?5:sun_own_?4:3,targets,FALSE,&target.dsv); }
-    else r_->list->OMSetRenderTargets(1,&target.rtv,FALSE,&target.dsv);
+    p.report=report; p.complete=complete; p.maps=maps; p.grids=grids; p.wet=wet; p.seas=seas; p.inside=inside;
+    // (local zonecull w2a) The textures' uploads and state changes for the whole pass here, before its state is set: the
+    // draw loop (record_pass) only reads them, so that it can run on the scenery worker. And each draw's lamp glass bit.
+    p.prepassed=!zc_w2a_off;
+    p.premapped=p.prepassed && !zc_w2d_off;   // (local zonecull w2d)
+    for(auto &d:opaque) {
+        const auto &s=d.asset->surfaces[d.surface];
+        d.glass=uint8_t((scene.lamp_glass(*d.object,*d.asset)>>d.surface)&1);
+        if(!p.prepassed) continue;
+        for(auto *t:{s.texture.Get(),s.normal_map.Get()}) if(t) {
+            auto &image=static_cast<Texture8 *>(t)->img;
+            if(!image.res || image.srv==UINT_MAX) { ++p.missing_textures; continue; }
+            image.upload_dirty(device_); r_->transition(image.res,image.state,D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+        }
+        if(!p.premapped) continue;
+        // (local zonecull w2d) The draw's material maps and finish-grid tile, as the draw loop would look them up (after
+        // the texture's upload above): they read the texture's picture and its keys, which the game may write anew while
+        // the worker records.
+        const SceneObject &o=*d.object; const bool rigid=o.family==SceneFamily::Transport,cut=o.alpha_mode==1 && s.texture;
+        bool mapped=false; d.mat=0; d.tile=0;
+        if(maps && mappable(o,s)) {
+            auto &image=static_cast<Texture8 *>(s.texture.Get())->img;
+            mapped=materials_.prepare(*r_,image,d.map_views,false,s.texture_identity);
+            d.mat=mapped ? 1 : image.material_state==1 ? 2 : 0;
+        }
+        const bool labels=material_labels_ && (mappable(o,s) || cut) && !(s.blend && rigid) && !s.water && !s.water_sheet;
+        const bool pack_finish=mapped && material_strength_>0 && materials_.roughness();
+        if(labels && !pack_finish && grids) d.tile=int16_t(material_grid_tile(static_cast<Texture8 *>(s.texture.Get())->img));
+    }
+    // ... and the two sampler tables (wrap, and clamp for alpha mode 2)
+    for(int clamp=0;clamp<2;++clamp) {
+        D3D12_SAMPLER_DESC samplers[2]{samplers_[0],samplers_[1]};
+        for(auto &sampler:samplers) {
+            if(!sampler.MaxAnisotropy) { sampler.Filter=D3D12_FILTER_MIN_MAG_MIP_LINEAR; sampler.MaxLOD=FLT_MAX; sampler.MaxAnisotropy=1; sampler.ComparisonFunc=D3D12_COMPARISON_FUNC_NEVER; }
+            add_mip_bias(sampler,target.mip_bias);   // world texture sharpness, main view only
+            add_aniso(sampler,aniso_);
+        }
+        samplers[0].AddressU=samplers[0].AddressV=clamp?D3D12_TEXTURE_ADDRESS_MODE_CLAMP:D3D12_TEXTURE_ADDRESS_MODE_WRAP;
+        p.samplers[clamp]=r_->gpu_sampler_table(samplers,2);
+    }
+    (void)view;
+    return true;
+}
+void SceneryRenderer::fog_scan(const SceneRegistry &scene) {
+    const SceneryInputs *last=nullptr; uint8_t index=0;
+    for(auto &d:sorted_) {
+        const auto &o=*d.object; d.fog=0;
+        if(!o.area_input || !o.area_input->ready) continue;   // (record_pass leaves it out)
+        const auto &environment=*o.area_input;
+        if(&environment==last) { d.fog=index; continue; }
+        last=&environment;
+        fog_colour_=environment.fog_color;
+        // Path tracing's fog: this piece's fog colour among the frame's first three (0: fog off, or a fourth colour).
+        if(fog_frame_!=r_->frame) { fog_frame_=r_->frame; fog_count_=0; memset(widest_fog_,0,sizeof widest_fog_); }
+        const DWORD rgb=environment.fog_color&0xFFFFFF; unsigned fog_index=0;
+        if(fog_enabled_) {
+            for(unsigned i=0;i<fog_count_ && !fog_index;++i) if(fog_table_[i]==rgb) fog_index=i+1;
+            if(!fog_index && fog_count_<3) { fog_table_[fog_count_]=rgb; fog_index=++fog_count_; }
+        }
+        d.fog=index=uint8_t(fog_index);
+        fog_end_=environment.fog_end; fog_seen_ok_=fog_enabled_;
+        float fog_start=environment.fog_start,fog_end=environment.fog_end;
+        if(!scene.far_fog && fog_end>0 && scene.far_distance>fog_end) {   // (as record_pass)
+            const float k=scene.far_distance/fog_end; fog_start*=k; fog_end*=k;
+        }
+        const float widest=fog_enabled_?(std::max)(fog_end,scene.far_distance):0.f;
+        if(widest>widest_fog_[2]) { widest_fog_[0]=fog_start; widest_fog_[1]=fog_end; widest_fog_[2]=widest; memcpy(&widest_fog_[3],&rgb,4); }
+    }
+}
+// (local zonecull wx19) part, from, to: the job's part (0 or 1) and its draws of sorted_; both parts may run at once.
+bool SceneryRenderer::record_pass(const SceneRegistry &scene,const SceneryTarget &target,const XMFLOAT4X4 &vp,const XMFLOAT3 &eye,const ZoneLight *light,const XMFLOAT4X4 &view,const PassState &p,ZcRec *rec,unsigned part,size_t from,size_t to) {
+    auto &opaque=sorted_; bool complete=p.complete;
+    to=(std::min)(to,opaque.size());
+    if(!rec) fog_scan(scene);
+    PsoMemo psos; unsigned cut_draws=0; float cut_nearest=FLT_MAX; XMFLOAT3 cut_at{};
+    const bool maps=p.maps,grids=p.grids,wet=p.wet,seas=p.seas,inside=p.inside;
+    const auto mappable=[](const SceneObject &o,const ScenerySurface &s) { return s.texture && o.alpha_mode!=1; };
+    const WaterSheets &sheets=scene.water_sheets;
+    // (local zonecull w2) rec: on the scenery worker, into its own list, upload ring and views; its motion records apart
+    MotionSink *const mo=rec ? job_motion_ : motion_;
+    const auto up=[&](UINT64 size,UINT64 align) { return rec ? r_->zc_rec_upload(*rec,size,align) : r_->upload(size,align); };
+    if(!rec) r_->ensure_open();
+    ID3D12GraphicsCommandList *const cl=rec ? rec->list : r_->list;
+    (void)eye;
+    if(sun_) { const D3D12_CPU_DESCRIPTOR_HANDLE targets[6]{target.rtv,sun_rtv_[0],sun_rtv_[1],sun_rtv_[2],sun_rtv_[3],sun_paint_rtv_}; cl->OMSetRenderTargets(sun_paint_?6:sun_lamps_?5:sun_own_?4:3,targets,FALSE,&target.dsv); }
+    else cl->OMSetRenderTargets(1,&target.rtv,FALSE,&target.dsv);
     // Our own sun light, once for the pass: toward the zone's light in view space (the direction the helper's ray takes),
     // and the view's handedness (with each piece's own, the tangent frame's).
     XMFLOAT3 own_light{}; const bool own_view_mirrored=XMVectorGetX(XMMatrixDeterminant(XMLoadFloat4x4(&view)))<0;
@@ -1044,15 +1824,15 @@ bool SceneryRenderer::render(const SceneRegistry &scene,const SceneryTarget &tar
         XMStoreFloat3(&own_light,-XMVector3Normalize(XMVector3TransformNormal(travels,XMLoadFloat4x4(&view))));
     }
     const D3D12_VIEWPORT viewport{0,0,float(target.width),float(target.height),0,1}; const D3D12_RECT scissor{0,0,LONG(target.width),LONG(target.height)};
-    r_->list->RSSetViewports(1,&viewport); r_->list->RSSetScissorRects(1,&scissor);
-    r_->list->SetGraphicsRootSignature(root_.Get()); r_->list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    cl->RSSetViewports(1,&viewport); cl->RSSetScissorRects(1,&scissor);
+    cl->SetGraphicsRootSignature(root_.Get()); cl->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     // Bounce light: the meters' two pictures for the pass (empty views without it), and what each draw reads them by.
     const bool bounce=bounce_on_ && bounce_.pictures[0].ptr && bounce_.pictures[1].ptr;
     {
         const D3D12_CPU_DESCRIPTOR_HANDLE pictures[5]{bounce ? bounce_.pictures[0] : r_->null_srv_2d,bounce ? bounce_.pictures[1] : r_->null_srv_2d,
             wet ? r_->srv_cpu.at(water_tex_.srv) : r_->null_srv_2d,seas ? r_->srv_cpu.at(sheets_tex_.srv) : r_->null_srv_2d,
             inside ? r_->srv_cpu.at(inside_tex_.srv) : r_->null_srv_2d};   // ... and our own water's maps
-        r_->list->SetGraphicsRootDescriptorTable(bounce_parameter_,r_->gpu_srv_table(pictures,5));
+        cl->SetGraphicsRootDescriptorTable(bounce_parameter_,(rec ? r_->zc_rec_srv_table(*rec,pictures,5) : r_->gpu_srv_table(pictures,5)));
     }
     XMFLOAT4X4 view_to_world{}; XMStoreFloat4x4(&view_to_world,XMMatrixInverse(nullptr,XMLoadFloat4x4(&view)));
     // Descriptor tables and the pipeline are set only when they differ from the previous draw. The two sampler
@@ -1060,34 +1840,42 @@ bool SceneryRenderer::render(const SceneRegistry &scene,const SceneryTarget &tar
     ID3D12PipelineState *bound_pso=nullptr;
     SIZE_T bound_textures[4]{SIZE_MAX,SIZE_MAX,SIZE_MAX,SIZE_MAX}; int bound_sampler=-1;
     D3D12_GPU_DESCRIPTOR_HANDLE sampler_tables[2]{}; bool sampler_ready[2]{};
-    const auto list=r_->epoch;
-    for(const auto &draw:opaque) {
+    unsigned zc_draws=0,zc_pso=0,zc_tables=0,zc_objects=0,zc_motion=0,zc_layers=0,zc_ia=0; const SceneObject *zc_last=nullptr;   // (local zonecull stats)
+    // (local zonecull change) The input streams are set only when they differ from the previous draw's.
+    D3D12_VERTEX_BUFFER_VIEW bound_streams[2]{}; D3D12_INDEX_BUFFER_VIEW bound_index{}; bool streams_bound=false;
+    const bool zc_stream=!zc_ab_off && !(zc_p2_off&4);   // (local zonecull p2)
+    const auto list=r_->epoch;   // (read on the game thread alone: the worker has a list and a ring of its own)
+    for(size_t at=from;at<to;++at) {
+        const auto &draw=opaque[at];
         const auto &o=*draw.object; const auto &s=draw.asset->surfaces[draw.surface]; const auto &b=*draw.buffer;
-        const auto world=XMLoadFloat4x4(&o.world); XMVECTOR determinant; const auto inverse=XMMatrixInverse(&determinant,world);
+        if(&o!=zc_last) { ++zc_objects; zc_last=&o; }
+        const XMFLOAT4X4 stands=blown_world(o);   // (local zonecull weather: a plant as the wind bends it)
+        const auto world=XMLoadFloat4x4(&stands); XMVECTOR determinant; const auto inverse=XMMatrixInverse(&determinant,world);
         const bool rigid=o.family==SceneFamily::Transport;
         // The transport drawer sets the opaque bias once for all its parts (discover_rigid_model).
         const auto bias=*reinterpret_cast<const DWORD *>(scene.scenery_layout.bias[!rigid && s.blend?1:0]) & 31;
-        auto *pso=state(target.color,target.depth,s,o.reverse_cull,bias,rigid,o.alpha_mode!=1); if(!pso) {complete=false;continue;}
+        auto *pso=state(target.color,target.depth,s,o.reverse_cull,bias,rigid,o.alpha_mode!=1,false,&psos); if(!pso) {complete=false;continue;}
         D3D12_CPU_DESCRIPTOR_HANDLE textures[4]{r_->null_srv_2d,r_->null_srv_2d,r_->null_srv_2d,r_->null_srv_2d};
         bool ready=true; unsigned slot=0;
         for(auto *t:{s.texture.Get(),s.normal_map.Get()}) {
             if(t) {
                 auto &image=static_cast<Texture8 *>(t)->img;
                 if(!image.res || image.srv==UINT_MAX) {ready=false;break;}
-                image.upload_dirty(device_); r_->transition(image.res,image.state,D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+                if(!p.prepassed) { image.upload_dirty(device_); r_->transition(image.res,image.state,D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE); }
                 textures[slot]=r_->srv_cpu.at(image.srv);
             }
             ++slot;
         }
         if(!ready) {complete=false;continue;}
         // (its maps as read above; none is read here, mid-pass)
-        D3D12_CPU_DESCRIPTOR_HANDLE map_views[2];
-        const bool mapped=maps && mappable(o,s) && materials_.prepare(*r_,static_cast<Texture8 *>(s.texture.Get())->img,map_views,false,s.texture_identity);
+        D3D12_CPU_DESCRIPTOR_HANDLE map_views[2]{draw.map_views[0],draw.map_views[1]};   // (local zonecull w2d: premapped)
+        const bool mapped=p.premapped ? draw.mat==1 :
+            maps && mappable(o,s) && materials_.prepare(*r_,static_cast<Texture8 *>(s.texture.Get())->img,map_views,false,s.texture_identity);
         if(mapped) { textures[2]=map_views[0]; textures[3]=map_views[1]; }
         Constants c{}; XMStoreFloat4x4(&c.clip,world*XMLoadFloat4x4(&vp)); XMStoreFloat4x4(&c.normal,XMMatrixTranspose(inverse));
         // (the check: 1 green, maps; 2 red, the pack has none for this texture; 0 not looked up)
         const float check=!material_check_ || !maps || !mappable(o,s) ? 0.f : mapped ? 1.f :
-                          static_cast<Texture8 *>(s.texture.Get())->img.material_state==1 ? 2.f : 0.f;
+                          (p.premapped ? draw.mat==2 : static_cast<Texture8 *>(s.texture.Get())->img.material_state==1) ? 2.f : 0.f;
         // (a cut-out's too: ps_sun_cut marks its metal, by its label or by its grid where the grid has metal)
         const bool cut=o.alpha_mode==1 && s.texture;
         const bool labels=material_labels_ && (mappable(o,s) || cut) && !(s.blend && rigid) && !s.water && !s.water_sheet;
@@ -1096,7 +1884,8 @@ bool SceneryRenderer::render(const SceneRegistry &scene,const SceneryTarget &tar
         // whose pack.ini says it has no roughness gives its normals alone (maps.x below 0): the finish stays ours, as at 0 %.
         const bool pack=mapped && material_strength_>0,pack_finish=pack && materials_.roughness();
         int tile=0;
-        if(labels && !pack_finish && grids)
+        if(p.premapped) tile=draw.tile;
+        else if(labels && !pack_finish && grids)
             tile=material_grid_tile(static_cast<Texture8 *>(s.texture.Get())->img);
         if(cut && !material_grid_has_metal(tile)) tile=0;
         if(tile) textures[3]=r_->srv_cpu.at(material_grids_.srv);
@@ -1117,25 +1906,13 @@ bool SceneryRenderer::render(const SceneRegistry &scene,const SceneryTarget &tar
             XMStoreFloat4(&c.direction2,XMVector3Normalize(XMVector3TransformNormal(XMLoadFloat4(&c.direction2),XMLoadFloat4x4(&view))));
             c.diffuse2={second.Diffuse.r,second.Diffuse.g,second.Diffuse.b,0};
         }}
-        fog_colour_=environment.fog_color;
-        // Path tracing's fog: this piece's fog colour among the frame's first three (0: fog off, or a fourth colour).
-        if(fog_frame_!=r_->frame) { fog_frame_=r_->frame; fog_count_=0; memset(widest_fog_,0,sizeof widest_fog_); }
-        unsigned fog_index=0;
-        if(fog_enabled_) {
-            const DWORD rgb=environment.fog_color&0xFFFFFF;
-            for(unsigned i=0;i<fog_count_ && !fog_index;++i) if(fog_table_[i]==rgb) fog_index=i+1;
-            if(!fog_index && fog_count_<3) { fog_table_[fog_count_]=rgb; fog_index=++fog_count_; }
-        }
-        c.fog_color=unpack_color(environment.fog_color); fog_end_=environment.fog_end; fog_seen_ok_=fog_enabled_;
+        const unsigned fog_index=draw.fog;   // (local zonecull wx19: fog_scan)
+        c.fog_color=unpack_color(environment.fog_color);
         float fog_start=environment.fog_start,fog_end=environment.fog_end;
         if(!scene.far_fog && fog_end>0 && scene.far_distance>fog_end) {   // (Distant Fog off: the whole fog stretched to Draw Distance)
             const float k=scene.far_distance/fog_end; fog_start*=k; fog_end*=k;
         }
         c.fog_params={fog_start,fog_end,fog_enabled_?(std::max)(fog_end,scene.far_distance):0.f,o.normalize_normals?1.f:0.f};
-        if(c.fog_params.z>widest_fog_[2]) {
-            widest_fog_[0]=c.fog_params.x; widest_fog_[1]=c.fog_params.y; widest_fog_[2]=c.fog_params.z;
-            const DWORD rgb=environment.fog_color&0xFFFFFF; memcpy(&widest_fog_[3],&rgb,4);
-        }
         const bool eye=target.view_id==1 || target.view_id==2 || independent_view_;
         const auto &lights=eye?o.eye_local_lights:o.local_lights;
         // (The game's own light off, or made ours: none of its lights. And lamps and torches as our own lights: none of
@@ -1154,10 +1931,10 @@ bool SceneryRenderer::render(const SceneRegistry &scene,const SceneryTarget &tar
                 if(!ours_now) { fade[n]=fade[i]; kept[n++]=lights[i]; }
             }
             if(o.alpha_mode==1 && n<light_count) {   // a tree or a fence in our own lamp light (take_cut_lamps)
-                ++cut_lamp_draws_;
+                ++cut_draws;
                 const DirectX::XMFLOAT3 &nearest_lamp=lamp_points_->first();
                 const float dx=o.origin.x-nearest_lamp.x,dy=o.origin.y-nearest_lamp.y,dz=o.origin.z-nearest_lamp.z,d=dx*dx+dy*dy+dz*dz;
-                if(d<cut_lamp_nearest_) { cut_lamp_nearest_=d; cut_lamp_at_=o.origin; }
+                if(d<cut_nearest) { cut_nearest=d; cut_at=o.origin; }
             }
             light_count=n;
         }
@@ -1194,7 +1971,7 @@ bool SceneryRenderer::render(const SceneRegistry &scene,const SceneryTarget &tar
         if(sun_ && light) {   // the ray-traced sun: which light this piece receives, split from the rest (the helper traces it)
             const auto zone=[&](const D3DLIGHT8 &l){return l.Direction.x==light->light.Direction.x && l.Direction.y==light->light.Direction.y && l.Direction.z==light->light.Direction.z;};
             c.shadow_flags={0, (!s.blend || !rigid) && (!s.bump || !o.area || sun_areas_) ? 1.f : 0.f, sun_areas_ || zone(environment.directional[0])?1.f:0.f,environment.light_count>1 && zone(environment.directional[1])?1.f:0.f};
-            if(night_ambient_<1.f || night_moon_<1.f || sun_tint_[0]!=1.f || sun_tint_[1]!=1.f || sun_tint_[2]!=1.f ||
+            if(true || night_ambient_<1.f || night_moon_<1.f || sun_tint_[0]!=1.f || sun_tint_[1]!=1.f || sun_tint_[2]!=1.f ||
                sky_tint_[0]!=1.f || sky_tint_[1]!=1.f || sky_tint_[2]!=1.f) {   // darker nights and the living sky's colours: the ambient and the zone's sun or moon, not lamps
                 c.ambient.x*=night_ambient_*sky_tint_[0]; c.ambient.y*=night_ambient_*sky_tint_[1]; c.ambient.z*=night_ambient_*sky_tint_[2];
                 if(c.shadow_flags.z>.5f) { c.diffuse.x*=night_moon_*sun_tint_[0]; c.diffuse.y*=night_moon_*sun_tint_[1]; c.diffuse.z*=night_moon_*sun_tint_[2]; }
@@ -1212,7 +1989,8 @@ bool SceneryRenderer::render(const SceneRegistry &scene,const SceneryTarget &tar
             if(sun_own_) {   // the light, the frame's handedness (the piece's and the view's), the view and the rock mode
                 const bool mirrored=(XMVectorGetX(determinant)<0)!=own_view_mirrored;
                 c.own={own_light.x,own_light.y,own_light.z,mirrored?-1.f:1.f};
-                c.own_view={sun_only_?1.f:0.f,sun_flat_?1.f:0.f,paint_out_,0};
+                // under path tracing (relief) the share is our light whole, not what of it fits under white
+                c.own_view={sun_only_ || (bounce_on_ && bounce_.relief)?1.f:0.f,sun_flat_?1.f:0.f,paint_out_,0};
                 // The tuning tab's shadow darkness: light moved between the ambient and the zone's light this piece
                 // receives (as ps_sun_own's `receives`), so its shade gets darker or lighter and a face toward the light
                 // keeps its brightness.
@@ -1271,14 +2049,14 @@ bool SceneryRenderer::render(const SceneRegistry &scene,const SceneryTarget &tar
         // (Under a fixed light with the game's sky, a named area's pieces keep the game's own fill: the sea floor's blue.)
         if(bounce && !(sun_areas_ && o.area)) {
             c.bounce={1,bounce_.strength,bounce_.floor,bounce_.alone?1.f:0.f}; c.view_to_world=view_to_world;
-            c.least={bounce_.least[0],bounce_.least[1],bounce_.least[2],0};
+            c.least={bounce_.least[0],bounce_.least[1],bounce_.least[2],bounce_.least_sunlit};
             c.steady={bounce_.steady[0],bounce_.steady[1],bounce_.steady[2],bounce_.steady[3]};
             memcpy(c.bounce_grid,bounce_.grid,sizeof c.bounce_grid); c.bounce_middle=bounce_.middle;
             // Closed-in places, where our ray traces the zone's light (a cave's kept light has no piece receiving it).
             if(sun_own_ && !sun_fixed_ && bounce_.closed_edge>0) c.closed={bounce_.closed_edge,bounce_.closed_light,0,0};
             c.closed.w=bounce_.closed_view;
         }
-        c.closed.z=float(fog_index+((scene.lamp_glass(o,*draw.asset)>>draw.surface)&1?4u:0u));
+        c.closed.z=float(fog_index+(draw.glass?4u:0u));
         // The zone's water (water_on): on our scenery that is not a cut-out (a tree's or a fence's foot under water follows
         // the painted colours' dial, as before). A solid piece's own colour carries its depth under the water, map or none
         // (0: dry). A ship's sea is left to the game's light either way. A picture of the water's surface, cut-out or not.
@@ -1292,70 +2070,211 @@ bool SceneryRenderer::render(const SceneRegistry &scene,const SceneryTarget &tar
             c.water_size.z=s.sea ? 1.f : s.water_picture ? 2.f : 0.f;
             c.water_size.w=bounce_on_ && bounce_.relief ? 1.f : 0.f;   // (relief_marked)
         }
-        const auto constants=r_->upload(sizeof c,256); if(!constants.cpu) {complete=false;continue;} memcpy(constants.cpu,&c,sizeof c);
-        r_->ensure_open(); if(r_->epoch!=list) return false;   // (a full upload ring ended the list this pass was bound to)
+        const auto constants=up(sizeof c,256); if(!constants.cpu) {complete=false;continue;}
+        if(zc_stream) zc_stream_copy(constants.cpu,&c,sizeof c); else memcpy(constants.cpu,&c,sizeof c);
+        if(!rec) { r_->ensure_open(); if(r_->epoch!=list) return false; }   // (a full upload ring ended the list this pass was bound to)
         const int clamp=o.alpha_mode==2?1:0;
-        if(!sampler_ready[clamp]) {
-            D3D12_SAMPLER_DESC samplers[2]{samplers_[0],samplers_[1]};
-            for(auto &sampler:samplers) {
-                if(!sampler.MaxAnisotropy) { sampler.Filter=D3D12_FILTER_MIN_MAG_MIP_LINEAR; sampler.MaxLOD=FLT_MAX; sampler.MaxAnisotropy=1; sampler.ComparisonFunc=D3D12_COMPARISON_FUNC_NEVER; }
-                add_mip_bias(sampler,target.mip_bias);   // world texture sharpness, main view only
-                add_aniso(sampler,aniso_);
-            }
-            samplers[0].AddressU=samplers[0].AddressV=clamp?D3D12_TEXTURE_ADDRESS_MODE_CLAMP:D3D12_TEXTURE_ADDRESS_MODE_WRAP;
-            sampler_tables[clamp]=r_->gpu_sampler_table(samplers,2); sampler_ready[clamp]=true;
-        }
-        if(pso!=bound_pso) {r_->list->SetPipelineState(pso); bound_pso=pso;}
-        r_->list->SetGraphicsRootConstantBufferView(0,constants.gpu);
+        if(!sampler_ready[clamp]) { sampler_tables[clamp]=p.samplers[clamp]; sampler_ready[clamp]=true; }   // (local zonecull w2: made by prepare_pass)
+        if(pso!=bound_pso) {cl->SetPipelineState(pso); bound_pso=pso; ++zc_pso;}
+        ++zc_draws;
+        cl->SetGraphicsRootConstantBufferView(0,constants.gpu);
         if(textures[0].ptr!=bound_textures[0] || textures[1].ptr!=bound_textures[1] || textures[2].ptr!=bound_textures[2] || textures[3].ptr!=bound_textures[3]) {
-            r_->list->SetGraphicsRootDescriptorTable(1,r_->gpu_srv_table(textures,4));
+            cl->SetGraphicsRootDescriptorTable(1,r_->gpu_srv_table_kept(textures,4,rec)); ++zc_tables;
             for(unsigned i=0;i<4;++i) bound_textures[i]=textures[i].ptr;
         }
-        if(clamp!=bound_sampler) {r_->list->SetGraphicsRootDescriptorTable(2,sampler_tables[clamp]); bound_sampler=clamp;}
+        if(clamp!=bound_sampler) {cl->SetGraphicsRootDescriptorTable(2,sampler_tables[clamp]); bound_sampler=clamp;}
         if(draw.pose>=b.positions.size()) {complete=false;continue;}
         const D3D12_VERTEX_BUFFER_VIEW streams[]{b.positions[draw.pose],b.attributes};
-        r_->list->IASetVertexBuffers(0,2,streams); r_->list->IASetIndexBuffer(&b.indices); r_->list->DrawIndexedInstanced(b.count,1,0,0,0);
+        if(zc_ab_off || !streams_bound || memcmp(streams,bound_streams,sizeof streams)) { cl->IASetVertexBuffers(0,2,streams); memcpy(bound_streams,streams,sizeof streams); ++zc_ia; }
+        if(zc_ab_off || !streams_bound || memcmp(&b.indices,&bound_index,sizeof bound_index)) { cl->IASetIndexBuffer(&b.indices); bound_index=b.indices; }
+        streams_bound=true;
+        cl->DrawIndexedInstanced(b.count,1,0,0,0);
         // A ground layer with a material of its own (a label, a finish grid or material maps) under our own light: again,
         // its surface alone (Constants::layer), so path tracing's shine takes the layer's material where the layer shows,
         // not the solid piece's under it. (A layer without one, and the sky's and the effects' layers, are left as before.)
         if(labels && !cut && s.blend && !rigid && sun_ && sun_own_ && (s.label.kind || s.label.roughness || tile || mapped)) {
-            if(auto *surface_pso=state(target.color,target.depth,s,o.reverse_cull,bias,rigid,true,true)) {
+            if(auto *surface_pso=state(target.color,target.depth,s,o.reverse_cull,bias,rigid,true,true,&psos)) {
                 c.layer.x=float(r_->frame%65536);
-                const auto again=r_->upload(sizeof c,256);
+                const auto again=up(sizeof c,256);
+                if(!rec) { r_->ensure_open(); if(r_->epoch!=list) return false; }
                 if(again.cpu) {
                     memcpy(again.cpu,&c,sizeof c);
-                    if(surface_pso!=bound_pso) {r_->list->SetPipelineState(surface_pso); bound_pso=surface_pso;}
-                    r_->list->SetGraphicsRootConstantBufferView(0,again.gpu);
-                    r_->list->DrawIndexedInstanced(b.count,1,0,0,0);
+                    if(surface_pso!=bound_pso) {cl->SetPipelineState(surface_pso); bound_pso=surface_pso;}
+                    cl->SetGraphicsRootConstantBufferView(0,again.gpu);
+                    cl->DrawIndexedInstanced(b.count,1,0,0,0); ++zc_layers;
                 }
             }
         }
         // Surfaces that write depth; see-through ones (no depth) keep the motion of what is behind them.
-        if(motion_ && (o.family==SceneFamily::Fixed || o.family==SceneFamily::Transport || o.moving || b.positions.size()>1) && (!s.blend || rigid))
-            record_motion(o,draw,b,bias,textures[0]);
+        if(mo && (o.family==SceneFamily::Fixed || o.family==SceneFamily::Transport || o.moving || b.positions.size()>1) && (!s.blend || rigid))
+        {
+            if(rec) { std::lock_guard<std::mutex> lock(motion_lock_); record_motion(*mo,part ? *job_motion_draws2_ : *job_motion_draws_,o,draw,b,bias,textures[0]); }
+            else record_motion(*mo,mo->draws,o,draw,b,bias,textures[0]);
+            ++zc_motion;
+        }
     }
-    if(sun_) r_->list->OMSetRenderTargets(1,&target.rtv,FALSE,&target.dsv);   // the sun's two targets go with our scenery
+    if(cut_draws) {
+        std::lock_guard<std::mutex> lock(cut_lock_); cut_lamp_draws_+=cut_draws;
+        if(cut_nearest<cut_lamp_nearest_) { cut_lamp_nearest_=cut_nearest; cut_lamp_at_=cut_at; }
+    }
+    if(zc_stream) _mm_sfence();   // (local zonecull p2: the streamed constants before the list is submitted)
+    unsigned zc_unique=0,zc_uniqueobj=0;
+    const bool zc_say=part==0 && target.view_id==0 && r_->frame%1000==0 && zc_summary_due(1);   // (local zonecull n1: at most every 5 minutes)
+    if(zc_say) {   // (how many draws share an asset's surface: what instancing could merge)
+        std::vector<std::pair<const void *,unsigned>> keys; std::vector<const void *> assets; keys.reserve(opaque.size());
+        for(const auto &d:opaque) if(!d.asset->surfaces[d.surface].blend) { keys.push_back({d.asset,d.surface*256+d.pose}); assets.push_back(d.asset); }
+        std::sort(keys.begin(),keys.end()); zc_unique=unsigned(std::unique(keys.begin(),keys.end())-keys.begin());
+        std::sort(assets.begin(),assets.end()); zc_uniqueobj=unsigned(std::unique(assets.begin(),assets.end())-assets.begin());
+        log("zonecull: scenery unique opaque surfaces %u (of %zu non-blend draws), unique assets %u",zc_unique,keys.size(),zc_uniqueobj);
+    }
+    if(zc_say)
+        log("zonecull: scenery frame %llu draws %u objects %u pso %u tables %u streams %u layers %u motion %u kept %llu/%llu",(unsigned long long)r_->frame,zc_draws,zc_objects,zc_pso,zc_tables,zc_ia,zc_layers,zc_motion,
+            (unsigned long long)r_->stats_kept_hits,(unsigned long long)r_->stats_kept_misses);
+    if(sun_) cl->OMSetRenderTargets(1,&target.rtv,FALSE,&target.dsv);   // the sun's two targets go with our scenery
     return complete;
+}
+// ---- (local zonecull w2) the scenery worker -------------------------------------------------------------------------
+// One job a frame: the main view's draw recording (record_pass) and the occlusion reduction after it, on the worker's
+// own list, which the next submission runs between the list closed at the job's start and the one opened after it, so
+// the GPU sees the same order as before. The game thread goes on with the game's draws meanwhile.
+bool SceneryRenderer::post_job(const SceneRegistry &scene,const SceneryTarget &target,const XMFLOAT4X4 &vp,const XMFLOAT3 &eye,
+                               const ZoneLight *light,const XMFLOAT4X4 &view,const PassState &p,Image &depth,bool cull,double a_ms) {
+    if(job_out_ || !r_->zc_idle() || !r_->zc_rec_init(rec_)) return false;
+    if(!job_motion_draws_) job_motion_draws_=new std::vector<MotionDraw>();
+    // (local zonecull wx19) Many draws: the second half goes to a second worker. (Fewer are done before the game thread asks.)
+    static const bool may_split=cfg_int("native.scene_split",1)!=0;
+    bool split=may_split && !(zc_p2_off&8192) && sorted_.size()>=600 && r_->zc_rec_init(rec2_,1);
+    if(split && !job_motion_draws2_) job_motion_draws2_=new std::vector<MotionDraw>();
+    if(split && !job_thread2_) {
+        job_thread2_=CreateThread(nullptr,0,job_main2,this,0,nullptr);
+        if(job_thread2_) log("zonecull: wx19 second scenery worker started"); else split=false;
+    }
+    if(!job_thread_) {
+        job_thread_=CreateThread(nullptr,0,job_main,this,0,nullptr);
+        if(!job_thread_) return false;
+        log("zonecull: w2 scenery worker started");
+    }
+    const bool hiz=cull && zc_hiz_build(*r_);   // (made here, on the game thread)
+    auto &j=job_;
+    j.scene=&scene; j.target=target; j.vp=vp; j.view=view; j.eye=eye; j.has_light=light!=nullptr; if(light) j.light=*light;
+    j.p=p; j.depth=&depth; j.depth_state=depth.state; j.cull=hiz; j.epoch=scene.epoch; j.begun=j.complete=j.begun2=j.complete2=false; j.ms=0; j.a_ms=a_ms;
+    j.split=split; j.mid=split ? sorted_.size()/2 : SIZE_MAX; job_left_=split ? 2 : 1;
+    job_motion_=motion_; job_motion_draws_->clear(); if(job_motion_draws2_) job_motion_draws2_->clear();
+    r_->zc_join_fn_=[](void *self) { static_cast<SceneryRenderer *>(self)->join(); };
+    r_->zc_join_ctx_=this;
+    r_->zc_split();
+    rec_.fence=rec2_.fence=r_->zc_split_fence_;
+    job_out_=true;
+    InterlockedIncrement(&job_seq_); WakeByAddressSingle(const_cast<LONG *>(&job_seq_));
+    return true;
+}
+DWORD WINAPI SceneryRenderer::job_main(void *self) {
+    auto &s=*static_cast<SceneryRenderer *>(self);
+    LONG seen=s.job_done_;
+    for(;;) {
+        LONG now;
+        while((now=s.job_seq_)==seen) WaitOnAddress(&s.job_seq_,&seen,sizeof(LONG),INFINITE);
+        if(s.job_quit_) break;
+        s.run_job();
+        seen=now;
+    }
+    return 0;
+}
+DWORD WINAPI SceneryRenderer::job_main2(void *self) {   // (local zonecull wx19)
+    auto &s=*static_cast<SceneryRenderer *>(self);
+    LONG seen=0;
+    for(;;) {
+        LONG now;
+        while((now=s.job_seq2_)==seen) WaitOnAddress(&s.job_seq2_,&seen,sizeof(LONG),INFINITE);
+        if(s.job_quit_) break;
+        s.run_part(1);
+        seen=now;
+    }
+    return 0;
+}
+void SceneryRenderer::run_job() {
+    QueryPerformanceCounter(&job_.t0);
+    fog_scan(*job_.scene);
+    if(job_.split) { InterlockedIncrement(&job_seq2_); WakeByAddressSingle(const_cast<LONG *>(&job_seq2_)); }
+    run_part(0);
+}
+// One part of the job; the part that ends last says the job is done. The occlusion reduction reads the depth of all of it,
+// so it goes on the last list.
+void SceneryRenderer::run_part(unsigned part) {
+    auto &j=job_; ZcRec &rec=part ? rec2_ : rec_; const bool last=part==1 || !j.split; bool complete=false;
+    const bool begun=r_->zc_rec_begin(rec);
+    if(begun) {
+        try { complete=record_pass(*j.scene,j.target,j.vp,j.eye,j.has_light?&j.light:nullptr,j.view,j.p,&rec,part,part ? j.mid : 0,last ? SIZE_MAX : j.mid); }
+        catch(const std::bad_alloc &) { complete=false; }   // (no memory left in the 32-bit game: incomplete, not the game's end)
+        if(last && complete && j.cull) zc_hiz_record(*r_,*j.depth,j.target.width,j.target.height,j.vp,j.view,j.epoch,&rec,j.depth_state);
+        r_->zc_rec_end(rec);
+    }
+    (part ? j.begun2 : j.begun)=begun; (part ? j.complete2 : j.complete)=complete;
+    if(InterlockedDecrement(&job_left_)!=0) return;
+    LARGE_INTEGER t1,f; QueryPerformanceCounter(&t1); QueryPerformanceFrequency(&f); j.ms=1e3*double(t1.QuadPart-j.t0.QuadPart)/double(f.QuadPart);
+    InterlockedExchange(&job_done_,job_seq_); WakeByAddressSingle(const_cast<LONG *>(&job_done_));
+}
+void SceneryRenderer::end_main() {   // (local zonecull w2d)
+    if(job_out_) { end_pending_=true; return; }
+    end_now();
+}
+void SceneryRenderer::join() {
+    if(!job_out_) return;
+    LARGE_INTEGER t0,t1,f; QueryPerformanceCounter(&t0);
+    const LONG want=job_seq_; LONG done; bool waited=false;
+    while((done=job_done_)!=want) { waited=true; WaitOnAddress(&job_done_,&done,sizeof(LONG),INFINITE); }
+    QueryPerformanceCounter(&t1); QueryPerformanceFrequency(&f); const double ms=1e3*double(t1.QuadPart-t0.QuadPart)/double(f.QuadPart);
+    job_out_=false;
+    if(end_pending_) { end_pending_=false; end_now(); }   // (local zonecull w2d: the worker has read them)
+    auto &j=job_;
+    if(!j.split) j.begun2=j.complete2=true;
+    r_->zc_attach(j.begun ? rec_.list : nullptr,j.split && j.begun2 ? rec2_.list : nullptr);
+    if(j.split) job_motion_draws_->insert(job_motion_draws_->end(),job_motion_draws2_->begin(),job_motion_draws2_->end());
+    if(job_motion_ && !job_motion_draws_->empty())   // (before the characters' records, as when drawn on the game thread)
+        job_motion_->draws.insert(job_motion_->draws.begin(),job_motion_draws_->begin(),job_motion_draws_->end());
+    job_motion_draws_->clear(); job_motion_=nullptr;
+    job_last_ok_=j.begun && j.complete && j.begun2 && j.complete2;
+    ++w2_worker_; w2_job_ms_+=j.ms; w2_join_ms_+=ms; if(waited) ++w2_waited_;
+    if(!job_last_ok_) {
+        ++w2_bad_;
+        static unsigned said=0;
+        if(said<20) { ++said; log("zonecull: w2 a scenery job came back %s (frame %llu): pieces may be missing this frame",j.begun && j.begun2?"incomplete":"not begun",(unsigned long long)r_->frame); }
+    }
+    if(r_->frame_times) r_->frame_times->w2(1,float(j.a_ms),float(j.ms),float(ms));
+}
+void SceneryRenderer::w2_log() {
+    if(w2_frames_<600 || !zc_summary_due(2)) return;   // (local zonecull n1: a summary at most every 5 minutes)
+    const double n=double(w2_frames_),w=w2_worker_?double(w2_worker_):1.0,i=w2_frames_>w2_worker_?double(w2_frames_-w2_worker_):1.0;
+    log("zonecull: w2 %llu frames: worker %llu (with the sun %llu), here %llu (switch off %llu, not allowed (eyes, stereo; sun with w2d off) %llu, zone preload %llu, incomplete %llu, after a bad job %llu, other %llu); "
+        "bad jobs %llu; game-thread half %.3f ms, worker recording %.3f ms, join wait %.3f ms (%llu waited), recording here %.3f ms; "
+        "worker ring waits %llu fails %llu; fence mismatches %llu",
+        (unsigned long long)w2_frames_,(unsigned long long)w2_worker_,(unsigned long long)w2_sun_,(unsigned long long)(w2_frames_-w2_worker_),(unsigned long long)w2_off_,
+        (unsigned long long)w2_nodefer_,(unsigned long long)w2_report_,(unsigned long long)w2_incomplete_,(unsigned long long)w2_lastbad_,
+        (unsigned long long)w2_other_,(unsigned long long)w2_bad_,w2_a_ms_/n,w2_job_ms_/w,w2_join_ms_/w,(unsigned long long)w2_waited_,w2_inline_b_ms_/i,
+        (unsigned long long)rec_.waits,(unsigned long long)rec_.fails,(unsigned long long)r_->stats_zc_fence_mismatch);
+    w2_frames_=w2_worker_=w2_off_=w2_nodefer_=w2_report_=w2_incomplete_=w2_lastbad_=w2_other_=w2_bad_=w2_waited_=w2_sun_=0;
+    w2_job_ms_=w2_join_ms_=w2_a_ms_=w2_inline_b_ms_=0;
 }
 // Where the piece was last frame: a moving-zone piece from the zone's matrix then (drawn last frame or not); any other
 // from what the main view showed of it last frame. Its pose then only when it is the same level of detail (each level
 // has its own poses): otherwise the pose now. A piece first shown, or a new level of a still piece: camera motion only.
-void SceneryRenderer::record_motion(const SceneObject &o,const Draw &draw,const SurfaceBuffer &b,unsigned bias,D3D12_CPU_DESCRIPTOR_HANDLE texture) {
-    const auto &shown=motion_->piece(o.key,o.generation,draw.asset,draw.pose,o.world);
+void SceneryRenderer::record_motion(MotionSink &m,std::vector<MotionDraw> &out,const SceneObject &o,const Draw &draw,const SurfaceBuffer &b,unsigned bias,D3D12_CPU_DESCRIPTOR_HANDLE texture) {
+    const XMFLOAT4X4 now_world=blown_world(o);
+    const auto &shown=m.piece(o.key,o.generation,draw.asset,draw.pose,now_world);
     const bool same_level=shown.before && shown.before_asset==draw.asset && shown.before_pose<b.positions.size();
     XMFLOAT4X4 before_world; unsigned before_pose=same_level?shown.before_pose:draw.pose;
-    if(o.moving && motion_->moving_still) before_world=o.world;
-    else if(o.moving && motion_->moving_ready) XMStoreFloat4x4(&before_world,XMLoadFloat4x4(&o.world)*XMLoadFloat4x4(&motion_->moving_step));
+    if(o.moving && m.moving_still) before_world=now_world;
+    else if(o.moving && m.moving_ready) XMStoreFloat4x4(&before_world,XMLoadFloat4x4(&now_world)*XMLoadFloat4x4(&m.moving_step));
     else if(same_level) before_world=shown.before_world;
     else return;
-    const bool moved=memcmp(&before_world,&o.world,sizeof o.world)!=0;
+    const bool moved=memcmp(&before_world,&now_world,sizeof now_world)!=0;
     if(!moved && before_pose==draw.pose) return;
     // Leaves and grass: the draw's own cut-out (ps_main): the base map's alpha (the null view, alpha 0, for a bump surface
     // without one), or alpha 1 for a plain surface without a texture, times the vertex alpha.
     const auto &s=draw.asset->surfaces[draw.surface];
     const uint32_t cut=o.alpha_mode!=1 ? 0u : !s.bump && !s.texture ? 2u : 1u;
-    motion_->draws.push_back({b.positions[draw.pose],b.positions[before_pose],b.indices,D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST,0,b.count,
-        o.world,before_world,moved?MotionScenery:MotionWind,float(bias),&o,cut?b.attributes:D3D12_VERTEX_BUFFER_VIEW{},
+    out.push_back({b.positions[draw.pose],b.positions[before_pose],b.indices,D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST,0,b.count,
+        now_world,before_world,moved?MotionScenery:MotionWind,float(bias),&o,cut?b.attributes:D3D12_VERTEX_BUFFER_VIEW{},
         cut==1?texture:D3D12_CPU_DESCRIPTOR_HANDLE{},cut,o.alpha_mode==2?1u:0u});
 }
 }

@@ -8,6 +8,7 @@
 
 namespace xi12::native {
 struct MotionSink;
+struct MotionDraw;
 struct SceneryTarget {
     unsigned width=0,height=0;
     DXGI_FORMAT color=DXGI_FORMAT_UNKNOWN,depth=DXGI_FORMAT_UNKNOWN;
@@ -37,7 +38,14 @@ public:
     void init(Device &device, Renderer &renderer) { device_ = &device; r_ = &renderer; }
     void shutdown();
     bool render(const SceneRegistry &scene, Image &color, Image &depth, const DirectX::XMFLOAT4X4 &view_projection,
-        const DirectX::XMFLOAT3 &eye, const ZoneLight *light, const DirectX::XMFLOAT4X4 &view, const LookShift &shift = {});
+        const DirectX::XMFLOAT3 &eye, const ZoneLight *light, const DirectX::XMFLOAT4X4 &view, const LookShift &shift = {}, bool defer = false);
+    // (local zonecull w2) render's `defer`: the caller allows the draw recording to run on the scenery worker (no sun, no
+    // headset, the flat main view); render then returns the frame as drawn once its game-thread half is done, and the
+    // recording is joined by join(): every submission does (Renderer::submit), the cut before its motion passes, Present.
+    void join();
+    // (local zonecull w2d) After the main view's render: the sun's, its shape's and bounce light's settings back to none
+    // (sun_targets, sun_shape, bounce with null); with the draw recording out on the worker, which reads them, at its join.
+    void end_main();
     bool render(const SceneRegistry &scene, const SceneryTarget &target, const DirectX::XMFLOAT4X4 &view_projection,
         const DirectX::XMFLOAT3 &eye, const ZoneLight *light, const DirectX::XMFLOAT4X4 &view);
     void material_state(const D3D12_SAMPLER_DESC (&samplers)[2]) { memcpy(samplers_,samplers,sizeof samplers_); }
@@ -141,6 +149,7 @@ public:
         DirectX::XMFLOAT4 middle{};   // the point the grids are centred on; w: cells up or down to each grid's middle
         float strength=1,floor=0;
         float least[3]{};   // the least light anywhere, a colour (min_light of the zone's ambient; 0: none)
+        float least_sunlit=1;   // (local zonecull) ... its share the sun adds to (sun_less); the rest of it and the sun: the brighter
         bool alone=false;
         // Closed-in places (lamps_enclosed): the open sky's edge (bounce_closed; 0: off), how much of the game's light is
         // kept there (the indoor dial), the check view.
@@ -188,7 +197,15 @@ private:
     struct SurfaceBuffer;
     // One surface to draw. The registry's piece keeps the asset alive for the frame; the buffer is resolved once
     // in select (no map lookup per draw).
-    struct Draw { const SceneObject *object; const SceneryAsset *asset; const SurfaceBuffer *buffer; unsigned surface,pose; float distance; };
+    struct Draw { const SceneObject *object; const SceneryAsset *asset; const SurfaceBuffer *buffer; unsigned surface,pose; float distance;
+                  uint8_t zc_hide=0;     // (local zonecull p2: render's occlusion answer, once per piece and model)
+                  uint8_t blend=0;       // (local zonecull wx12: its surface's own, noted in select)
+                  uint8_t glass=0;       // (local zonecull w2: the lamp glass bit, worked out on the game thread)
+                  uint8_t fog=0;         // (local zonecull wx19: its fog colour's place in fog_table_, 0 none; fog_scan)
+                  // (local zonecull w2d) its material maps (mat 1: map_views; 2: the pack has none, the check's red) and
+                  // finish-grid tile, looked up on the game thread (they read the texture's picture, which the game may write
+                  // anew while the worker records)
+                  uint8_t mat=0; int16_t tile=0; D3D12_CPU_DESCRIPTOR_HANDLE map_views[2]{}; };
     // Valid until the next select: the scratch lists are kept between calls so a view costs no allocation.
     const std::vector<Draw> &select(const SceneRegistry &scene,const DirectX::XMFLOAT4X4 &view_projection,const DirectX::XMFLOAT3 &eye,unsigned view_id,bool &complete);
 #ifdef XI12_SCENE_DEBUG
@@ -213,7 +230,46 @@ private:
     Device *device_ = nullptr;
     Renderer *r_ = nullptr;
     MotionSink *motion_ = nullptr;
-    void record_motion(const SceneObject &o, const Draw &draw, const SurfaceBuffer &b, unsigned bias, D3D12_CPU_DESCRIPTOR_HANDLE texture);
+    void record_motion(MotionSink &m, std::vector<MotionDraw> &out, const SceneObject &o, const Draw &draw, const SurfaceBuffer &b, unsigned bias, D3D12_CPU_DESCRIPTOR_HANDLE texture);
+    // (local zonecull w2) The pass in two halves: prepare_pass on the game thread (select, sort, cull, the maps' and the
+    // textures' uploads and state changes, the sampler tables), record_pass the draw recording (rec: on the worker's own
+    // list, ring and views; null: on the game thread's).
+    struct PassState { bool complete=true,report=false,maps=false,grids=false,wet=false,seas=false,inside=false,prepassed=false,premapped=false;
+                       unsigned missing_textures=0; D3D12_GPU_DESCRIPTOR_HANDLE samplers[2]{}; };
+    bool prepare_pass(const SceneRegistry &scene,const SceneryTarget &target,const DirectX::XMFLOAT4X4 &vp,const DirectX::XMFLOAT3 &eye,const DirectX::XMFLOAT4X4 &view,PassState &p);
+    bool record_pass(const SceneRegistry &scene,const SceneryTarget &target,const DirectX::XMFLOAT4X4 &vp,const DirectX::XMFLOAT3 &eye,const ZoneLight *light,const DirectX::XMFLOAT4X4 &view,const PassState &p,ZcRec *rec,unsigned part=0,size_t from=0,size_t to=SIZE_MAX);
+    // (local zonecull wx19) What the pass notes of its pieces' fog, for every draw of sorted_ at once, ahead of
+    // record_pass: the job's two parts then only read it.
+    void fog_scan(const SceneRegistry &scene);
+    struct Job { const SceneRegistry *scene=nullptr; SceneryTarget target{}; DirectX::XMFLOAT4X4 vp{},view{}; DirectX::XMFLOAT3 eye{};
+                 ZoneLight light{}; bool has_light=false; PassState p{}; Image *depth=nullptr; D3D12_RESOURCE_STATES depth_state{};
+                 bool cull=false; uint64_t epoch=0; bool begun=false,complete=false; double ms=0,a_ms=0;
+                 // (local zonecull wx19) split: the draws from mid on are recorded by a second worker, into a list of its own
+                 bool split=false,begun2=false,complete2=false; size_t mid=SIZE_MAX; LARGE_INTEGER t0{}; };
+    Job job_;
+    ZcRec rec_,rec2_;
+    MotionSink *job_motion_=nullptr;
+    std::vector<MotionDraw> *job_motion_draws_=nullptr,*job_motion_draws2_=nullptr;
+    HANDLE job_thread_=nullptr,job_thread2_=nullptr;
+    volatile LONG job_seq2_=0,job_left_=0;   // (wx19: the second worker's call; the parts still being recorded)
+    // What both parts write: the pipelines made, the pieces' motion records, the cut-outs' lamps.
+    std::shared_mutex pipelines_lock_; std::mutex motion_lock_,cut_lock_;
+    // A part's last pipelines by key, so that most draws ask for theirs without the lock.
+    struct PsoMemo { uint64_t key[32]{}; ID3D12PipelineState *pso[32]{}; };
+    static DWORD WINAPI job_main2(void *self);
+    void run_part(unsigned part);
+    volatile LONG job_seq_=0,job_done_=0,job_quit_=0;
+    bool job_out_=false,job_last_ok_=true;
+    bool end_pending_=false;   // (local zonecull w2d: end_main's reset waits for the join)
+    void end_now() { sun_targets(nullptr); sun_shape(1.f,nullptr); bounce(nullptr); }
+    static DWORD WINAPI job_main(void *self);
+    void run_job();
+    bool post_job(const SceneRegistry &scene,const SceneryTarget &target,const DirectX::XMFLOAT4X4 &vp,const DirectX::XMFLOAT3 &eye,
+                  const ZoneLight *light,const DirectX::XMFLOAT4X4 &view,const PassState &p,Image &depth,bool cull,double a_ms);
+    void w2_log();
+    // the w2 log line's counts (every 600 main-view passes)
+    uint64_t w2_frames_=0,w2_worker_=0,w2_off_=0,w2_nodefer_=0,w2_report_=0,w2_incomplete_=0,w2_lastbad_=0,w2_other_=0,w2_bad_=0,w2_waited_=0,w2_sun_=0;
+    double w2_job_ms_=0,w2_join_ms_=0,w2_a_ms_=0,w2_inline_b_ms_=0;
     Microsoft::WRL::ComPtr<ID3D12RootSignature> root_;
     Microsoft::WRL::ComPtr<ID3DBlob> vs_, ps_,sun_ps_;
     Microsoft::WRL::ComPtr<ID3DBlob> own_vs_,own_ps_,layer_ps_;   // our own sun light's shaders (null: unavailable)
@@ -267,8 +323,9 @@ private:
     unsigned last_surfaces_=0;
     bool pipeline();
     // ours: a draw lit by our own sun light (with it on: not a cut-out).
-    ID3D12PipelineState *state(DXGI_FORMAT color, DXGI_FORMAT depth, const ScenerySurface &surface, bool reverse_cull, unsigned bias, bool rigid=false,bool ours=false,bool layer=false);
+    ID3D12PipelineState *state(DXGI_FORMAT color, DXGI_FORMAT depth, const ScenerySurface &surface, bool reverse_cull, unsigned bias, bool rigid=false,bool ours=false,bool layer=false,PsoMemo *memo=nullptr);
     const AssetBuffers *upload(const std::shared_ptr<SceneryAsset> &asset);
     std::vector<Draw> draws_, blend_;
+    std::vector<Draw> sorted_;   // (local zonecull change: render's draws grouped by asset surface)
 };
 }

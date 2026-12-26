@@ -16,6 +16,7 @@
 #include "../look_settings.hpp"
 #include "../lamp_labels.hpp"
 #include "../frame_cost.hpp"
+#include "../tool_draws.hpp"
 #include "xi.hpp"
 #include "file_layout.hpp"
 #include "imgui.h"
@@ -816,6 +817,7 @@ void run(const std::string &words) {
     } else if (!words.compare(0, 7, "addons ")) {   // (our Ashita add-on's, whenever they change)
         addons = words.substr(7);
         xi12::log("native: add-ons: %s", addons.c_str());
+        xi12::tool_draws::note_addons(addons);   // (local zonecull wx20)
     } else if (!words.compare(0, 7, "import ")) {
         import_from(wide(words.substr(7), CP_ACP));   // (the add-ons' paths are in the game's code page)
     } else if (const int p = page_of(words); p >= 0) {
