@@ -1017,8 +1017,10 @@ namespace xi12::native
 					return a;
 				}
 			}
-			// ... and a large one (a texture level, a buffer's contents) does end it: the caller opens the next list
-			// and binds again (the device by `epoch`). With no list open the ring holds what no list has used yet.
+			// ... and a large one (a texture level, a buffer's contents) does end it, as does a piece the slices have no
+			// memory for. The next list is opened here (a caller must never record into a closed one), with nothing bound:
+			// a caller that had bound anything binds it again (the device by `epoch`), or takes its room first. With no
+			// list open the ring holds what no list has used yet.
 			if (!open_)
 				break;
 			++stats_upload_ends;
@@ -1026,6 +1028,7 @@ namespace xi12::native
 			wait(fence_value);
 			retire();
 			ring_head_ = ring_tail_ = 0;   // empty now: from its start, so that any size up to the ring fits
+			ensure_open();
 		}
 		log("native: upload ring exhausted (%llu bytes)", static_cast<unsigned long long>(size));
 		return a;

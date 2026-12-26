@@ -188,8 +188,8 @@ namespace xi12::native
 
 		// upload ring (transient: valid until the submission that used it completes). Full, it waits for lists in
 		// flight (stats_upload_waits); when the open list alone has filled it, a piece up to 64 KB comes from the
-		// slices and the list stays (stats_upload_slices), a larger one submits the list and leaves none open
-		// (stats_upload_ends).
+		// slices and the list stays (stats_upload_slices), a larger one submits the list and opens the next, with
+		// nothing bound (stats_upload_ends): a pass takes its room before it binds, or looks at `epoch` after.
 		UploadAlloc upload(UINT64 size, UINT64 align);
 		uint64_t stats_upload_waits = 0, stats_upload_slices = 0, stats_upload_ends = 0;
 		// Room for `bytes` more uploads without a submission: submits and waits for older work only when the ring is
@@ -200,6 +200,7 @@ namespace xi12::native
 		DescriptorHeapCpu srv_cpu, rtv_cpu, dsv_cpu;
 		// shader-visible rings
 		D3D12_GPU_DESCRIPTOR_HANDLE gpu_srv_table(const D3D12_CPU_DESCRIPTOR_HANDLE *src, UINT count);
+		// (a full sampler heap starts over on a new list: a pass asks for its samplers before it binds, or looks at `epoch`)
 		D3D12_GPU_DESCRIPTOR_HANDLE gpu_sampler_table(const D3D12_SAMPLER_DESC *descs, UINT count);
 		ID3D12DescriptorHeap *srv_gpu = nullptr, *sampler_gpu = nullptr;
 		D3D12_CPU_DESCRIPTOR_HANDLE null_srv_2d, null_srv_cube;

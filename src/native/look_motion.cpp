@@ -256,7 +256,8 @@ bool LookMotion::prepare(const MotionFrame &f, const std::vector<MotionDraw> &dr
         draw_textures_[i] = last_table;
     }
     cut_samplers_[0] = cut_samplers_[1] = {};
-    if (cuts) for (int c = 0; c < 2; ++c) cut_samplers_[c] = r_->gpu_sampler_table(&cut_samplers[c], 1);
+    // (the first again: where the second has filled the sampler heap, it starts over and the first one's place is another's)
+    if (cuts) for (const int c : {0, 1, 0}) cut_samplers_[c] = r_->gpu_sampler_table(&cut_samplers[c], 1);
     else { D3D12_SAMPLER_DESC plain{}; plain.Filter = D3D12_FILTER_MIN_MAG_MIP_POINT; plain.AddressU = plain.AddressV = plain.AddressW = D3D12_TEXTURE_ADDRESS_MODE_WRAP;
            plain.MaxLOD = D3D12_FLOAT32_MAX; cut_samplers_[0] = cut_samplers_[1] = r_->gpu_sampler_table(&plain, 1); }
     size_t blocks = 0;

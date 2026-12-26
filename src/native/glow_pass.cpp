@@ -192,6 +192,9 @@ ID3D12PipelineState *GlowPass::pipeline(const char *entry, DXGI_FORMAT format, b
 
 void GlowPass::bind(UINT width, UINT height, D3D12_CPU_DESCRIPTOR_HANDLE body, D3D12_CPU_DESCRIPTOR_HANDLE shrunk, D3D12_CPU_DESCRIPTOR_HANDLE whole,
                     ID3D12Resource *depth, DXGI_FORMAT depth_format, unsigned slice, const Constants &constants) {
+    // The room first: a full upload ring ends the list, and what was bound goes with it. (So the callers set their targets after.)
+    const UploadAlloc a = r_->upload(sizeof constants, 256);
+    if (a.cpu) memcpy(a.cpu, &constants, sizeof constants);
     auto *l = r_->list;
     D3D12_SHADER_RESOURCE_VIEW_DESC view{};   // (written anew for every use: the table below copies it)
     view.Format = depth ? depth_format : DXGI_FORMAT_R32_FLOAT;
@@ -201,8 +204,6 @@ void GlowPass::bind(UINT width, UINT height, D3D12_CPU_DESCRIPTOR_HANDLE body, D
     view.Texture2DArray.FirstArraySlice = slice;
     r_->dev->CreateShaderResourceView(depth, &view, r_->srv_cpu.at(depth_srv_));
     l->SetGraphicsRootSignature(root_.Get());
-    const UploadAlloc a = r_->upload(sizeof constants, 256);
-    if (a.cpu) memcpy(a.cpu, &constants, sizeof constants);
     l->SetGraphicsRootConstantBufferView(0, a.gpu);
     const D3D12_CPU_DESCRIPTOR_HANDLE table[4]{body, shrunk, r_->srv_cpu.at(depth_srv_), whole};
     l->SetGraphicsRootDescriptorTable(1, r_->gpu_srv_table(table, 4));
@@ -217,9 +218,9 @@ void GlowPass::shrink(D3D12_CPU_DESCRIPTOR_HANDLE target, UINT width, UINT heigh
     Constants c{};
     c.size[0] = float(width); c.size[1] = float(height);
     c.ratio[0] = float(body_width) / float(width); c.ratio[1] = float(body_height) / float(height);
-    r_->list->OMSetRenderTargets(1, &target, FALSE, nullptr);
     bind(width, height, body, r_->null_srv_2d, r_->null_srv_2d, nullptr, DXGI_FORMAT_UNKNOWN, 0, c);
     r_->list->SetPipelineState(pipeline("ps_shrink", DXGI_FORMAT_B8G8R8A8_UNORM, false));
+    r_->list->OMSetRenderTargets(1, &target, FALSE, nullptr);
     r_->list->DrawInstanced(3, 1, 0, 0);
 }
 
@@ -228,8 +229,8 @@ void GlowPass::fill(D3D12_CPU_DESCRIPTOR_HANDLE target, UINT width, UINT height,
     Constants c{};
     c.size[0] = float(width); c.size[1] = float(height);
     if (depth) { c.lens[0] = projection._33 / projection._34; c.lens[1] = projection._43; }
-    r_->list->OMSetRenderTargets(1, &target, FALSE, nullptr);
     bind(width, height, body, r_->null_srv_2d, r_->null_srv_2d, depth, depth_format, slice, c);
+    r_->list->OMSetRenderTargets(1, &target, FALSE, nullptr);
     r_->list->SetPipelineState(pipeline("ps_fill", DXGI_FORMAT_B8G8R8A8_UNORM, false));
     r_->list->DrawInstanced(3, 1, 0, 0);
 }
@@ -237,9 +238,9 @@ void GlowPass::fill(D3D12_CPU_DESCRIPTOR_HANDLE target, UINT width, UINT height,
 void GlowPass::solid(D3D12_CPU_DESCRIPTOR_HANDLE target, DXGI_FORMAT format, UINT width, UINT height, D3D12_CPU_DESCRIPTOR_HANDLE body) {
     Constants c{};
     c.size[0] = float(width); c.size[1] = float(height);
-    r_->list->OMSetRenderTargets(1, &target, FALSE, nullptr);
     bind(width, height, body, r_->null_srv_2d, r_->null_srv_2d, nullptr, DXGI_FORMAT_UNKNOWN, 0, c);
     r_->list->SetPipelineState(pipeline("ps_solid", format, false));
+    r_->list->OMSetRenderTargets(1, &target, FALSE, nullptr);
     r_->list->DrawInstanced(3, 1, 0, 0);
 }
 
@@ -255,8 +256,8 @@ void GlowPass::draw(D3D12_CPU_DESCRIPTOR_HANDLE target, const D3D12_CPU_DESCRIPT
     c.count = count;
     memcpy(c.copies, copies, count * sizeof *copies);
     const D3D12_CPU_DESCRIPTOR_HANDLE targets[2]{target, term ? *term : D3D12_CPU_DESCRIPTOR_HANDLE{}};
-    r_->list->OMSetRenderTargets(term ? 2 : 1, targets, FALSE, nullptr);
     bind(width, height, body, shrunk, whole, depth, depth_format, slice, c);
+    r_->list->OMSetRenderTargets(term ? 2 : 1, targets, FALSE, nullptr);
     r_->list->SetPipelineState(pipeline("ps_glow", format, term != nullptr));
     r_->list->DrawInstanced(3, 1, 0, 0);
 }

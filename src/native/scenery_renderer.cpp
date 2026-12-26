@@ -1035,6 +1035,19 @@ bool SceneryRenderer::render(const SceneRegistry &scene,const SceneryTarget &tar
     const bool inside=wet && map.inside.size()==map.level.size() && map_upload(inside_tex_,scene.water_generation,map.width,map.height,DXGI_FORMAT_R8_UNORM,[&](uint32_t *row,UINT y) {
         memcpy(row,&map.inside[size_t(y)*map.width],size_t(map.width));
     });
+    // The two sampler tables (wrap, and clamp for alpha mode 2), before anything is bound: a full sampler heap starts over on
+    // a new list. (The first again: where the second has filled the heap, the first one's place is another's.)
+    D3D12_GPU_DESCRIPTOR_HANDLE sampler_tables[2]{};
+    for(const int clamp:{0,1,0}) {
+        D3D12_SAMPLER_DESC samplers[2]{samplers_[0],samplers_[1]};
+        for(auto &sampler:samplers) {
+            if(!sampler.MaxAnisotropy) { sampler.Filter=D3D12_FILTER_MIN_MAG_MIP_LINEAR; sampler.MaxLOD=FLT_MAX; sampler.MaxAnisotropy=1; sampler.ComparisonFunc=D3D12_COMPARISON_FUNC_NEVER; }
+            add_mip_bias(sampler,target.mip_bias);   // world texture sharpness, main view only
+            add_aniso(sampler,aniso_);
+        }
+        samplers[0].AddressU=samplers[0].AddressV=clamp?D3D12_TEXTURE_ADDRESS_MODE_CLAMP:D3D12_TEXTURE_ADDRESS_MODE_WRAP;
+        sampler_tables[clamp]=r_->gpu_sampler_table(samplers,2);
+    }
     r_->ensure_open();
     if(sun_) { const D3D12_CPU_DESCRIPTOR_HANDLE targets[6]{target.rtv,sun_rtv_[0],sun_rtv_[1],sun_rtv_[2],sun_rtv_[3],sun_paint_rtv_}; r_->list->OMSetRenderTargets(sun_paint_?6:sun_lamps_?5:sun_own_?4:3,targets,FALSE,&target.dsv); }
     else r_->list->OMSetRenderTargets(1,&target.rtv,FALSE,&target.dsv);
@@ -1057,11 +1070,9 @@ bool SceneryRenderer::render(const SceneRegistry &scene,const SceneryTarget &tar
         r_->list->SetGraphicsRootDescriptorTable(bounce_parameter_,r_->gpu_srv_table(pictures,5));
     }
     XMFLOAT4X4 view_to_world{}; XMStoreFloat4x4(&view_to_world,XMMatrixInverse(nullptr,XMLoadFloat4x4(&view)));
-    // Descriptor tables and the pipeline are set only when they differ from the previous draw. The two sampler
-    // tables (wrap, and clamp for alpha mode 2) are built once.
+    // Descriptor tables and the pipeline are set only when they differ from the previous draw.
     ID3D12PipelineState *bound_pso=nullptr;
     SIZE_T bound_textures[4]{SIZE_MAX,SIZE_MAX,SIZE_MAX,SIZE_MAX}; int bound_sampler=-1;
-    D3D12_GPU_DESCRIPTOR_HANDLE sampler_tables[2]{}; bool sampler_ready[2]{};
     const auto list=r_->epoch;
     for(const auto &draw:opaque) {
         const auto &o=*draw.object; const auto &s=draw.asset->surfaces[draw.surface]; const auto &b=*draw.buffer;
@@ -1297,16 +1308,6 @@ bool SceneryRenderer::render(const SceneRegistry &scene,const SceneryTarget &tar
         const auto constants=r_->upload(sizeof c,256); if(!constants.cpu) {complete=false;continue;} memcpy(constants.cpu,&c,sizeof c);
         r_->ensure_open(); if(r_->epoch!=list) return false;   // (a full upload ring ended the list this pass was bound to)
         const int clamp=o.alpha_mode==2?1:0;
-        if(!sampler_ready[clamp]) {
-            D3D12_SAMPLER_DESC samplers[2]{samplers_[0],samplers_[1]};
-            for(auto &sampler:samplers) {
-                if(!sampler.MaxAnisotropy) { sampler.Filter=D3D12_FILTER_MIN_MAG_MIP_LINEAR; sampler.MaxLOD=FLT_MAX; sampler.MaxAnisotropy=1; sampler.ComparisonFunc=D3D12_COMPARISON_FUNC_NEVER; }
-                add_mip_bias(sampler,target.mip_bias);   // world texture sharpness, main view only
-                add_aniso(sampler,aniso_);
-            }
-            samplers[0].AddressU=samplers[0].AddressV=clamp?D3D12_TEXTURE_ADDRESS_MODE_CLAMP:D3D12_TEXTURE_ADDRESS_MODE_WRAP;
-            sampler_tables[clamp]=r_->gpu_sampler_table(samplers,2); sampler_ready[clamp]=true;
-        }
         if(pso!=bound_pso) {r_->list->SetPipelineState(pso); bound_pso=pso;}
         r_->list->SetGraphicsRootConstantBufferView(0,constants.gpu);
         if(textures[0].ptr!=bound_textures[0] || textures[1].ptr!=bound_textures[1] || textures[2].ptr!=bound_textures[2] || textures[3].ptr!=bound_textures[3]) {
@@ -1324,6 +1325,7 @@ bool SceneryRenderer::render(const SceneRegistry &scene,const SceneryTarget &tar
             if(auto *surface_pso=state(target.color,target.depth,s,o.reverse_cull,bias,rigid,true,true)) {
                 c.layer.x=float(r_->frame%65536);
                 const auto again=r_->upload(sizeof c,256);
+                if(r_->epoch!=list) return false;   // (as above)
                 if(again.cpu) {
                     memcpy(again.cpu,&c,sizeof c);
                     if(surface_pso!=bound_pso) {r_->list->SetPipelineState(surface_pso); bound_pso=surface_pso;}
