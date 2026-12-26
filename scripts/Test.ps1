@@ -25,6 +25,7 @@ $tests = @(
     @{ Name = 'upload memory reads'; Run = "$bin\upload-read-tests.exe" },
     @{ Name = 'models left to the game'; Run = "$bin\left-models-tests.exe" },
     @{ Name = 'screen art filtering'; Run = "$bin\screen-art-tests.exe" },
+    @{ Name = 'graphics card'; Run = "$bin\graphics-card-tests.exe" },
     @{ Name = 'pattern search'; Run = "$bin\matcher-tests.exe" },
     @{ Name = 'texture memory'; Run = "$bin\texture-memory-tests.exe"; With = $ClientImages },
     @{ Name = 'driver keys'; Run = "$bin\driver-keys-tests.exe" },
