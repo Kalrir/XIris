@@ -1192,6 +1192,31 @@ int main(int argc,char **argv) {
             ++refused;
         }
         CHECK(refused>20); printf("a character's first tick refused memory at each of its %u allocations: nothing thrown out, whole again after\n",refused);
+        // A body the game unloads, as the game runs us (actor_consumers): our copy goes with it, heard from the model's own
+        // end or only from the entity's empty slot, and is taken afresh when the body is back. Its cloth's state stays. With
+        // the VR extra that keeps unloaded characters, the copy stays as before.
+        for(const bool keep:{false,true}) {
+            const auto own=std::make_unique<SceneRegistry>(); auto &s=*own;
+            s.presence=ticks.presence; s.entity_layout=ticks.entity_layout; s.frame=20;
+            s.roster_ready=s.schedule_actor_pose=s.in_world=true;
+            s.actor_consumers=s.actor_eye_consumer=true; s.vr_keep_unloaded_characters=keep;
+            const auto tick=[&] {
+                s.actor_readiness(addr(actor),true); s.actor_scene_begin(.5f);
+                s.actor_tick(addr(actor),addr(model),addr(manager),0x123456);
+                s.actor_assets_snapshot(addr(actor),addr(model),2,1,assets); s.actor_scene_end();
+            };
+            tick(); CHECK(s.objects.size()==1); auto &o=s.objects.begin()->second;
+            const auto whole=[&] { return o.actor && o.owned_animation && o.owned_pose && o.owned_assets==assets && o.owned_deformation &&
+                o.owned_deformation->pose_tick==o.actor_ticks; };
+            const auto kept=[&](bool any) { return bool(o.owned_animation)==any && bool(o.owned_pose)==any && bool(o.owned_assets)==any && bool(o.owned_deformation)==any; };
+            CHECK(whole());
+            o.owned_cloth.resize(1); o.owned_cloth_sources.resize(1);
+            s.resource_retired(addr(actor)); CHECK(!o.actor && kept(keep) && o.owned_cloth.size()==1 && o.owned_cloth_sources.size()==1);
+            tick(); CHECK(whole());
+            put(entity,0x40,uint32_t(0)); s.actor_scene_begin(.5f); s.actor_scene_end();
+            CHECK(!o.actor && kept(keep));
+            put(entity,0x40,addr(actor)); tick(); CHECK(whole());
+        }
         fail_at=1; CHECK(!strcmp(scene_cause("a cause not seen before"),kNoMemory)); CHECK(!strcmp(scene_cause("a cause not seen before"),"a cause not seen before"));
         ticks.clear(); CHECK(ticks.actor_update_ticks==10 && ticks.actor_pose_evaluations==7); // two ticks in the wait, one captured
         OwnedActorAnimation before,after;

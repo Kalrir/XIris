@@ -555,6 +555,7 @@ struct SceneRegistry {
     const char *init_actors(ClientText text);
     void reset_entity(uintptr_t entity);
     void resource_retired(uintptr_t actor);
+    void drop_unloaded_copy(SceneObject &object);
     void actor_scene_begin(float delta, float pair_step = 1);
     void actor_scene_end();
     void actor_native_pose(uintptr_t actor, uint32_t wrapper);

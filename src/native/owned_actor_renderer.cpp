@@ -41,7 +41,8 @@ void OwnedActorRenderer::sync(const SceneRegistry &scene) {
     set_frame_=scene.frame;actors_.clear();body_actor_=nullptr;
     for(auto it=entries_.begin();it!=entries_.end();) {
         const auto found=scene.objects.find(it->first);
-        if(found==scene.objects.end() || found->second.generation!=it->second.generation) {
+        // (or its body was unloaded and our copy of it let go: SceneRegistry::drop_unloaded_copy)
+        if(found==scene.objects.end() || found->second.generation!=it->second.generation || (!found->second.actor && !found->second.owned_assets)) {
             it->second.renderer->shutdown();it=entries_.erase(it);
         } else ++it;
     }
