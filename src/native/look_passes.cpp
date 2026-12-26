@@ -368,7 +368,7 @@ float4 window_colour(float4 pos, bool hdr, out float3 world) {
             float3 sum = c.rgb, sum_above = above;
             [unroll] for (int k = 0; k < 12; ++k) {
                 const float a = k * 0.5236 + (k & 1) * 0.2618, r = k < 6 ? 1.0 : 2.0;
-                const float3 t = src.SampleLevel(lin, uv + r * step * float2(cos(a), sin(a)), 0).rgb;
+                const float3 t = src_near(uv + r * step * float2(cos(a), sin(a))).rgb;
                 sum += saturate(t); sum_above += max(t - 1, 0);
             }
             const float blur = saturate(b.a * 4);
