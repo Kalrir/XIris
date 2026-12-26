@@ -109,12 +109,19 @@ void GameTime::init() {
     }
     tried = true;
     module = now;
+    const auto base = reinterpret_cast<uintptr_t>(now);
+    const auto text = ClientText::loaded(base);
+    // Your character is told from an event's NPC by these two (local_player), so they are looked for whoever keeps the time.
+    if (const char *missing = discover_cutscene(text, cutscene_))
+        log("native: talks and cutscenes are not told from play: cutscenes at their own speed only (%s not found)", missing);
+    if (const char *missing = discover_entity_ranges(text, ranges_)) {
+        ranges_ = {};   // (then any index counts as a player's)
+        log("native: players are told from NPCs by their server ids alone (%s not found)", missing);
+    }
     if (const char *tool = other_frame_tool()) {
         why_ = tool[0] == 'T' ? "TrueFPS is loaded (XIris provides its own game timing)" : "FrameFix is loaded (XIris provides its own game timing)";
         log("native: frame rate: %s is loaded, so the game's timing stays as it has it (XIris's own is off)", tool); return;
     }
-    const auto base = reinterpret_cast<uintptr_t>(GetModuleHandleW(L"FFXiMain.dll"));
-    const auto text = ClientText::loaded(base);
     if (const char *missing = discover_game_clock(text, sites_)) {
         why_ = "the game's clock could not be located in this build";
         log("native: frame rate: the game's timing stays as it has it (%s not found)", missing); return;
@@ -135,9 +142,6 @@ void GameTime::init() {
     const auto block = uint32_t(reinterpret_cast<uintptr_t>(g_move_block));
     std::memcpy(move + 1, &block, 4);
     game::write_code(sites_.move, move, 5);
-    if (const char *missing = discover_cutscene(text, cutscene_))
-        log("native: frame rate: cutscenes play at their own speed only (%s not found)", missing);
-    if (discover_entity_ranges(text, ranges_)) ranges_ = {};   // (then any index counts as a player's)
     std::string waits_missing;
     discover_game_waits(text, sites_.app_slot, wait_sites_, waits_missing);
     log("native: frame rate: the game's waits counted in frames kept to the clock: %u of 8%s%s", game_waits_found(wait_sites_),
