@@ -3,6 +3,7 @@
 #include "native.hpp"
 #include "crash_record.hpp"
 #include "driver_keys.hpp"
+#include "graphics_card.hpp"
 #include "left_models.hpp"
 #include "panel/report.hpp"
 #include "vr_producer.hpp"
@@ -172,30 +173,30 @@ namespace xi12::native
 		IDXGIFactory5 *factory = nullptr;
 		if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))))
 			return false;
-		IDXGIAdapter1 *chosen = nullptr;
-		SIZE_T best = 0;
 		// Restrict this switch to isolated diagnostic builds; normal selection is unchanged.
 #ifdef XI12_SCENE_DEBUG
 		const UINT probe_vendor = UINT(cfg_int("native.m4_probe_adapter_vendor", 0));
 #else
 		const UINT probe_vendor = 0;
 #endif
-		for (UINT i = 0;; ++i)
+		std::vector<IDXGIAdapter1 *> adapters;
+		std::vector<Card> cards;
+		IDXGIAdapter1 *listed = nullptr;
+		for (UINT i = 0; SUCCEEDED(factory->EnumAdapters1(i, &listed)); ++i)
 		{
-			IDXGIAdapter1 *a = nullptr;
-			if (factory->EnumAdapters1(i, &a) == DXGI_ERROR_NOT_FOUND)
-				break;
-			DXGI_ADAPTER_DESC1 d = {};
-			a->GetDesc1(&d);
-			if (!(d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) && (!probe_vendor || d.VendorId == probe_vendor) && (d.DedicatedVideoMemory > best || (probe_vendor && !chosen)))
-			{
-				safe_release(chosen);
-				chosen = a;
-				best = d.DedicatedVideoMemory;
-			}
-			else
-				a->Release();
+			Card c = {};
+			listed->GetDesc1(&c.desc);
+			c.display_only = display_only(c.desc.AdapterLuid);
+			if (c.display_only)
+				log("native: graphics card %u, %ls, is a virtual display's copy: left out", i, c.desc.Description);
+			adapters.push_back(listed);
+			cards.push_back(c);
 		}
+		const int pick = choose_card(cards, probe_vendor);
+		IDXGIAdapter1 *chosen = pick < 0 ? nullptr : adapters[pick];
+		for (IDXGIAdapter1 *a : adapters)
+			if (a != chosen)
+				a->Release();
 		if (probe_vendor && !chosen) { log("native: m4 probe adapter vendor %04x unavailable", probe_vendor); factory->Release(); return false; }
 		HRESULT hr = D3D12CreateDevice(chosen, D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&dev));
 		if (chosen)
