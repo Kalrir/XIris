@@ -1,29 +1,29 @@
 # Game updates and frames
 
-In **Display → Frame Rate**, **Max FPS** sets the overall limit. **Background FPS** takes effect when you switch away from the game or minimize it. To keep several characters responsive, try **Multibox** first.
+In **Display → Frame Rate**, **Max FPS** sets the overall limit. **Background FPS** takes effect when you switch away from the game or minimize it. With two or three characters, try **15 FPS** or **30 FPS** first: your lighting stays on. The two **1 FPS** choices (called Multibox in 1.0.20) are for running many characters at once.
 
 ## Choose Background FPS
 
-A game update lets the game process events. A frame is a new picture. Multibox lets the game run several updates between pictures.
+A game update lets the game process events. A frame is a new picture. The 1 FPS choices let the game run several updates between pictures.
 
 | Background FPS | Game updates per second | Pictures drawn |
 |---|---|---|
 | Same as Max FPS (default) | Follows Max FPS | One per update |
 | 5, 10, 15, 30 or 60 FPS | Up to the selected rate | One per update |
-| Multibox | Up to 15 | One per second |
-| Multibox (Faster Response) | Up to 30 | One per second |
+| 1 FPS | Up to 15 | One per second |
+| 1 FPS (Faster Response) | Up to 30 | One per second |
 
-Both Multibox choices pause **XIris Graphics** in the background. Switch back and XIris requests a new picture on the next update with your graphics settings restored. For more frequent game updates in the background, try **Multibox (Faster Response)**. It can use more CPU.
+Both 1 FPS choices pause **XIris Graphics** in the background. Switch back and XIris requests a new picture on the next update with your graphics settings restored. For more frequent game updates in the background, try **1 FPS (Faster Response)**. It can use more CPU.
 
-To draw every background update again, choose a number or **Same as Max FPS**. For example, **15 FPS** draws up to 15 pictures a second, while **Multibox** draws just one at the same update rate. Neither changes the active window's drawing limit.
+To draw every background update again, choose 5 FPS or higher, or **Same as Max FPS**. For example, **15 FPS** draws up to 15 pictures a second, while **1 FPS** draws just one at the same update rate. Neither changes the active window's drawing limit.
 
 **Custom** appears when the background update and drawing limits don't match any choice in the table. It only describes your settings. Use [chat](#set-it-from-chat) or [`xiris.ini`](#set-defaults-at-startup) to set other combinations.
 
-**Max FPS** defaults to **Match Display** and also caps background updates. Existing settings keep their values. The FPS counter shows measured rates. **FPS** counts game updates and **Render** counts pictures when drawing is limited. With Multibox you might see **FPS 15** and **Render 1**. Actual rates can fall below the limits under load.
+**Max FPS** defaults to **Match Display** and also caps background updates. Existing settings keep their values. The FPS counter shows measured rates. **FPS** counts game updates and **Render** counts pictures when drawing is limited. With 1 FPS you might see **FPS 15** and **Render 1**. Actual rates can fall below the limits under load.
 
 ## What happens to graphics and loading?
 
-When you limit background drawing with either Multibox choice, chat or `xiris.ini`, XIris pauses its graphics while the game is in the background. You may see the game's original graphics there. The pause leaves the saved Look and helper startup preference intact. HDR and diagnostic views can prevent the pause.
+When you limit background drawing with either 1 FPS choice, chat or `xiris.ini`, XIris pauses its graphics while the game is in the background. You may see the game's original graphics there. The pause leaves the saved Look and helper startup preference intact. HDR and diagnostic views can prevent the pause.
 
 With XIris timing active, drawing limits apply in the game world. VR and Frame Generation suspend them. XIris defers to supported external timing tools when they take over. The panel reports when XIris timing is unavailable.
 
@@ -42,7 +42,7 @@ If a layer is missing on the next visible frame, try **Same as Max FPS** first. 
 
 ## Set it from chat
 
-Each command changes just one limit. With the XIris add-on loaded in Windower, these two commands together select **Multibox** for the current character. Ashita uses a single slash.
+Each command changes just one limit. With the XIris add-on loaded in Windower, these two commands together select **1 FPS** for the current character. Ashita uses a single slash.
 
 ```text
 //xiris fps background 15
@@ -59,7 +59,7 @@ For a custom pair, try `//xiris fps background 15` and `//xiris fps renderbg 5`.
 
 ## Set defaults at startup
 
-For **Multibox** with **Max FPS** set to 60 and a picture on every active update, set these entries in `xiris.ini`. A character's saved values take precedence once loaded.
+For **1 FPS** with **Max FPS** set to 60 and a picture on every active update, set these entries in `xiris.ini`. A character's saved values take precedence once loaded.
 
 ```ini
 native.fps_limit = 60

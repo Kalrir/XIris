@@ -128,9 +128,8 @@ Limits displayed FPS without changing game speed. Match Display follows the disp
 XIris frame timing is unavailable: %s. FPS limits and Cutscene Speed are unavailable.=XIris のフレームタイミングは使用できません：%s。FPS 制限とカットシーン速度は使用できません。
 Background FPS=バックグラウンド FPS
 Same as Max FPS=最大 FPS と同じ
-Multibox=マルチボックス
-Multibox (Faster Response)=マルチボックス（応答優先）
-Limits FPS in inactive windows. Multibox draws one frame per second and keeps the game updating up to 15 times a second, or 30 with Faster Response. Both pause XIris Graphics in that window until you switch back.=ウィンドウが非アクティブのときの FPS を制限します。マルチボックスでは毎秒 1 フレームを描画し、ゲームを毎秒最大 15 回（応答優先では 30 回）更新します。どちらも、そのウィンドウに戻るまで XIris グラフィックスを一時停止します。
+1 FPS (Faster Response)=1 FPS（応答優先）
+Limits FPS in inactive windows. The 1 FPS choices are for running many characters at once: they draw one picture a second and pause XIris Graphics, while the game keeps updating up to 15 times a second, or 30 with Faster Response.=ウィンドウが非アクティブのときの FPS を制限します。「1 FPS」は多数のキャラクターを同時に動かすための設定です。毎秒 1 フレームだけを描画して XIris グラフィックスを一時停止しますが、ゲームは毎秒最大 15 回（応答優先では 30 回）更新を続けます。
 FPS Counter=FPS カウンター表示
 The movable counter shows updates per second (FPS) and, when limited, pictures per second (Render). With Frame Generation or VR Spacewarp the second number is total displayed FPS. Toggle with /xiris fps (//xiris fps in Windower).=移動可能なカウンターに毎秒のゲーム更新回数（FPS）と、描画制限時は毎秒の描画枚数（Render）を表示します。フレーム生成または VR の Spacewarp を使用中は、2 番目の数値が合計表示 FPS になります。/xiris fps（Windower では //xiris fps）で切り替えられます。
 Panel Scale=パネルの拡大率
