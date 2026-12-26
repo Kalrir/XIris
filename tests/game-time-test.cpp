@@ -64,6 +64,23 @@ int main() {
         limit.in_world = false;
         CHECK(limit.render_rate() == 0);
     }
+    // What a draw marked in the last picture counts as lately drawn at the next one, however many updates lie between, and
+    // no longer once a whole picture went by without it.
+    for (const unsigned limit : {0u, 45u, 30u, 10u, 1u}) {
+        xi12::native::RenderClock render;
+        uint64_t mark = UINT64_MAX, previous = UINT64_MAX;
+        int pictures = 0;
+        for (uint64_t frame = 0; frame < 600; ++frame) {
+            if (!render.due(limit, 1.0 / 60)) continue;
+            const bool drawn = pictures % 5 != 3;   // (left out of every fifth picture)
+            if (pictures) CHECK(xi12::native::drawn_lately(mark, frame, previous) == (pictures % 5 != 4));
+            if (drawn) mark = frame;
+            CHECK(xi12::native::drawn_lately(mark, frame, previous));   // drawn in this picture, or in the last
+            previous = frame;
+            ++pictures;
+        }
+        CHECK(pictures >= 10);
+    }
     // One minute per setting. No identity, warm-up samples or latency fallback.
     for (const unsigned engine : {15u, 30u}) {
         xi12::native::BackgroundStartup startup;

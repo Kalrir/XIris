@@ -240,7 +240,7 @@ void OwnedActorRenderer::record_motion(MotionSink &sink,const SceneRegistry &sce
     ++sink.bodies;
     ID3D12Resource *current=deformation_ && deformation_->gpu_pose ? gpu_output_.buffer.Get() : nullptr;
     if(!current) { ++sink.bodies_cpu; shown_buffer_=nullptr; shown_frame_=UINT64_MAX; return; }
-    if(shown_frame_+1!=scene.frame || !shown_buffer_) ++sink.bodies_unseen;
+    if(shown_picture_+1!=sink.frame || !shown_buffer_) ++sink.bodies_unseen;
     else if(shown_buffer_!=current && gpu_spare_.buffer.Get()==shown_buffer_ && gpu_spare_.mesh==gpu_output_.mesh) {
         ++sink.bodies_moved;
         const auto base=current->GetGPUVirtualAddress(),before=gpu_spare_.buffer->GetGPUVirtualAddress();
@@ -256,7 +256,7 @@ void OwnedActorRenderer::record_motion(MotionSink &sink,const SceneRegistry &sce
             }
         }
     }
-    shown_buffer_=current; shown_frame_=scene.frame;
+    shown_buffer_=current; shown_frame_=scene.frame; shown_picture_=sink.frame;
 }
 // A body another program asked to outline (actor_outlines.hpp): its surfaces as the main view drew them, for the rings'
 // mask at the cut.

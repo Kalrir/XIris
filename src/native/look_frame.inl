@@ -232,7 +232,7 @@ bool cel_inputs(LookPasses::Outline &o, float share=0.f) {
     o.cel=look_used_.cel_shade; o.cel_bands=look_used_.cel_tones;
     o.has_kind=motion_kind_frame_==r_.frame && motion_.kind_picture(o.kind);   // which pixels are characters
     o.has_motion=o.has_kind && motion_.motion_picture(o.motion);   // (this frame's motion, made with the kinds)
-    o.fresh=motion_fresh_now_; o.share=share;
+    o.fresh=motion_fresh_now_; o.share=share; o.previous_picture=previous_picture_;
     const D3DMATRIX &p=motion_now_.projection;   // (this frame's camera, where it was captured: distances for the thinning)
     if (motion_now_.frame==r_.frame && motion_projection(p)) { o.depth_map[0]=p._43; o.depth_map[1]=p._34; o.depth_map[2]=p._33; }
     if (share>0.f) look_passes_.move_shapes(o);   // (failing that, the real frame's shapes)
@@ -260,11 +260,11 @@ bool make_window_image() {
     replay_flush();   // (spells' haze steps held: distort_replay.inl)
     const UINT w=rt_->width(), h=rt_->height();
     const Image *last=window_image_ ? &static_cast<Texture8 *>(window_image_.Get())->img : nullptr;
-    const bool repeat=window_repeat_frame_==r_.frame && window_frame_+1==r_.frame && last && last->width==w && last->height==h;
+    const bool repeat=window_repeat_frame_==r_.frame && window_frame_==previous_picture_ && last && last->width==w && last->height==h;
     if (!world_picture_ || !world_picture_->res || !distortion_texture(window_image_,w,h,D3DFMT_A8R8G8B8)) return false;
     window_frame_=r_.frame;
     if (repeat) {   // (an HDR world's light beside it too)
-        if (hdr_world_frame_+1==r_.frame) hdr_world_frame_=r_.frame;
+        if (hdr_world_frame_==previous_picture_) hdr_world_frame_=r_.frame;
         return window_image_ready_=true;
     }
     Image &out=static_cast<Texture8 *>(window_image_.Get())->img;

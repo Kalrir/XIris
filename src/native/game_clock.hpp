@@ -28,6 +28,12 @@ struct RenderClock {
     void reset() { phase = 0; }
 };
 
+// Whether a mark a draw left is this picture's or the last one's. Frames are game updates: under a drawing limit several can
+// pass between two pictures, so the last picture's frame is given (Device::previous_picture_), never taken as frame - 1.
+constexpr bool drawn_lately(uint64_t mark, uint64_t frame, uint64_t previous_picture) {
+    return mark == frame || mark == previous_picture;
+}
+
 // The frame limit as the settings and the moment give it.
 struct FrameLimit {
     uint32_t setting = 1;      // native.fps_limit: 0 off, 1 the screen, 20 to 1000 that rate

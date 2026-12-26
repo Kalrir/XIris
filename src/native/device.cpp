@@ -2741,7 +2741,7 @@ namespace xi12::native
             if(s.snapshot_frame==r_.frame) return;
             HitchScope hitch_snapshot(g_hitch.snapshot);
             scene_wind_.hold(look_used_.view==ViewTruth);   // (the true picture adds its frames up: the wind stands still)
-            scene_wind_.prepare_scene(light);
+            scene_wind_.prepare_scene(light,previous_picture_);
 			{ HitchScope hitch(g_hitch.registry); s.registry.begin_guarded(&light,r_.frame); } s.snapshot_frame=r_.frame;
 #ifdef XI12_SCENE_DEBUG
             // Loading-frame evidence only: three same-frame pairs after each full resource snapshot.
@@ -6834,7 +6834,7 @@ namespace xi12::native
 					log("native: your character's Invisible: its body was replaced (frame %llu)", static_cast<unsigned long long>(r_.frame - 1));
 				w.actor = s.actor; w.drawn_frame = w.ours_frame = UINT64_MAX; w.missed_frame = UINT64_MAX; w.missed_logged = false;
 			}
-			const uint64_t shown = r_.frame - 1;   // (Present has counted the frame on)
+			const uint64_t shown = previous_picture_;   // (the last picture: an update without one draws no body)
 			const bool drawn = w.drawn_frame == shown, ours = w.ours_frame == shown;
 			char state[256];
 			snprintf(state, sizeof state, "status=%08X colour=%08X refraction=%u waits=%08X arrival=%.3f near=%.3f hide=%04X "
