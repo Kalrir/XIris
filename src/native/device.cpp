@@ -2130,10 +2130,10 @@ namespace xi12::native
 		}
 		// Every original scenery piece the game draws passes through one of these two routines: the scenery-instance
 		// routine (ordinary pieces; parent = moving-zone transform) or the fixed-list routine (door and lever leaves).
-		static void __fastcall scenery_instance(uintptr_t renderer,void *,uintptr_t table,uintptr_t placement,int parent) {
+		__declspec(noinline) static void __fastcall scenery_instance(uintptr_t renderer,void *,uintptr_t table,uintptr_t placement,int parent) {
 			original_instance<false>(renderer,table,placement,parent,uintptr_t(_ReturnAddress()));
 		}
-		static void __fastcall fixed_instance(uintptr_t renderer,void *,uintptr_t table,uintptr_t placement) {
+		__declspec(noinline) static void __fastcall fixed_instance(uintptr_t renderer,void *,uintptr_t table,uintptr_t placement) {
 			original_instance<true>(renderer,table,placement,0,uintptr_t(_ReturnAddress()));
 		}
 		static void __fastcall rigid_model_instance(uintptr_t renderer,void *,uintptr_t placement,uintptr_t extra) {

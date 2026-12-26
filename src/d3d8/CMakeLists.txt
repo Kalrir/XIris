@@ -4,6 +4,16 @@ project(d3d8to9 CXX)
 # XIris: static CRT so the DLL needs nothing beside it
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
+# RelWithDebInfo is what is shipped, and CMake's own flags for it hold inlining back (/Ob1) and link incrementally, so our
+# small functions stay calls through a jump table. Full inlining and a full link, with the crash symbols made as before.
+# (/OPT:NOICF written out: the linker folds identical functions once it drops unused ones, and two hooks must never share
+# an address.)
+if(MSVC)
+  set(CMAKE_CXX_FLAGS_RELWITHDEBINFO "/Zi /O2 /Ob2 /DNDEBUG")
+  set(CMAKE_SHARED_LINKER_FLAGS_RELWITHDEBINFO "/debug /INCREMENTAL:NO /OPT:REF /OPT:NOICF")
+  set(CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO "${CMAKE_SHARED_LINKER_FLAGS_RELWITHDEBINFO}")   # (the test programs, as the DLL)
+endif()
+
 set(D3D8TO9_SOURCE
   source/d3d8.hpp
   source/d3d8to9.cpp
@@ -169,6 +179,9 @@ if(XI12_SCENE_DEBUG)
     ../native/actor_view_fade.cpp ../native/owned_actor_animation.cpp ../native/owned_actor_assets.cpp ../native/owned_actor_deformation.cpp ../native/cpu_deform.cpp ../scene/recipes.cpp ../scene/animation.cpp ../scene/cloth.cpp)
   target_include_directories(m1-scene-registry-tests PRIVATE source ../front ../native ../native/vr)
   target_compile_definitions(m1-scene-registry-tests PRIVATE _CRT_SECURE_NO_WARNINGS XI12_SCENE_DEBUG XI12_TEST_ACTOR_ANIMATION)
+  if(MSVC)
+    target_link_options(m1-scene-registry-tests PRIVATE /STACK:4194304)   # (its one long main holds a great deal, and more with full inlining)
+  endif()
   add_executable(native-processor-tests ../../tests/native-processor-test.cpp ../native/render_skip_hooks.cpp ../native/client_discovery.cpp ../native/game_smooth.cpp ../native/game_time.cpp ../native/game_waits.cpp ../front/game.cpp)
   target_include_directories(native-processor-tests PRIVATE ../front ../native source)
   target_compile_definitions(native-processor-tests PRIVATE _CRT_SECURE_NO_WARNINGS)
