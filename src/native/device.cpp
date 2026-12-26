@@ -2781,6 +2781,7 @@ namespace xi12::native
 				said_far=scenery_->registry.far_distance;
 				log("native: draw distance %.0f units (0: the game's own); the game's camera reaches %.0f",double(said_far),double(camera_far_));
 			}
+			scenery_->registry.sun_maps=look_used_.sun_maps!=0;
 			scenery_->registry.lamp_glass_on=look_used_.look && look_used_.lamps_own && look_used_.lamps_body;   // (lamps_body: a lantern's glass lit evenly)
 #ifdef XI12_SCENE_DEBUG
 			if(scenery_ && scenery_->inspection.effect_generators>=0)

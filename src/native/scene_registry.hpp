@@ -373,6 +373,7 @@ struct SceneRegistry {
     // Nearer, the game's rules alone.
     float far_distance=0;
     float sun_reach=0;   // Distant Lighting off: no cut-out farther than this from the eye casts the sun's shadow (rt_assets.cpp; 0: no limit)
+    bool sun_maps=false;   // this frame's shadows are Shadow Maps, not rays (set by Device before its casters are sent, rt_assets.cpp)
     bool far_fog=true;   // false (Distant Fog off): the game's whole fog stretched out to far_distance (scenery_renderer.cpp)
     static constexpr float kFarNear=100;
     bool far_admits(const SceneObject &object, uint32_t list, const DirectX::XMFLOAT3 &eye) const;
