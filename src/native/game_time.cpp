@@ -46,10 +46,29 @@ bool move_call(uintptr_t call, uintptr_t from, uintptr_t to) {
     return ok;
 }
 const char *other_frame_tool() {
-    // (local zonecull build: as xiris-truefps-patch.py, the game's frame timing is always left to TrueFPS)
+    if (GetModuleHandleW(L"truefps.dll")) return "TrueFPS";
     if (GetModuleHandleW(L"framefix.dll")) return "FrameFix";
-    return "TrueFPS";
+    return nullptr;
 }
+// TrueFPS's file is in the launcher's plugins folder (Ashita's or Windower's), or in the one beside or above d3d8.dll. Ashita loads it from
+// its start script, after the game's first device: with XIris's timing in the game's code by then, TrueFPS no longer finds
+// that code and leaves its smooth mode off. So where it is installed XIris waits for it (GameTime::wait_for_tool).
+bool truefps_installed() {
+    const auto in = [](const std::wstring &folder) {
+        return GetFileAttributesW((folder + L"\\plugins\\truefps.dll").c_str()) != INVALID_FILE_ATTRIBUTES;
+    };
+    for (const wchar_t *launcher : { L"Ashita.dll", L"Hook.dll" }) {
+        const HMODULE at = GetModuleHandleW(launcher);
+        wchar_t path[MAX_PATH]{};
+        const DWORD n = at ? GetModuleFileNameW(at, path, MAX_PATH) : 0;
+        if (!n || n >= MAX_PATH) continue;
+        const std::wstring whole(path, n);
+        if (const size_t cut = whole.find_last_of(L"\\/"); cut != std::wstring::npos && in(whole.substr(0, cut))) return true;
+    }
+    return in(dll_dir()) || in(dll_dir() + L"\\..");
+}
+constexpr ULONGLONG kToolWait = 20000;   // ms in the world without TrueFPS until XIris's timing takes the game's
+constexpr const char *kTrueFpsHas = "TrueFPS is loaded (XIris provides its own game timing)";
 }
 
 size_t tick_calls_move(ClientText text, const uintptr_t (&ticks)[2], uintptr_t answer) {
@@ -78,7 +97,7 @@ size_t tick_calls_move(ClientText text, const uintptr_t (&ticks)[2], uintptr_t a
     return 0;
 }
 
-bool GameTime::installed_ = false, GameTime::other_tool_ = false;
+bool GameTime::installed_ = false, GameTime::other_tool_ = false, GameTime::waiting_ = false;
 const char *GameTime::why_ = "not initialized";
 unsigned GameTime::routines_ = 0;
 GameClockSites GameTime::sites_{};
@@ -103,16 +122,49 @@ void GameTime::init() {
     if (tried) {
         log("native: frame rate: the game was started again in the same process: its timing is found and patched anew");
         smooth_forget();
-        installed_ = other_tool_ = false;
+        installed_ = other_tool_ = waiting_ = false;
+        world_ms_ = 0;
         sites_ = {}; cutscene_ = {}; wait_sites_ = {}; ranges_ = {};
         routines_ = 0;
     }
     tried = true;
     module = now;
     if (const char *tool = other_frame_tool()) {
-        why_ = tool[0] == 'T' ? "TrueFPS is loaded (XIris provides its own game timing)" : "FrameFix is loaded (XIris provides its own game timing)";
+        why_ = tool[0] == 'T' ? kTrueFpsHas : "FrameFix is loaded (XIris provides its own game timing)";
         log("native: frame rate: %s is loaded, so the game's timing stays as it has it (XIris's own is off)", tool); return;
     }
+    if (truefps_installed()) {
+        waiting_ = true;
+        why_ = "TrueFPS is installed; XIris takes over shortly after login if it is not loaded";
+        log("native: frame rate: TrueFPS is installed and not loaded yet: the game's timing is left to it (XIris's own starts %u s after "
+            "you are in the world, if it is still not loaded)", unsigned(kToolWait / 1000));
+        return;
+    }
+    install();
+}
+
+// Once a second at the end of a frame, on the game's thread as init(): TrueFPS came, and has the timing until the game ends (one
+// unloaded again leaves the game's own); or the character has been in the world a while without it, and XIris's goes in.
+void GameTime::wait_for_tool(bool in_world) {
+    const ULONGLONG ms = GetTickCount64();
+    if (ms - tools_checked_ < 1000) return;
+    tools_checked_ = ms;
+    if (const char *tool = other_frame_tool()) {
+        waiting_ = false;
+        why_ = tool[0] == 'T' ? kTrueFpsHas : "FrameFix is loaded (XIris provides its own game timing)";
+        log("native: frame rate: %s is loaded, so the game's timing stays as it has it (XIris's own is off)", tool);
+        return;
+    }
+    if (!in_world) { world_ms_ = 0; return; }
+    if (!world_ms_) { world_ms_ = ms; return; }
+    if (ms - world_ms_ < kToolWait) return;
+    waiting_ = false;
+    log("native: frame rate: TrueFPS is installed but was not loaded: XIris's timing is used");
+    install();
+    QueryPerformanceCounter(&last_);   // (its first frame starts now, not where the device was made)
+}
+
+void GameTime::install() {
     const auto base = reinterpret_cast<uintptr_t>(GetModuleHandleW(L"FFXiMain.dll"));
     const auto text = ClientText::loaded(base);
     if (const char *missing = discover_game_clock(text, sites_)) {
@@ -246,6 +298,7 @@ void GameTime::wait(double per_second, bool precise) {
 }
 
 void GameTime::frame(FrameLimit limit, HWND window, long player, uintptr_t entity, uint32_t cutscene) {
+    if (waiting_ && started_) { wait_for_tool(entity != 0 && limit.in_world); return; }
     if (!installed_ || !started_) return;
     const ULONGLONG ms = GetTickCount64();
     if (ms - tools_checked_ >= 1000) {

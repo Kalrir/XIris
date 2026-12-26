@@ -19,7 +19,7 @@ size_t tick_calls_move(ClientText text, const uintptr_t (&ticks)[2], uintptr_t a
 // in game_smooth.cpp), sets the game's own frame limit off and holds the rate (FrameLimit). Found and patched once for
 // each copy of the game at its first device, left in until the game ends. Left out (the game's own timing stays) when anything does not
 // match, or when another frame-rate tool (TrueFPS, FrameFix) is loaded first; one loaded after keeps its own limit and
-// XIris's steps aside.
+// XIris's steps aside. TrueFPS installed but not loaded yet is waited for first (wait_for_tool): it needs the game's code as shipped.
 class GameTime {
 public:
     ~GameTime() { shutdown(); }
@@ -53,6 +53,8 @@ public:
     }
     static const EntityRanges &entity_ranges() { return ranges_; }   // (all 0: not found)
 private:
+    void install();
+    void wait_for_tool(bool in_world);
     void wait(double per_second, bool precise);
     double cutscene_speed(uintptr_t entity, uint32_t setting, bool in_world);
     GameStep step_{};
@@ -63,14 +65,14 @@ private:
     LARGE_INTEGER frequency_{}, last_{};
     LONGLONG deadline_ = 0;
     double interval_ = 0;
-    ULONGLONG tools_checked_ = 0;
+    ULONGLONG tools_checked_ = 0, world_ms_ = 0;
     uint32_t refresh_ = 0;
     int32_t divisor_seen_ = 0;
     bool started_ = false, in_cutscene_ = false, flag_seen_ = false, flag_cutscene_ = false, flag_was_cutscene_ = false;
     uint32_t flag_status_ = 0;
     std::string paused_menu_;
     GameWaits waits_{};
-    static bool installed_, other_tool_;
+    static bool installed_, other_tool_, waiting_;
     static const char *why_;
     static unsigned routines_;
     static GameClockSites sites_;

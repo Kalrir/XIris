@@ -11,7 +11,7 @@ On Linux, see [XIris on Linux](LINUX.md) as well.
 
 ## Install XIris
 
-1. Close FFXI and extract the [release archive](https://github.com/KraturLabs/XIris/releases/latest).
+1. Close FFXI and extract the [release archive](https://github.com/Kalrir/XIris/releases/latest).
 2. Copy `d3d8.dll` and the `xiris` folder into the folder containing `pol.exe` or your usual game loader, such as
    `xiloader.exe`.
 3. Copy the settings addon for your launcher. For Ashita, copy `addons\xiris` into Ashita's `addons` folder. For Windower,

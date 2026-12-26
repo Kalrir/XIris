@@ -1339,9 +1339,9 @@ std::string with_start_line(const std::string &ini, const std::string &key, cons
 }
 std::string local_start(const std::string &key) { return key == "panel_size" ? "100" : key == "update_check" ? "1" : "0"; }
 bool newer(const std::string &tag, const std::string &mine) {
-    int a[3]{}, b[3]{};
-    if (std::sscanf(tag.c_str(), "v%d.%d.%d", &a[0], &a[1], &a[2]) != 3 || std::sscanf(mine.c_str(), "%d.%d.%d", &b[0], &b[1], &b[2]) != 3) return false;
-    return std::lexicographical_compare(b, b + 3, a, a + 3);
+    int a[4]{}, b[4]{};   // (the fourth, this fork's own count on one XIris: 0 where there is none)
+    if (std::sscanf(tag.c_str(), "v%d.%d.%d.%d", &a[0], &a[1], &a[2], &a[3]) < 3 || std::sscanf(mine.c_str(), "%d.%d.%d.%d", &b[0], &b[1], &b[2], &b[3]) < 3) return false;
+    return std::lexicographical_compare(b, b + 4, a, a + 4);
 }
 
 const Headset *headset(const std::string &key) {

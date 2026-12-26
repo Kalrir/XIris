@@ -1,5 +1,21 @@
 # Changes
 
+## 1.0.20.1
+
+The first version of this fork (github.com/Kalrir/XIris): XIris 1.0.20, its contact shading fix (#362), and:
+
+- **Weather effects** (Atmosphere): rain, snow, lightning, blown leaves and dust by the game's weather, trees and grass that
+  bend in the wind, and wet ground with Path Tracing. Each has its own strength. They need Ray Tracing or Path Tracing, and are
+  not drawn in VR.
+- **Less work for the processor:** Direct3D commands are recorded on a thread of their own, shadow and visibility checks are
+  shared between processor cores, and the game's text and window pictures skip add-ons that do not use them.
+- **Rays pass through leaves and fences faster** on cards with opacity micromaps.
+- The game's smaller texture copies are made faster.
+- **Works together with TrueFPS.** Where it is installed, XIris waits for it and leaves the game's timing alone, so TrueFPS's
+  smooth mode works. Without it XIris's own timing is used from the start; installed but not loaded, 20 seconds after you
+  are in the world.
+- Check for Updates looks at this fork's releases.
+
 ## 1.0.20
 
 ### Settings for each zone

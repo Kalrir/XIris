@@ -1351,6 +1351,7 @@ int main() {
     // Check for Updates: the panel's own, on at start, never in a settings code. A release is newer part by part, as numbers.
     CHECK(local("update_check") && remembered("update_check") && local_start("update_check") == "1" && !shared("update_check"));
     CHECK(newer("v1.0.16", "1.0.15") && newer("v1.0.10", "1.0.9") && newer("v2.0.0", "1.9.9") && newer("v1.1.0", "1.0.15"));
+    CHECK(newer("v1.0.20.1", "1.0.20") && newer("v1.0.20.2", "1.0.20.1") && newer("v1.0.21", "1.0.20.3") && !newer("v1.0.20.1", "1.0.20.1") && !newer("v1.0.20", "1.0.20.1"));
     CHECK(!newer("v1.0.15", "1.0.15") && !newer("v1.0.9", "1.0.10") && !newer("", "1.0.15") && !newer("1.0.16", "1.0.15") &&
           !newer("v1.0.16", "(version unknown)"));
     write(characters / L"Vast.txt", "show_fps=1\npanel_size=1000\n");   // (a size beyond the row's 200% is held to it)

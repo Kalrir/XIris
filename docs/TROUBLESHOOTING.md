@@ -57,7 +57,7 @@ Defender's names for such a guess end in `!ml`.
 To check that your download is the file published here:
 
 1. Run `Get-FileHash XIris-<version>.zip` in PowerShell.
-2. Compare the result with the SHA-256 in that version's [release notes](https://github.com/KraturLabs/XIris/releases).
+2. Compare the result with the SHA-256 in that version's [release notes](https://github.com/Kalrir/XIris/releases).
 
 If it matches and the files are still removed, restore them from your antivirus's quarantine and allow them there. If it
 does not match, do not use the file: download it again from the release page.

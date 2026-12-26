@@ -8,7 +8,7 @@ XIris replaces FFXI's original Direct3D 8 renderer with a custom Direct3D 12 eng
 
 **By default, XIris keeps FFXI's original lighting.** Modern lighting, shadows, reflections and upscaling are there if you want them.
 
-**[Download](https://github.com/KraturLabs/XIris/releases/latest)** · **[Installation](#installation)** · **[Documentation](#documentation)** · **[Discord](https://discord.gg/BWa8JWFbDD)**
+**[Download](https://github.com/Kalrir/XIris/releases/latest)** · **[Installation](#installation)** · **[Documentation](#documentation)** · **[Discord](https://discord.gg/BWa8JWFbDD)**
 
 https://github.com/user-attachments/assets/87198953-4ee7-4923-b700-89a013d892e6
 
@@ -16,13 +16,13 @@ XIris works with Ashita and Windower, with no separate launcher or custom game c
 
 ## About this fork
 
-This is a modified version of [KraturLabs/XIris](https://github.com/KraturLabs/XIris), based on its 1.0.20 (December 2026). It is not an official XIris release, there are no downloads here, and problems with it should not be reported to KraturLabs. The rest of this README is the original's. What is different:
+This is a modified version of [KraturLabs/XIris](https://github.com/KraturLabs/XIris), based on its 1.0.20 (December 2026). It is not made or supported by KraturLabs, so please do not report problems with it to them. Its version number has a fourth part: 1.0.20.1 is the first version on top of XIris 1.0.20. The Download link above is this version's, and its Check for Updates looks here. The rest of this README is the original's. What is different:
 
 - **Weather effects:** rain, snow, lightning, blown leaves and dust, trees and grass that bend in the wind, and wet ground with Path Tracing, all following the game's weather.
 - **Less work for the processor:** Direct3D commands are recorded on a thread of their own, shadow and visibility checks are shared between cores, and the game's text and window pictures skip add-ons that do not use them.
 - **Faster ray tracing through leaves and fences** (opacity micromaps) and faster making of the game's smaller texture copies.
 - **A noise filter of its own for Path Tracing with DLSS:** a trial, not clean enough yet, so it is only offered in builds made with `-DXIRIS_OWN_REMOVER=ON`.
-- **Frame timing is always left to TrueFPS.** XIris's own frame rate limits, Background FPS and Cutscene Speed are off in this version, so use it together with TrueFPS.
+- **Works together with TrueFPS.** Where TrueFPS is installed, XIris leaves the game's frame timing to it, also when Ashita loads it after XIris. Without TrueFPS, or if it is installed but not loaded, XIris's own timing is used, with its frame rate limits, Background FPS and Cutscene Speed.
 
 It was made and tested on one PC (Linux with Proton, an NVIDIA card, Ashita). The license is the same, [GPL-3.0](LICENSE).
 
@@ -86,7 +86,7 @@ Running several characters? In **Display → Frame Rate → Background FPS**, ch
 
 **XIris replaces dgVoodoo and other Direct3D 8 renderers.** It can't run alongside them, so back up and remove any you have first.
 
-1. Close FFXI, then download and extract the latest `XIris-<version>.zip` from [Releases](https://github.com/KraturLabs/XIris/releases/latest).
+1. Close FFXI, then download and extract the latest `XIris-<version>.zip` from [Releases](https://github.com/Kalrir/XIris/releases/latest).
 2. Copy `d3d8.dll` and the `xiris` folder into the folder containing `pol.exe` or your usual game loader, such as `xiloader.exe`.
 3. Copy the settings addon for your launcher:
    - **Ashita:** copy `addons\xiris` into Ashita's `addons` folder.

@@ -44,7 +44,7 @@ namespace xi12
 			!VerQueryValueW(info.data(), L"\\", reinterpret_cast<void **>(&f), &size) || !f)
 			return "(version unknown)";
 		return std::to_string(HIWORD(f->dwProductVersionMS)) + "." + std::to_string(LOWORD(f->dwProductVersionMS)) + "." +
-			std::to_string(HIWORD(f->dwProductVersionLS));
+			std::to_string(HIWORD(f->dwProductVersionLS)) + (LOWORD(f->dwProductVersionLS) ? "." + std::to_string(LOWORD(f->dwProductVersionLS)) : std::string());
 	}
 
 	// The Windower panel's way to its own game's command file (look-command-<id>.txt in xiris\commands, look_settings.cpp):

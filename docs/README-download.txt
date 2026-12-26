@@ -1,5 +1,9 @@
 XIris - a modern graphics engine for Final Fantasy XI
 
+This is a modified version (github.com/Kalrir/XIris), not made or supported by
+KraturLabs. If you have the TrueFPS plugin, XIris leaves the frame rate to it.
+Without TrueFPS, XIris's own frame rate settings are used.
+
 INSTALL
 
 XIris replaces dgVoodoo and other Direct3D 8 renderers. Back up and remove
@@ -35,9 +39,9 @@ Windower, which starts Square Enix's pol.exe.
 
 MORE HELP
 
-  Guides:           https://github.com/KraturLabs/XIris#documentation
-  Troubleshooting:  https://github.com/KraturLabs/XIris/blob/main/docs/TROUBLESHOOTING.md
-  Discord:          https://discord.gg/BWa8JWFbDD
+  Guides:           https://github.com/Kalrir/XIris#documentation
+  Troubleshooting:  https://github.com/Kalrir/XIris/blob/main/docs/TROUBLESHOOTING.md
+  The original:     https://github.com/KraturLabs/XIris
 
 XIris is free software under the GNU General Public License, version 3 or
 later. See the licenses folder. XIris contains no game files and is not

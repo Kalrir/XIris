@@ -15,7 +15,7 @@
 #include <cstdio>
 #include <cmath>
 #include <cstring>
-namespace xi12 { void log(const char *, ...) {} }
+namespace xi12 { void log(const char *, ...) {} std::wstring dll_dir() { return L"."; } }
 using namespace xi12::native;
 using namespace DirectX;
 #define CHECK(x) do { if(!(x)){printf("FAIL %u: %s\n",__LINE__,#x);return 1;}++checks; } while(0)

@@ -759,6 +759,7 @@ AMD Frame Generation files (amd_fidelityfx_loader_dx12.dll and amd_fidelityfx_fr
 this GPU does not support DLSS=この GPU は DLSS に対応していません
 The zone could not load, likely due to insufficient game memory. Only characters will be visible until you restart the game. See xiris.log and the XIris README for details.=エリアを読み込めませんでした。ゲームのメモリ不足が原因と考えられます。ゲームを再起動するまで、キャラクターしか表示されません。詳細は xiris.log と XIris の README を参照してください。
 not initialized=未初期化
+TrueFPS is installed; XIris takes over shortly after login if it is not loaded=TrueFPS がインストールされています。読み込まれない場合は、ログイン後まもなく XIris に切り替わります
 TrueFPS is loaded (XIris provides its own game timing)=TrueFPS が読み込まれています（XIris には独自のゲームタイミング機能があります）
 FrameFix is loaded (XIris provides its own game timing)=FrameFix が読み込まれています（XIris には独自のゲームタイミング機能があります）
 the game's clock could not be located in this build=このゲームビルドではゲームの時計が見つかりませんでした

@@ -17,7 +17,7 @@ BEGIN
         BLOCK "040004b0"
         BEGIN
             VALUE "CompanyName", "KraturLabs"
-            VALUE "FileDescription", "XIris helper"
+            VALUE "FileDescription", "XIris helper (modified: github.com/Kalrir/XIris)"
             VALUE "FileVersion", "@XI12_VERSION_FILE@"
             VALUE "LegalCopyright", "Copyright (c) 2026 KraturLabs"
             VALUE "OriginalFilename", "xiris-helper.exe"

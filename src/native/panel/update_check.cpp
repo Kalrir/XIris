@@ -19,7 +19,7 @@ std::string latest_tag() {
     std::string tag;
     HINTERNET s = WinHttpOpen(L"XIris", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
     HINTERNET c = s ? WinHttpConnect(s, L"github.com", INTERNET_DEFAULT_HTTPS_PORT, 0) : nullptr;
-    HINTERNET r = c ? WinHttpOpenRequest(c, L"HEAD", L"/KraturLabs/XIris/releases/latest", nullptr, WINHTTP_NO_REFERER,
+    HINTERNET r = c ? WinHttpOpenRequest(c, L"HEAD", L"/Kalrir/XIris/releases/latest", nullptr, WINHTTP_NO_REFERER,
                                          WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE) : nullptr;
     if (r && WinHttpSetTimeouts(r, 5000, 5000, 5000, 5000) &&
         WinHttpSendRequest(r, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) && WinHttpReceiveResponse(r, nullptr)) {
@@ -81,5 +81,5 @@ static void open_page(const wchar_t *url) {
         if (SUCCEEDED(com)) CoUninitialize();
     });
 }
-void open_download() { open_page(L"https://github.com/KraturLabs/XIris/releases/latest"); }
+void open_download() { open_page(L"https://github.com/Kalrir/XIris/releases/latest"); }
 }
