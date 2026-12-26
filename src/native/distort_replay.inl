@@ -399,10 +399,10 @@ void replay_called(uintptr_t element,size_t before,uint64_t flushes) {
     }
     else replay_rep_walk_=UINT64_MAX;
 }
-void replay_hooks() {   // once, from the first draw the replay sees
-    static bool tried=false;
-    if (tried) return;
-    tried=true;
+bool replay_hooks_tried_=false;
+void replay_hooks() {   // once a device, from the first draw the replay sees (its teardown takes them out again; another's stay its own)
+    if (replay_hooks_tried_ || replay_device_) return;
+    replay_hooks_tried_=true;
     const ClientText t=ClientText::loaded(uintptr_t(GetModuleHandleW(L"FFXiMain.dll")));
     const uintptr_t walk=t.find("51 A1 ?? ?? ?? ?? 53 8B D9 55 8B 88 90 0A 00 00 56 57 8B AC 88 10 0A 00 00");
     const uintptr_t particle=walk && t.matches(walk+0x3b,"68") ? *reinterpret_cast<const uint32_t *>(walk+0x3c) : 0;

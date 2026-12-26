@@ -451,6 +451,7 @@ static IDirect3DBaseTexture8 *actor_sky(uint32_t actor) {
 }
 
 bool ActorHandoff::scene_pose_ready(ClientText text) {
+    actor_pose={};   // (found anew: a game started again from the PlayOnline viewer can be loaded at another address)
     actor_material_layout={};actor_material_layout.enabled=cfg_int("native.actor_material_effects",1)!=0;
     if (!IsProcessorFeaturePresent(PF_AVX_INSTRUCTIONS_AVAILABLE)) {
         log("native: scene actor deformation unavailable (AVX); ordinary path retained"); return false;
