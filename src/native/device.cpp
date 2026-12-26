@@ -7044,7 +7044,7 @@ namespace xi12::native
 	}
 	void look_forget_image(Device *d, Image *image) { d->look_forget(image); }
 	MotionSink *motion_sink(Device *d) { return d->motion_sink_now(); }
-	bool motion_keeps_previous(Device *d) { return d->motion_on(); }
+	bool motion_keeps_previous(Device *d) { return d->motion_on() && d->motion_read(); }
 	void motion_forget(Device *d, const void *owner) { d->motion_sink_.forget(owner); }
 #ifdef XI12_SCENE_DEBUG
 	void dump_lock(Device *d, const Image *image, UINT sub, const RECT *rc, DWORD flags) { d->dump_lock(image, sub, rc, flags); }

@@ -11,9 +11,10 @@ using Result = ActorOutlines::Result;
 
 int main() {
     ActorOutlines o;
+    CHECK(!o.any());   // (nobody asks: the motion picture need not be made for the rings)
     const XIrisActorOutline red{0x1000, 7, 0x99FF0000, 4, 4}, blue{0x2000, 8, 0x990000FF, 4, 8};
     CHECK(o.set("one", &red, 1) == Result::First);
-    CHECK(o.find(0x1000, 7).argb == red.argb);
+    CHECK(o.find(0x1000, 7).argb == red.argb && o.any());
     CHECK(o.find(0x1000, 9).actor == 0);   // another server id on the same actor: not outlined
     CHECK(o.find(0x3000, 7).actor == 0);
 
@@ -34,7 +35,7 @@ int main() {
     CHECK(o.find(0x1000, 7).argb == red.argb);   // "one" sent again; "two" did not and is gone
     CHECK(o.set("two", &blue, 1) == Result::First);
     o.present(); o.present();
-    CHECK(o.find(0x1000, 7).actor == 0 && o.find(0x2000, 8).actor == 0);
+    CHECK(o.find(0x1000, 7).actor == 0 && o.find(0x2000, 8).actor == 0 && !o.any());
 
     // Count 0 clears only the caller's own list.
     o.set("one", &red, 1); o.set("two", &blue, 1);

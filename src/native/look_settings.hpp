@@ -825,6 +825,12 @@ inline LookOptions look_effective(const LookOptions &o) {
 }
 // Ambient Light's level as the light is made with it (after look_effective): 0 none.
 inline float look_ambient_level(const LookOptions &e) { return e.ambient ? e.ambient_level : 0.f; }
+// Whether the look in use reads the motion picture (after look_effective): the helper (upscaling, the sun or moon, frame
+// generation, DLSS 5 and the headset's spacewarp all run in it and turn it on), a check view, and Cel Shading (which pixels
+// are characters, and their motion). With none of them it is not made; readers that are no setting: Device's motion_read.
+inline bool look_reads_motion(const LookOptions &e) {
+    return e.look && (e.helper || e.view || e.cel_outline > 0.f || e.cel_shade > 0.f);
+}
 // Ambient Light on one colour (red, green, blue): each raised by the same amount until the brightest reaches `level`, so a
 // dark ambient comes up to it with its tint kept (a near-black one becomes grey, never a strong tint scaled up); one already
 // as bright is left as it is. 0: nothing.
