@@ -1380,6 +1380,22 @@ int main(int argc,char **argv) {
             }
             auto &shell=r.objects[4]; shell.view_own_distance=true; shell.view_distance_squared=1;
             CHECK(switched_off(shell) && (r.stand_ins(1)==std::vector<uint8_t>{0,1,0,0}));
+            {   // The pieces side by side: the objects' own order and answers, a character left out.
+                r.objects[9].family=SceneFamily::Actor; r.objects[9].owned=true; r.objects[10].family=SceneFamily::Scenery;   // (10: neither ours nor re-read)
+                r.view_requested=r.view_ready=r.view_has_lists=true; r.view_distance_scale=1; r.view_general_distance=100; r.far_distance=200;
+                std::vector<const SceneObject *> walked;
+                for(const auto &[k,o]:r.objects) if(o.family!=SceneFamily::Actor && (o.owned || o.dynamic)) walked.push_back(&o);
+                const auto &pieces=r.scenery_pieces(); CHECK(pieces.size()==4 && walked.size()==4);
+                for(size_t i=0;i<pieces.size() && i<walked.size();++i) {
+                    const SceneObject &o=*walked[i]; const ScenePiece &p=pieces[i]; CHECK(p.object==&o && switched_off(p)==switched_off(o));
+                    for(const float away:{0.f,9.f,50.f,150.f,300.f}) for(uint32_t list=0;list<3;++list) {
+                        const DirectX::XMFLOAT3 eye{away,0,0}; float a=0,b=0;
+                        CHECK(r.view_admits(p,list,eye)==r.view_admits(o,list,eye) && r.lod(p,eye)==r.lod(o,eye));
+                        CHECK(r.view_admits_distance(p,eye,a)==r.view_admits_distance(o,eye,b) && a==b);
+                    }
+                }
+                r.view_requested=r.view_ready=r.view_has_lists=false; r.far_distance=0;
+            }
             shell.view_distance_squared=0; CHECK(!switched_off(shell));
             shell.view_distance_squared=25; CHECK(!switched_off(shell));
             shell.view_distance_squared=1; shell.view_own_distance=false; CHECK(!switched_off(shell));
@@ -1830,12 +1846,17 @@ int main(int argc,char **argv) {
         const auto object=[&](unsigned i){return r2.placement_object(uintptr_t(places+i*96));};
         places[0]=2; place(0,1); place(1,2);   // an ordinary piece and a door part (state 0, on the fixed list)
         r2.begin(&zone,1); CHECK(r2.full_passes==1 && r2.objects.size()==2);
+        // The pieces side by side follow it: the list stands while nothing but the re-read ones changes, and those are copied anew.
+        const auto listed=[&](unsigned i){const ScenePiece *found=nullptr;for(const auto &p:r2.scenery_pieces())if(p.object==object(i))found=&p;return found;};
+        CHECK(listed(1) && listed(1)->dynamic && listed(1)->origin.x==2); const auto listed_version=r2.scenery_pieces_version();
         CHECK(object(0) && object(0)->family==SceneFamily::Scenery && !object(0)->dynamic && object(0)->origin.x==1);
         CHECK(object(1) && object(1)->family==SceneFamily::Fixed && object(1)->dynamic && object(1)->origin.x==2 && r2.dynamic.size()==1);
         place(0,5); place(1,7); r2.begin(&zone,2);
         CHECK(r2.full_passes==1 && object(1)->origin.x==7);   // the door part moves every frame
+        CHECK(listed(1) && listed(1)->origin.x==7 && r2.scenery_pieces_version()==listed_version);
         CHECK(object(0)->origin.x==1);                        // the game rewrites ordinary pieces only through the state pass
         ++scene_state_passes; r2.begin(&zone,3); CHECK(r2.full_passes==2 && object(0)->origin.x==5 && object(1)->origin.x==7);
+        CHECK(listed(1) && r2.scenery_pieces_version()!=listed_version);   // (every piece read again: a new list)
         r2.begin(&zone,4); CHECK(r2.full_passes==2 && r2.objects.size()==2);
         // A marker piece (the Mog House toggle) follows its state every frame.
         memcpy(places+84,&r2.state_pass.marker,4); ++scene_state_passes; r2.begin(&zone,5);

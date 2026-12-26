@@ -1,7 +1,6 @@
 #include "rt_assets.hpp"
 #include "rt_pack.hpp"
 #include "../rtworker/mirror.hpp"
-#include "sun_casters.hpp"
 #include "xi.hpp"
 #include <algorithm>
 #include <chrono>
@@ -195,7 +194,8 @@ bool RtAssets::send(const std::shared_ptr<SceneryAsset> &asset, uint32_t pose_co
     InterlockedExchange(&slot.state, rt::SlotReady);
     return true;
 }
-RtAssets::Model &RtAssets::model(const std::shared_ptr<SceneryAsset> &asset, bool alpha, SunStats &stats) {
+RtAssets::Model &RtAssets::model(const ScenePiece &piece, unsigned lod, bool alpha, SunStats &stats) {
+    const SceneryAsset *const asset = piece.lods[lod];
     const auto at = [](const SceneryAsset *a, bool alpha) {
         const uint32_t h = uint32_t(uintptr_t(a) >> 3) * 2654435761u;
         return size_t(h ^ (h >> 15) ^ uint32_t(alpha));
@@ -211,13 +211,13 @@ RtAssets::Model &RtAssets::model(const std::shared_ptr<SceneryAsset> &asset, boo
                 models_[i] = m;
             }
     }
-    size_t i = at(asset.get(), alpha) & (models_.size() - 1);
+    size_t i = at(asset, alpha) & (models_.size() - 1);
     for (; models_[i].pass == sun_pass_; i = (i + 1) & (models_.size() - 1))
-        if (models_[i].asset == asset.get() && models_[i].alpha == alpha)
+        if (models_[i].asset == asset && models_[i].alpha == alpha)
             return models_[i];
     ++models_used_;
     Model &m = models_[i];
-    m = {sun_pass_, asset.get(), alpha};
+    m = {sun_pass_, asset, alpha};
     if (std::none_of(asset->surfaces.begin(), asset->surfaces.end(), [](const auto &surface) {
             return !surface.blend && !surface.water_sheet && !surface.vertices.empty() && !surface.indices.empty();
         }))
@@ -234,7 +234,7 @@ RtAssets::Model &RtAssets::model(const std::shared_ptr<SceneryAsset> &asset, boo
         return m;
     } else {
         m.missing = uint32_t(missing_.size());
-        missing_.push_back({key, asset, alpha, FLT_MAX, nullptr});
+        missing_.push_back({key, piece.object->lods[lod], alpha, FLT_MAX, nullptr});
     }
     m.cast = true;
     return m;
@@ -253,6 +253,11 @@ RtAssets::SunStats RtAssets::publish_sun(const SceneRegistry &scene, RtService &
         clear_assets();
         epoch_ = scene.epoch;
         worker_ = service.pid();
+        records_.forget();
+    }
+    if (records_ring_ != control) {
+        records_ring_ = control;
+        records_.forget();
     }
     ++sun_pass_;
     models_used_ = 0;
@@ -262,8 +267,8 @@ RtAssets::SunStats RtAssets::publish_sun(const SceneRegistry &scene, RtService &
     const bool lists = scene.view_requested && scene.view_ready && scene.view_has_lists && !scene.view_grid.lists.empty();
     const uint32_t list = lists ? scene.camera_list(eye) : 0;
     const auto &stand_in = scene.stand_ins(list);
-    for (const auto &[identity, o] : scene.objects) {
-        if (!owned_scenery_geometry(o) || switched_off(o))
+    for (const ScenePiece &o : scene.scenery_pieces()) {
+        if (!o.owned || switched_off(o))
             continue;
         if (o.view_pool == 0 && o.view_index < stand_in.size() && stand_in[o.view_index])
             continue;
@@ -282,14 +287,14 @@ RtAssets::SunStats RtAssets::publish_sun(const SceneRegistry &scene, RtService &
         const auto lod = scene.lod(o, eye);
         if (lod >= 3)
             continue;
-        const auto &asset = o.lods[lod];
+        const SceneryAsset *const asset = o.lods[lod];
         if (!asset || !asset->covered || asset->empty || asset->surfaces.empty())
             continue;
         const auto poses = asset->surfaces.front().poses.size();
         const auto pose = poses ? scenery_pose(unsigned(poses), scene.wind_phase(o)) : 0;
         if (pose == UINT_MAX)
             continue;
-        const Model &m = model(asset, cutout, stats);
+        const Model &m = model(o, lod, cutout, stats);
         if (!m.cast)
             continue;
         const float dx = o.origin.x - eye.x, dy = o.origin.y - eye.y, dz = o.origin.z - eye.z;
@@ -346,6 +351,7 @@ RtAssets::SunStats RtAssets::publish_sun(const SceneRegistry &scene, RtService &
                 break;
         }
     }
+    records_.reserve(casters_.size(), rt::frame_slots);
     rt::FrameSlot *frame = nullptr;
     for (auto &candidate : control->frames)
         if (InterlockedCompareExchange(&candidate.state, rt::SlotWriting, rt::SlotFree) == rt::SlotFree) {
@@ -360,7 +366,9 @@ RtAssets::SunStats RtAssets::publish_sun(const SceneRegistry &scene, RtService &
     static_assert(sizeof sampler == sizeof frame->sampler);
     memcpy(frame->sampler, &sampler, sizeof sampler);
     // In the walk's order (the registry's, the same every frame while it holds the same pieces), so a camera move alone
-    // changes nothing the helper builds from.
+    // changes nothing the helper builds from. Only the records whose inputs are not those the slot's were made from are
+    // written (SunRecords).
+    records_.begin(size_t(frame - control->frames), scene.scenery_pieces_version());
     for (const Caster &c : casters_) {
         Shared *const shared = c.shared ? c.shared : missing_[c.missing].shared;
         if (!shared) {
@@ -368,19 +376,29 @@ RtAssets::SunStats RtAssets::publish_sun(const SceneRegistry &scene, RtService &
             continue;
         }
         shared->used = scene.frame;   // the helper stamps its copy when it reads this frame
-        const SceneObject &o = *c.object;
-        auto &record = frame->placements[frame->count++];
-        record = {};
+        const ScenePiece &o = *c.piece;
+        SunRecords::Fed fed;
+        fed.piece = o.object;
+        fed.serial = shared->serial;
         // (bit 1: water does not mirror what the view leaves out; asked only while our water reads it)
-        record.flags = (o.reverse_cull ? 1u : 0u) | (scene.water_wanted && !scene.view_admits(o, list, eye) ? 2u : 0u);
-        record.asset_serial = shared->serial;
-        record.pose = c.pose;
-        record.fade = 255;   // a cut-out's shadow strength: full
+        fed.flags = (o.reverse_cull ? 1u : 0u) | (scene.water_wanted && !scene.view_admits(o, list, eye) ? 2u : 0u);
+        fed.pose = c.pose;
         if (o.area_input)   // its area's light, packed when the area was read (scenery_assets.cpp pack_fill)
-            record.fill = o.area_input->fill, record.fill_light = o.area_input->fill_light;
-        memcpy(record.world, &o.world, sizeof record.world);
+            fed.fill = o.area_input->fill, fed.fill_light = o.area_input->fill_light;
         stats.sent_cutouts += c.cutout;
+        const uint32_t n = frame->count++;
+        if (!records_.write(n, fed, o.dynamic))
+            continue;
+        auto &record = frame->placements[n];
+        record = {};
+        record.flags = fed.flags;
+        record.asset_serial = fed.serial;
+        record.pose = fed.pose;
+        record.fade = 255;   // a cut-out's shadow strength: full
+        record.fill = fed.fill, record.fill_light = fed.fill_light;
+        memcpy(record.world, &o.object->world, sizeof record.world);
     }
+    records_.end(frame->count);
     stats.sent = frame->count;
     InterlockedExchange(&frame->state, rt::SlotReady);
     // What no frame has named for about half a minute goes, on the helper's own rule for its copy (a model left out over

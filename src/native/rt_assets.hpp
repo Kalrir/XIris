@@ -2,6 +2,7 @@
 #include "native.hpp"
 #include "rt_service.hpp"
 #include "scene_registry.hpp"
+#include "sun_casters.hpp"
 #include <map>
 #include <set>
 #include <tuple>
@@ -79,9 +80,9 @@ class RtAssets {
         uint32_t pose;
         Shared *shared;            // its model's, as Model has them
         uint32_t missing;
-        const SceneObject *object;
+        const ScenePiece *piece;
     };
-    Model &model(const std::shared_ptr<SceneryAsset> &asset, bool alpha, SunStats &stats);
+    Model &model(const ScenePiece &piece, unsigned lod, bool alpha, SunStats &stats);
     Device *device_;
     Renderer &renderer_;
     bool ray_textures_=false;   // ... an opaque shape's go too (ray_textures)
@@ -99,6 +100,8 @@ class RtAssets {
     std::vector<Missing> missing_;
     std::vector<uint32_t> missing_order_;
     std::vector<float> select_scratch_;
+    SunRecords records_;   // what the ring's slots hold
+    const rt::Control *records_ring_ = nullptr;
     uint64_t epoch_ = UINT64_MAX;
     DWORD worker_ = 0;
 };
