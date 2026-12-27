@@ -228,6 +228,7 @@ if(XI12_SCENE_DEBUG)
   #: the game's memory routine found and its numbers changed (Expanded Texture Memory), offline.
   add_executable(texture-memory-tests ../../tests/texture-memory-test.cpp ../front/game.cpp)
   target_include_directories(texture-memory-tests PRIVATE ../front)
+  target_link_options(texture-memory-tests PRIVATE /LARGEADDRESSAWARE)   # 4 GB to work with, as the game has where the numbers are changed
   #: which of a character draw's lights are its copies of the sun (the angle, the share, lamps), offline.
   add_executable(sun-bodies-tests ../../tests/sun-bodies-test.cpp)
   target_include_directories(sun-bodies-tests PRIVATE ../native)
