@@ -181,13 +181,10 @@ bool RtAssets::send(const std::shared_ptr<SceneryAsset> &asset, uint32_t pose_co
     shared.serial = serial;
     slot.serial = serial;
     slot.geometry_count = uint32_t(shape.geometry.size());
-    slot.pose = 0;
     slot.pose_count = uint16_t(pose_count);
     slot.texture_count = uint16_t(images.size());
     slot.alpha_test = alpha ? 1u : 0u;
     slot.epoch = epoch;
-    slot.source = asset->source;
-    slot.revision = asset->revision;
     memcpy(slot.bounds, shape.bounds, sizeof slot.bounds);
     memcpy(slot.geometry, shape.geometry.data(), shape.geometry.size() * sizeof(rt::Geometry));
     assets_.emplace(key, std::move(shared));

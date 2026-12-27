@@ -187,7 +187,6 @@ constexpr uint32_t bounce_row_base[bounce_grids] = {bounce_rows_before(0), bounc
 constexpr uint32_t bounce_rows = bounce_rows_before(bounce_grids);
 constexpr uint32_t bounce_meters_in(uint32_t g) { return bounce_count[g][0] * bounce_count[g][1] * bounce_count[g][2]; }
 constexpr uint32_t bounce_meters_before(uint32_t g) { return g ? bounce_meters_before(g - 1) + bounce_meters_in(g - 1) : 0; }
-constexpr uint32_t bounce_meter_base[bounce_grids] = {bounce_meters_before(0), bounce_meters_before(1), bounce_meters_before(2), bounce_meters_before(3), bounce_meters_before(4)};
 constexpr uint32_t bounce_meters = bounce_meters_before(bounce_grids);
 constexpr uint32_t bounce_light_tile = 8, bounce_reach_tile = 16;
 // On arriving in a zone (or at another spacing) every meter is measured anew, a sixteenth of every grid's z layers a job,

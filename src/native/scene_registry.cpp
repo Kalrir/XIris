@@ -1981,7 +1981,7 @@ void SceneRegistry::actor_scene_end() {
             o.last_native_scene_tick == actor_scene_ticks) continue;
         try {
             if (!o.owned_animation->advance(actor_scene_delta, actor_scene_pair)) continue;
-            auto pose = o.owned_animation->evaluate(o.key);
+            auto pose = o.owned_animation->evaluate();
             if (!pose) continue;
             o.owned_pose = std::move(pose); o.owned_pose_frame = frame;
             o.owned_pose_tick = ++o.actor_ticks; ++o.actorless_ticks;
@@ -2323,7 +2323,7 @@ void SceneRegistry::actor_tick(uintptr_t actor, uint32_t model, uint32_t manager
         // pose it yet. Keep the retained visual moving until the game's first pose replaces it.
         try {
             if (o.owned_animation->advance(actor_scene_delta, actor_scene_pair))
-                if (auto pose = o.owned_animation->evaluate(o.key)) {
+                if (auto pose = o.owned_animation->evaluate()) {
                     o.owned_pose = std::move(pose); o.owned_pose_frame = frame; o.owned_pose_tick = o.actor_ticks;
                     ++o.actorless_ticks; deform_actor_snapshot(o);
                 }
@@ -2383,7 +2383,7 @@ void SceneRegistry::actor_look_step(uintptr_t actor, uint32_t model, uint32_t ma
             // Not this frame's pose any more: the game draws the body until the next update's capture.
             o->owned_pose.reset(); o->owned_deformation.reset(); o->pose_cause = cause; return;
         }
-        auto pose = o->owned_animation->evaluate(model);
+        auto pose = o->owned_animation->evaluate();
         if (!pose) { o->owned_pose.reset(); o->owned_deformation.reset(); o->pose_cause = "pose evaluation failed"; return; }
         o->owned_pose = std::move(pose); o->owned_pose_frame = frame; o->owned_deformation.reset();
         ++actor_look_steps;
@@ -2427,7 +2427,7 @@ void SceneRegistry::actor_pose_snapshot(uintptr_t actor, uint32_t model, uint32_
 #ifndef XI12_TEST_ACTOR_ANIMATION
             if (share_actor_pose) pose = ActorHandoff::scene_shared_pose(*o, model, tick);
 #endif
-            if (!pose) pose = animation->evaluate(model);
+            if (!pose) pose = animation->evaluate();
             if (!pose) { o->pose_cause = "pose evaluation failed"; return; }
             o->owned_animation = std::move(animation); o->owned_pose_model = model;
         } else {
@@ -2435,7 +2435,7 @@ void SceneRegistry::actor_pose_snapshot(uintptr_t actor, uint32_t model, uint32_
 #ifndef XI12_TEST_ACTOR_ANIMATION
             if (share_actor_pose) pose = ActorHandoff::scene_shared_pose(*o, model, tick);
 #endif
-            if (!pose) pose = o->owned_animation->evaluate(model);
+            if (!pose) pose = o->owned_animation->evaluate();
             if (!pose) { o->pose_cause = "pose evaluation failed"; return; }
         }
         if (o->actorless_continuity && !waiting && o->owned_pose && o->owned_pose->matrices.size() == pose->matrices.size()) {

@@ -99,7 +99,7 @@ bool OwnedActorAnimation::capture(uint32_t actor, uint32_t model, uint32_t manag
     // takes nothing from the heap, and a refused one leaves the last inputs as they were.
     AnimationData &input = scratch_;
     input.nodes.clear();
-    input.state = body(actor, rig->bones, 0);
+    input.state = body(actor);
     if (place_position) std::copy_n(place_position, 3, input.state.position);
     if (place_direction) std::copy_n(place_direction, 3, input.state.direction);
     input.root = body_placement(actor, input.state, owned_placement_verified);
@@ -145,7 +145,6 @@ bool OwnedActorAnimation::capture(uint32_t actor, uint32_t model, uint32_t manag
     });
     if (!resident_motions)
         return refuse("motion clip not resident");
-    input.state.nodes = uint32_t(input.nodes.size());
     input.look = head;
     input.carry = carry;
     if (rig == &replacement) { rig_ = std::move(replacement); source_rig_ = raw_rig; }
@@ -155,9 +154,9 @@ bool OwnedActorAnimation::capture(uint32_t actor, uint32_t model, uint32_t manag
     return true;
 }
 
-std::shared_ptr<PoseData> OwnedActorAnimation::evaluate(uint64_t model) const {
+std::shared_ptr<PoseData> OwnedActorAnimation::evaluate() const {
     if (!ready_) return nullptr;
-    auto pose = animate(model, rig_, input_, input_.look.active ? eased_.data() : nullptr);
+    auto pose = animate(rig_, input_, input_.look.active ? eased_.data() : nullptr);
     eased_ready_ = input_.look.active;
     return pose;
 }
@@ -245,7 +244,6 @@ bool OwnedActorAnimation::advance(float delta, float pair_step) {
         }
         n.state.next = i + 1 < input_.nodes.size() && input_.nodes[i+1].state.layer == n.state.layer ? input_.nodes[i+1].state.weight : 0;
     }
-    input_.state.nodes = uint32_t(input_.nodes.size());
     return true;
 }
 

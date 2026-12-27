@@ -538,7 +538,6 @@ namespace xi12::native
 		}
 
 		Renderer &renderer() { return r_; }
-        const CharacterEyeAnswer *eye_answer(uintptr_t actor,unsigned eye)const{return eye_visibility_?eye_visibility_->answer(actor,eye):nullptr;}
         void eye_glow(uintptr_t element,const DirectX::XMFLOAT4X4 &matrix,const DirectX::XMFLOAT4 *corners,uintptr_t context) {
             if(!eye_visibility_ || !stereo_.mode) return;
             flush_ui();
@@ -1083,7 +1082,6 @@ namespace xi12::native
 			r_.transition(source.res, source.state, D3D12_RESOURCE_STATE_COPY_SOURCE);
 			r_.transition(dest.res, dest.state, D3D12_RESOURCE_STATE_COPY_DEST);
 			r_.list->CopyResource(dest.res, source.res);
-			dest.last_gpu_write = r_.pending_value();
 		}
 		void retire_actor_work()
 		{
@@ -1194,7 +1192,7 @@ namespace xi12::native
         }
 #ifdef XI12_SCENE_DEBUG
         // Row-10 cause (debug only): on a pair frame, the environment-pass state of one body, the game's draw and ours.
-        uintptr_t env_scope_actor_=0; bool env_owned_audit_=false; unsigned env_audit_lines_=0; uint64_t env_audit_frame_=UINT64_MAX;
+        uintptr_t env_scope_actor_=0; unsigned env_audit_lines_=0; uint64_t env_audit_frame_=UINT64_MAX;
         bool env_audited(uintptr_t actor) const {
             if(!scenery_ || !actor || !scenery_->inspection.env_audit_entity || scenery_->pair_frame!=r_.frame) return false;
             const auto entity=*reinterpret_cast<const uintptr_t *>(actor+0x70);
@@ -1239,7 +1237,7 @@ namespace xi12::native
             if(!scenery_) return;
             auto &s=*scenery_;
 #ifdef XI12_SCENE_DEBUG
-            env_scope_actor_=actor; env_owned_audit_=env_audited(actor);
+            env_scope_actor_=actor;
 #endif
 #ifdef XI12_SCENE_DEBUG
             if(actor && s.pair_frame==r_.frame)
@@ -1274,7 +1272,6 @@ namespace xi12::native
             // The game's picture shows its own body (m1-original): on a pair frame ours goes into the pair image.
             if(here && !main_displayed && s.pair_frame==r_.frame && !s.pair_holds_original)
                 drawn=s.actor_color.render_main(s.registry,actor,s.comparison,s.comparison_depth,s.main_view,s.main_projection);
-            env_owned_audit_=false;
 #endif
             if(drawn) invalidate_owned_state();
             s.original_actor_covered=actor && s.rendered_frame==r_.frame && s.actor_color.covers_main(s.registry,actor);
@@ -7154,9 +7151,7 @@ namespace xi12::native
 #ifdef XI12_SCENE_DEBUG
     void dump_observed_camera(Device *d,FILE *f){if(d)d->dump_observed_camera(f);}
 #endif
-    const CharacterEyeAnswer *character_eye_visibility(Device *d,uintptr_t actor,unsigned eye){return d?d->eye_answer(actor,eye):nullptr;}
     void character_eye_glow(Device *d,uintptr_t element,const DirectX::XMFLOAT4X4 &matrix,const DirectX::XMFLOAT4 *corners,uintptr_t context){if(d)d->eye_glow(element,matrix,corners,context);}
-    void character_eye_condition(Device *d,const CharacterEyeAnswer *answer){if(d)d->eye_condition(answer);}
 #ifdef XI12_SCENE_DEBUG
     void character_eye_reference(Device *d,uintptr_t actor,const float *rect,float depth,uint32_t count){if(d)d->eye_reference(actor,rect,depth,count);}
 #endif

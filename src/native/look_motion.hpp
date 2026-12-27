@@ -147,7 +147,6 @@ public:
     bool measure_finished(const MotionFrame &f, D3D12_CPU_DESCRIPTOR_HANDLE picture);
     // The finished picture kept for the next frame's measure (false: none kept).
     bool keep_finished(ID3D12Resource *picture, D3D12_RESOURCE_STATES &state);
-    bool finished_kept() const { return finished_kept_; }
     void forget_finished() { finished_kept_ = false; }
     void collect(MotionStats &totals, MotionStats &finished);
     size_t measuring() const { return pending_.size(); }

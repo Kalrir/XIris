@@ -701,7 +701,7 @@ enum LookView : uint32_t {
 inline bool look_helper_view(uint32_t view) { return view >= ViewSun && view < ViewCount; }
 // Our own light's rounded-rock modes: round, the game's own rounded sunlight cut where the true face turns away; flat,
 // each face's own facing.
-enum LookRock : uint32_t { RockRound = 0, RockFlat, RockModes };
+enum LookRock : uint32_t { RockRound = 0, RockFlat };
 // The camera shift: off; on, NVIDIA's Halton (2, 3) pattern within half a pixel; big, a test mode in whole pixels that
 // alternates (+8, +4) and (-8, -4), so a world draw that does not move with the rest stands out. The big shift is a
 // command only, for at most 600 frames ("jitter big N"), never a start-up setting.
