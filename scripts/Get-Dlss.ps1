@@ -12,5 +12,8 @@ if ($LASTEXITCODE) { throw 'git clone failed' }
 git -C $dest sparse-checkout set include lib/Windows_x86_64/x64 lib/Windows_x86_64/rel
 if ($LASTEXITCODE) { throw 'git sparse-checkout failed' }
 $head = git -C $dest rev-parse HEAD
-if ($head -ne $commit) { throw "$tag is commit $head, expected $commit" }
+if ($head -ne $commit) {
+    Remove-Item -LiteralPath $dest -Recurse -Force   # (left there, the next build would take it)
+    throw "$tag is commit $head, expected $commit"
+}
 Write-Host "DLSS SDK $tag in $dest"
