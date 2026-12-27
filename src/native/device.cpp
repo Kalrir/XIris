@@ -363,12 +363,14 @@ namespace xi12::native
 			crash_record::watch_frames(unsigned((std::max)(0, cfg_int("native.freeze_record_s", 10))));   // (0: off)
 			// What an older version kept beside d3d8.dll goes into the xiris folder, before anything below reads it.
 			layout::carry_over(dll_dir(), [](const char *line) { log("native: files: %s", line); });
+#ifdef XI12_SCENE_DEBUG
 			if (cfg_int("native.shutdown_diagnostics",0)) {
 				const auto dir=cfg("native.shutdown_diagnostics_dir", ".");
 				wchar_t path[MAX_PATH]{};
 				if (MultiByteToWideChar(CP_UTF8,0,dir.c_str(),-1,path,MAX_PATH))
 					log("native: shutdown diagnostics %s",shutdown_diagnostics::start(path)?"active":"failed");
 			}
+#endif
 			pp_ = *pp;
 			if (pp_.BackBufferFormat == D3DFMT_UNKNOWN)
 				pp_.BackBufferFormat = D3DFMT_X8R8G8B8;
