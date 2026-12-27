@@ -1079,7 +1079,12 @@ bool SceneryRenderer::render(const SceneRegistry &scene,const SceneryTarget &tar
     XMFLOAT4X4 view_to_world{}; XMStoreFloat4x4(&view_to_world,XMMatrixInverse(nullptr,XMLoadFloat4x4(&view)));
     // Descriptor tables and the pipeline are set only when they differ from the previous draw.
     ID3D12PipelineState *bound_pso=nullptr;
-    SIZE_T bound_textures[4]{SIZE_MAX,SIZE_MAX,SIZE_MAX,SIZE_MAX}; int bound_sampler=-1;
+    // Distant scenery repeats the same textures thousands of times. The copied descriptors
+    // live for this command list. Reuse them within this view, checking all four on a hit.
+    struct Table { D3D12_CPU_DESCRIPTOR_HANDLE views[4]; D3D12_GPU_DESCRIPTOR_HANDLE gpu; };
+    Table tables[256]{};
+    D3D12_GPU_DESCRIPTOR_HANDLE bound_table{};
+    int bound_sampler=-1;
     const auto list=r_->epoch;
     for(const auto &draw:opaque) {
         const auto &o=*draw.object; const auto &s=draw.asset->surfaces[draw.surface]; const auto &b=*draw.buffer;
@@ -1317,9 +1322,14 @@ bool SceneryRenderer::render(const SceneRegistry &scene,const SceneryTarget &tar
         const int clamp=o.alpha_mode==2?1:0;
         if(pso!=bound_pso) {r_->list->SetPipelineState(pso); bound_pso=pso;}
         r_->list->SetGraphicsRootConstantBufferView(0,constants.gpu);
-        if(textures[0].ptr!=bound_textures[0] || textures[1].ptr!=bound_textures[1] || textures[2].ptr!=bound_textures[2] || textures[3].ptr!=bound_textures[3]) {
-            r_->list->SetGraphicsRootDescriptorTable(1,r_->gpu_srv_table(textures,4));
-            for(unsigned i=0;i<4;++i) bound_textures[i]=textures[i].ptr;
+        auto &table=tables[(textures[0].ptr>>5)&255];
+        if(memcmp(table.views,textures,sizeof textures)!=0) {
+            memcpy(table.views,textures,sizeof textures);
+            table.gpu=r_->gpu_srv_table(textures,4);
+        }
+        if(table.gpu.ptr!=bound_table.ptr) {
+            r_->list->SetGraphicsRootDescriptorTable(1,table.gpu);
+            bound_table=table.gpu;
         }
         if(clamp!=bound_sampler) {r_->list->SetGraphicsRootDescriptorTable(2,sampler_tables[clamp]); bound_sampler=clamp;}
         if(draw.pose>=b.positions.size()) {complete=false;continue;}
