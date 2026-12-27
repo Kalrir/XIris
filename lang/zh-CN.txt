@@ -82,29 +82,19 @@ Reset Everything=确认重置
 Display=显示
 Upscaling=超分辨率
 Sun & Moon=太阳与月亮
-GI=全局光照
-Shadows & AO=阴影与 AO
 Lamps=灯具
 Water=水体
 Sky=天空
 Draw Distance=绘制距离
 Path Tracing=路径追踪
-Effects=氛围与特效
 Diagnostics=诊断视图
-Experimental=实验功能
 
 # ---- Shared notes & format units ----
 Unavailable in VR.=VR 模式下不可用。
-Off also turns Path Tracing off=关闭此项也会同时关闭路径追踪
-%.0f degrees=%.0f 度
-%.2f degrees=%.2f 度
 %.0f%% darker=变暗 %.0f%%
-%.2f units=%.2f 单位
-%.1f units=%.1f 单位
 %.2f h=%.2f 时
 %.2f min=%.2f 分钟
 %.2f m=%.2f 米
-%.0f pixels=%.0f 像素
 %.2f x=%.2f 倍
 
 # ---- Tab: Display ----
@@ -138,8 +128,6 @@ Language=界面语言 (Language)
 Auto (System)=自动（跟随系统）
 Chinese (Simplified)=简体中文 (Chinese Simplified)
 Japanese=日本語 (Japanese)
-Panel display language (saved per PC, kept across characters and Reset All Settings). Auto follows Windows' display language. Custom overrides can be placed in xiris\\settings\\lang\\<code>.txt (also /xiris lang auto|en|zh|ja).=设置面板显示语言（全机生效，切换角色或全部恢复默认均保留）。自动模式下跟随 Windows 系统语言；支持在 xiris\\settings\\lang\\<code>.txt 放置自定义翻译覆盖文件（或输入 /xiris lang auto|en|zh|ja）。
-Game Memory=游戏内存
 Expanded Texture Memory=扩展纹理内存
 Increases the game's texture and model memory from 192 MB to 320 MB, helping prevent crashes with HD texture packs. Applies to all characters after restarting the game; replaces the need for LimitBreak for this purpose.=将游戏的纹理与模型内存从 192 MB 增至 320 MB，有助于避免使用高清纹理包时崩溃。重启游戏后对所有角色生效；就此用途而言不再需要 LimitBreak。
 Unavailable: the game is limited to 2 GB of address space. See the XIris README for instructions to enable 4 GB support.=不可用：游戏的地址空间限制为 2 GB。启用 4 GB 支持的方法请参阅 XIris 的 README。
@@ -221,16 +209,11 @@ Temporarily paused while the game is outside the world, a diagnostic view is act
 Frame Generation failed (code %s). Showing game-rendered frames instead.=帧生成失败（错误码 %s），改为显示游戏渲染的帧。
 
 # ---- Tab: Sun & Moon ----
-Sun & Moon Shadows=太阳与月亮阴影
-Buildings, walls and hills cast real shadows from the sun and moon. Choose shadow maps or ray tracing below. Off restores the game's shadows.=建筑、墙体与地形根据太阳和月亮位置投射真实阴影。可在下方选择阴影贴图或光线追踪。关闭后恢复游戏原版阴影。
 Shadows active: %s shadow-casting objects (%s shapes).=阴影运行中：%s 个投射阴影的物体（%s 个形状）。
 Shadow Maps active: %s shadow-casting objects (%s shapes).=阴影贴图运行中：%s 个投射阴影的物体（%s 个形状）。
 Temporarily paused: %s=暂时停止：%s
 Shadow rendering stopped: %s=阴影渲染已停止：%s
-Shadow method: Shadow Maps (automatic on this graphics card).=阴影方式：阴影贴图（此显卡自动选择）。
 Using Ray Tracing because Shadow Maps are unavailable.=阴影贴图不可用，已改用光线追踪。
-Use Shadow Maps=使用阴影贴图
-Cast sun and moon shadows from scenery, foliage, fences and characters. Off uses ray tracing on supported cards.=使用阴影贴图绘制场景、植被、栅栏和角色投射的太阳与月亮阴影。关闭后，在支持的显卡上使用光线追踪。
 Shadow rendering unavailable (helper error %s).=阴影渲染不可用（辅助进程错误 %s）。
 Initializing.=正在初始化。
 Includes %s trees, plants and fences%s=其中树木、植物和栅栏 %s 个%s
@@ -242,18 +225,14 @@ Shadow Strength=阴影叠加强度
 Controls how much original sunlight is blocked by shadows in Shadow Maps mode when Enhanced Sun & Moon Lighting is off. With enhanced lighting enabled, use Shadow Darkness instead.=在阴影贴图模式且“增强太阳与月亮光照”关闭时，控制阴影遮挡多少原版日光。启用增强光照时，请改用“阴影深度”。
 Terrain Shadow Smoothing=地形阴影柔化
 Smooths lighting transitions across rocks and uneven ground. Lower values reveal individual polygon faces; higher values create smoother shading.=让岩石和不平地面上的光照过渡更平滑。较低的值会显露多边形的各个面；较高的值使明暗更平滑。
-Partly: only at the edge of light and shade=部分生效：仅作用于明暗交界处
 Sun & Moon Light Angle=日月光照角度
 Tilts the direction of sunlight and moonlight southward, changing the angle of shadows without moving the visible sun or moon.=将日光和月光的方向向南倾斜，改变阴影角度，但不移动可见的太阳或月亮。
 Night Darkness=夜晚变暗程度
 Adjusts how dark outdoor areas become at night while preserving lamp lighting.=调整室外夜间的黑暗程度，同时保留灯具照明。
-Shadow Edges=阴影边缘
 Soft Shadows=柔和阴影 (Soft Shadows)
 Makes shadows soften farther from the objects casting them, rather than retaining hard edges.=让阴影随着与投射物体的距离增加而变柔和，而不是始终保持硬边。
 Sun & Moon Shadow Softness=日月阴影柔和度
 Controls the apparent size of the sun and moon as light sources. Higher values soften shadow edges; 0.53° is approximately their real-world apparent size.=控制太阳和月亮作为光源的视大小。较高的值使阴影边缘更柔和；0.53° 约为它们在现实中的视大小。
-Dawn & Dusk=日出与日落
-Surfaces=材质表面
 Material Detail (Trial)=材质细节（试验）
 Adds surface detail from a compatible material pack so textures respond more naturally to lighting and reflections. By default, place the pack in the materials folder beside d3d8.dll.=从兼容的材质包添加表面细节，使纹理对光照和反射的反应更自然。默认将材质包放入 d3d8.dll 旁的 materials 文件夹。
 Material maps: %s=材质贴图：%s
@@ -262,7 +241,6 @@ Material maps: %s=材质贴图：%s
 Global Illumination (GI)=全局光照 (GI)
 Simulates light bouncing off surfaces and reaching nearby shaded areas, creating more natural lighting indoors and outdoors.=模拟光线从表面反弹并照到附近阴影区域，让室内外光照更自然。
 Global Illumination: %s=全局光照：%s
-Partly: the light probes' share only=部分生效：仅影响光照探针部分
 GI Intensity=GI 反弹光强度
 Adjusts the brightness of indirect lighting. Higher values brighten areas that receive bounced light.=调整间接光照的亮度。较高的值会提亮接收反弹光的区域。
 Skylight Intensity=天光强度
@@ -276,7 +254,6 @@ Indirect Lamp Lighting=灯具间接光照
 Adjusts how much light from nearby lamps bounces onto surrounding surfaces.=调整附近灯具的光在周围表面上的反弹量。
 In Path Tracing, affects indirect lamp lighting on vegetation, in reflections and beyond the last traced bounce. Lamp Intensity controls directly traced lamp light.=在路径追踪中，影响植被上、反射中以及最后一次追踪反弹之后的灯具间接光。直接追踪的灯光由“灯具强度”控制。
 Ambient Light=环境光
-The game's own ambient light is no longer painted on the scenery: the light probes carry it, so it reaches into corners and changes smoothly through doorways. Path Tracing needs it.=不再将游戏原版平涂环境光直接画在场景上，而是交由 GI 探针传递，使角落与门洞过渡自然。路径追踪必须开启此项。
 Minimum Brightness=最低环境亮度
 Adds a minimum level of ambient light to prevent caves, rooms and other shaded areas from becoming too dark. Does not change direct sunlight or lamp lighting.=添加最低限度的环境光，防止洞穴、房间等阴暗区域过暗。不改变直射日光和灯光。
 Cave Brightness=洞穴亮度
@@ -288,12 +265,7 @@ Zone lighting: cave (game-defined).=区域光照：洞穴（游戏定义）。
 Zone lighting: cave (detected by XIris).=区域光照：洞穴（XIris 检测）。
 Zone lighting: outdoors (game-defined).=区域光照：室外（游戏定义）。
 Zone lighting: outdoors (detected by XIris).=区域光照：室外（XIris 检测）。
-Minimum Light (Older Mode)=最低亮度（旧模式）
-Only with Ambient Light Through GI off: no place gets less light than this share of the game's flat light, so dark corners stay readable. With it on, Minimum Brightness does this.=仅在关闭“通过 GI 接管环境光”时生效：暗处保底光照比例。开启后由“最低环境亮度”替代。
-GI in Caves & Indoor Zones=洞穴与室内启用 GI
 Characters=角色
-Character Self-Glow=角色自发光保留
-Avatars, some trusts and monsters glow: the game keeps them bright at night and in shade. This much of that glow stays theirs. 0%: lit like everyone else.=召唤兽、部分 Trust 与发光怪物在夜晚和阴影中自带亮光。调节保留比例，0% 按普通角色受光。
 
 # ---- Tab: Shadows & AO ----
 Shadow Darkness=阴影深度
@@ -303,8 +275,6 @@ Controls how dark players, NPCs and monsters appear in shade. Around 50% brings 
 Unavailable in Path Tracing, which handles character lighting directly.=路径追踪中不可用（路径追踪直接处理角色光照）。
 Original Surface Shading=原版表面明暗
 Controls how much of the game's painted-in shadows remain. Lower values remove more of this shading so XIris's lighting can define the shadows instead.=控制保留多少游戏画在贴图上的阴影。较低的值会去除更多此类明暗，改由 XIris 的光照来形成阴影。
-Reset Shadow Darkness (0%, 0%)=重置阴影深度 (0%, 0%)
-Sets Shadow Darkness and Character Shadow Darkness to 0%.=将“阴影深度”和“角色阴影深度”同时归零。
 Ambient Occlusion=环境光遮蔽 (AO)
 Ambient Occlusion (AO)=环境光遮蔽 (AO)
 Adds natural contact shading in corners, creases and where objects meet. Direct sunlight and lamp light are unaffected.=在角落、缝隙和物体相接处添加自然的接触阴影。直射日光和灯光不受影响。
@@ -312,7 +282,6 @@ AO Intensity=AO 强度
 Controls how dark contact shadows appear in corners, creases and areas where objects meet.=控制角落、缝隙和物体相接处接触阴影的深浅。
 AO Radius=AO 半径
 Controls how far contact shading extends. Smaller values emphasize fine creases; larger values create broader shading.=控制接触阴影的延伸范围。较小的值突出细小缝隙；较大的值形成更宽的明暗。
-Path Tracing shades them itself=路径追踪自带角色遮蔽
 
 # ---- Tab: Lamps ----
 Ray-Traced Lamps=光追灯具
@@ -331,7 +300,6 @@ Sunlight Color=阳光颜色
 Controls how warm sunlight becomes near sunrise and sunset and how cool moonlight appears.=控制日出日落前后日光变暖的程度以及月光偏冷的程度。
 Sky Tint=天空色调
 Allows sky colors to tint indirect skylight and moonlight without changing their brightness. Requires Ray Tracing or Path Tracing.=让天空颜色为间接天光和月光染色，而不改变其亮度。需要光线追踪或路径追踪。
-%.0f units=%.0f 单位
 Extends how far away scenery is drawn. Higher values reveal more of the zone but can reduce performance. Values from 0 to 100 retain the game's original draw distance; this setting cannot shorten it. Adjust distant fog and lighting on their respective pages.=延长场景的绘制距离。较高的值可显示区域中更远的部分，但可能降低性能。0 到 100 保持游戏原版绘制距离；此设置无法缩短距离。远景雾和远景光照请在各自的页面调整。
 Distant Fog=远景雾
 Preserves the original fog nearby when extending draw distance, while fading distant scenery into the fog. Turn off for clearer distant views and less nearby haze.=延长绘制距离时保留近处的原版雾效，并让远处场景逐渐融入雾中。关闭可让远景更清晰，近处雾霭也会减少。
@@ -403,7 +371,6 @@ Lamp Shadow Softness=灯具阴影柔和度
 Controls shadow softness by changing the effective size of environmental lights. 0 creates hard-edged lamp shadows, but crystals retain their own softness.=通过改变环境光源的有效尺寸来控制阴影柔和度。0 时灯具阴影为硬边，但水晶保留自身的柔和度。
 Lamp Draw Distance=灯具可视距离
 Controls how far away visible lamps, flames, glows and crystals are drawn.=控制可见的灯具、火焰、辉光和水晶的绘制距离。
-Spells & Halos=魔法光照与光晕
 Effect Lighting=效果光照
 Allows spells, abilities, weapon glows and other effects to cast light and shadows on their surroundings.=让法术、能力、武器辉光等效果向周围投射光照和阴影。
 Spells=法术
@@ -484,9 +451,6 @@ Weather-Based Fog=天气联动雾效
 Controls how closely volumetric lighting and ground mist respond to the game's weather-related fog. At 0%, atmospheric density no longer varies with the game's fog.=控制体积光和地面薄雾随游戏天气雾变化的程度。0% 时，大气浓度不再随游戏的雾变化。
 God Rays=耶稣光 / 丁达尔射线 (God Rays)
 Adjusts the streaks of light around the sun when it is in front of the camera. This screen-space effect is separate from Volumetric Lighting.=调整太阳位于镜头前方时其周围的光芒。此屏幕空间效果独立于体积光。
-PS2-Style Gear Shine=PS2 风格装备高光
-Reflective gear (plate, helmets) shines as the PS2 drew it. Off: the PC game's own, which adds half.=让金属板甲、头盔等反光装备呈现 PS2 版的明亮高光效果。关闭则使用 PC 版偏弱高光。
-Partly: only in reflections=部分生效：仅在反射中生效
 Cel Shading=卡通渲染 (Cel Shading)
 Cel Shading (Toon)=卡通描边与色阶渲染 (Toon)
 Gives the game an illustrated look with outlines and flat shading. Menus and nameplates are unaffected.=以描边和平面明暗赋予游戏插画风格。菜单和名称不受影响。
@@ -613,7 +577,6 @@ Sets your current facing direction as straight ahead. Also available with /xiris
 
 # ---- Tab-level notices & helper_stopped ----
 Sun and moon shadows are unavailable. %s=太阳与月亮阴影不可用。%s
-Controls that require ray tracing are unavailable with Shadow Maps.=使用阴影贴图时，需要光线追踪的设置不可用。
 Ray-traced lighting and upscaling have stopped because xiris-helper.exe is missing. Restore the xiris folder from your XIris download beside d3d8.dll, then select Restart Lighting & Upscaling. Check your antivirus quarantine if the file disappeared.=由于缺少 xiris-helper.exe，光线追踪光照和超分辨率已停止。请将 XIris 下载包中的 xiris 文件夹恢复到 d3d8.dll 旁，然后选择“重启光照与超分辨率”。如果文件自行消失，请检查杀毒软件的隔离区。
 Ray-traced lighting and upscaling have stopped because xiris-helper.exe and d3d8.dll are from different XIris versions. Close the game, reinstall both from the same release, and restart the game.=由于 xiris-helper.exe 和 d3d8.dll 来自不同的 XIris 版本，光线追踪光照和超分辨率已停止。请关闭游戏，从同一版本重新安装两者，然后重启游戏。
 Ray-traced lighting and upscaling have stopped. XIris will attempt to restart them automatically within one minute, up to three times.=光线追踪光照和超分辨率已停止。XIris 会在一分钟内尝试自动重启，最多三次。
@@ -644,12 +607,10 @@ Avatar & Monster Glow=召唤兽与怪物自发光
 Controls how much of the original glow is retained on avatars, certain trusts and monsters. At 0%, these creatures receive normal XIris lighting; other characters are unaffected.=控制召唤兽、部分信赖和怪物保留多少原有的自发光。0% 时它们接受正常的 XIris 光照；其他角色不受影响。
 Night & Dark Places=夜晚与黑暗场所
 Materials=材质
-Screen=画面
 Panel=面板
 Atmospheric Lighting=大气光照
 Glows=辉光
 Views=视图
-Light=光线
 Shadows=阴影
 On=开启
 
