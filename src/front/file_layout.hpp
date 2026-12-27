@@ -10,6 +10,7 @@
 #include <windows.h>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <cwctype>
 #include <string>
@@ -48,9 +49,10 @@ inline bool read_shaders(const std::wstring &path, Shaders &into) {
     while (clean) {
         uint64_t key = 0;
         uint32_t size = 0;
-        if (fread(&key, 8, 1, f) != 1)
+        const size_t got = fread(&key, 1, 8, f);
+        if (!got)
             break;   // end of file at an entry boundary
-        if (fread(&size, 4, 1, f) != 1 || size < 4 || size > (16u << 20)) {
+        if (got != 8 || fread(&size, 4, 1, f) != 1 || size < 4 || size > (16u << 20)) {
             clean = false;
             break;
         }
@@ -63,6 +65,51 @@ inline bool read_shaders(const std::wstring &path, Shaders &into) {
     }
     fclose(f);
     return clean;
+}
+
+// ---- the player's xiris.ini ---------------------------------------------------------------------------------------------
+inline std::string trimmed(const std::string &s) {
+    const size_t a = s.find_first_not_of(" \t\r\n");
+    return a == std::string::npos ? std::string() : s.substr(a, s.find_last_not_of(" \t\r\n") - a + 1);
+}
+// Each "key = value" line's key and value to `take`, ';' and '#' starting a comment. A UTF-8 mark some editors put in front
+// is no part of the first line. False when the file is UTF-16 (Notepad's Unicode), which is not read; one that is not there
+// holds nothing.
+template <class Take> bool read_settings(const std::wstring &path, Take take) {
+    FILE *f = _wfopen(path.c_str(), L"r");
+    if (!f)
+        return true;
+    char line[1024];
+    for (bool first = true; fgets(line, sizeof line, f); first = false) {
+        if (first && (!strncmp(line, "\xFF\xFE", 2) || !strncmp(line, "\xFE\xFF", 2))) {
+            fclose(f);
+            return false;
+        }
+        const std::string s = trimmed(first && !strncmp(line, "\xEF\xBB\xBF", 3) ? line + 3 : line);
+        if (s.empty() || s[0] == ';' || s[0] == '#' || s[0] == '[')
+            continue;
+        const size_t eq = s.find('=');
+        if (eq == std::string::npos)
+            continue;
+        const std::string v = s.substr(eq + 1);
+        take(trimmed(s.substr(0, eq)), trimmed(v.substr(0, v.find_first_of(";#"))));
+    }
+    fclose(f);
+    return true;
+}
+// A value read as a number, on and off (true, false, yes, no) as 1 and 0. False, and 0, for any other word.
+inline bool number_in(const std::string &v, int &out) {
+    for (const char *on : {"on", "true", "yes"})
+        if (!_stricmp(v.c_str(), on)) {
+            out = 1;
+            return true;
+        }
+    out = atoi(v.c_str());
+    for (const char *off : {"off", "false", "no"})
+        if (!_stricmp(v.c_str(), off))
+            return true;
+    const size_t digit = !v.empty() && (v[0] == '-' || v[0] == '+') ? 1 : 0;
+    return digit < v.size() && v[digit] >= '0' && v[digit] <= '9';
 }
 
 // ---- carried over from beside d3d8.dll, once ----------------------------------------------------------------------------
