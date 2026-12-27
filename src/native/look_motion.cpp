@@ -39,7 +39,7 @@ bool same_constants(const MotionDraw &a, const MotionDraw &b) {
 MotionSink::Shown &MotionSink::piece(uint64_t key, uint64_t generation, const void *asset, unsigned pose, const XMFLOAT4X4 &world) {
     Shown &s = shown[key];
     if (s.frame != frame) {
-        s.before = s.frame + 1 == frame && s.generation == generation;
+        s.before = s.frame + 1 == frame && s.generation == generation;   // allow(frame-number): counted in pictures (motion_capture)
         s.before_asset = s.asset; s.before_pose = s.pose; s.before_world = s.world;
         s.generation = generation; s.frame = frame; s.asset = asset; s.pose = pose; s.world = world;
     }
@@ -47,7 +47,7 @@ MotionSink::Shown &MotionSink::piece(uint64_t key, uint64_t generation, const vo
 }
 void MotionSink::moving(const XMFLOAT4X4 &now) {
     if (moving_frame == frame) return;
-    moving_ready = moving_frame + 1 == frame;
+    moving_ready = moving_frame + 1 == frame;   // allow(frame-number): counted in pictures (motion_capture)
     moving_still = moving_ready && !memcmp(&now, &moving_now, sizeof now);   // at rest: a piece's world is exactly its last
     if (moving_ready && !moving_still) XMStoreFloat4x4(&moving_step, XMMatrixInverse(nullptr, XMLoadFloat4x4(&now)) * XMLoadFloat4x4(&moving_now));
     moving_travel = moving_ready ? std::sqrt((now._41 - moving_now._41) * (now._41 - moving_now._41) +
@@ -62,7 +62,7 @@ void MotionSink::begin(uint64_t f) {
     frame = f; draws.clear(); rings.clear(); ring_pixels = 0; ring_samples = 0;
     bodies = bodies_moved = bodies_unseen = bodies_cpu = 0;
     if (f % 600 == 0)   // pieces not shown for a while hold nothing a later frame can use
-        for (auto i = shown.begin(); i != shown.end();) i = i->second.frame + 2 < f ? shown.erase(i) : std::next(i);
+        for (auto i = shown.begin(); i != shown.end();) i = i->second.frame + 2 < f ? shown.erase(i) : std::next(i);   // allow(frame-number): counted in pictures (motion_capture)
 }
 
 bool LookMotion::init(Renderer &r) {

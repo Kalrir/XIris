@@ -199,7 +199,7 @@ bool eyes_motion(unsigned i,ID3D12Resource *motion_out,ID3D12Resource *depth_out
     double now[16],before[16],from_now[16],from_before[16],relative[16];
     motion_load(eye_now_[i].view,now); motion_load(eye_before_[i].view,before);
     const bool invertible=motion_invert(now,from_now) && motion_invert(before,from_before);
-    bool fresh=made || eye_before_[i].frame+1!=r_.frame || !motion_projection(Q) || !invertible ||
+    bool fresh=made || eye_before_[i].frame+1!=r_.frame || !motion_projection(Q) || !invertible ||   // allow(frame-number): the headset's, which has no drawing limit
         scenery_->registry.epoch!=eye_motion_epoch_ || fresh_asked;
     if (!fresh) {   // a jump (a teleport, a zone-in, a recentre): more than 10 units at once
         const double dx=from_now[12]-from_before[12],dy=from_now[13]-from_before[13],dz=from_now[14]-from_before[14];
@@ -520,7 +520,7 @@ void eyes_cut_look() {
                 helper_slot_fill(slot,w,h,eye_jitter_,stereo_.depth_format()==DXGI_FORMAT_D16_UNORM,reset[0],eye_sun_);   // (both eyes' shift the same)
                 auto &e=slot.right;
                 camera(1,e.view,e.projection,e.previous_view,e.previous_projection);
-                e.motion_valid=motion[1]; e.reset=reset[1] || !motion[1] || helper_last_frame_+1!=r_.frame;
+                e.motion_valid=motion[1]; e.reset=reset[1] || !motion[1] || helper_last_frame_+1!=r_.frame;   // allow(frame-number): the headset's, which has no drawing limit
                 e.sun=sun[1]; e.sun_own=own[1]; e.lamp_direct=lamps[1]; e.present=1;
                 memcpy(e.jitter,slot.jitter,sizeof e.jitter); memcpy(e.sun_jitter,slot.sun_jitter,sizeof e.sun_jitter);
                 const bool handed=r_.hand_off(slot);

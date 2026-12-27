@@ -473,7 +473,7 @@ uintptr_t effect_sea_enter(uintptr_t element) {
     const uintptr_t g=effect_generator(element);
     if(!g) return prior;
     const auto found=effect_sea_seen_.find(g);
-    effect_sea_hidden_=found!=effect_sea_seen_.end() && found->second.peek+1>=r_.frame && found->second.peek<=r_.frame;
+    effect_sea_hidden_=found!=effect_sea_seen_.end() && found->second.peek+1>=r_.frame && found->second.peek<=r_.frame;   // allow(frame-number): the peek is made as the game runs its effects, in every update
     if(found!=effect_sea_seen_.end() && found->second.frames>=3 && found->second.frame!=r_.frame) return prior;
     if(found!=effect_sea_seen_.end() && r_.frame<found->second.again) return prior;
     if(LampRegistry::zone_picture(g)) effect_sea_=g;

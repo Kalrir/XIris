@@ -734,7 +734,7 @@ bool SceneRegistry::lamp_piece_live(const SceneObject &o) const {
             }
         }
     }
-    return o.lamp_flame>=0 && size_t(o.lamp_flame)<flames.size() && flames[size_t(o.lamp_flame)].seen_frame+2>=frame;
+    return o.lamp_flame>=0 && size_t(o.lamp_flame)<flames.size() && flames[size_t(o.lamp_flame)].seen_frame+2>=frame;   // allow(frame-number): the game runs its flames in every update
 }
 bool SceneRegistry::view_admits_distance(const SceneObject &o,const XMFLOAT3 &eye,float &limit) const { return admits_distance(o,eye,limit); }
 bool SceneRegistry::view_admits_distance(const ScenePiece &p,const XMFLOAT3 &eye,float &limit) const { return admits_distance(p,eye,limit); }
@@ -2223,7 +2223,7 @@ void SceneRegistry::actor_draw_probe(uintptr_t actor) {
         return;
     }
     if (actor_consumers) {
-        if (o->consumer_visit_frame != UINT64_MAX && o->consumer_visit_frame + 1 < frame) o->consumer_gap_frame = frame;
+        if (o->consumer_visit_frame != UINT64_MAX && o->consumer_visit_frame + 1 < frame) o->consumer_gap_frame = frame;   // allow(frame-number): a gap in the updates is meant (inspection builds' log)
         o->consumer_visit_frame = frame;
     }
     if (o->entity_id >= 0x1000000u) return;

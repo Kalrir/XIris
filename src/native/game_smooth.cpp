@@ -159,7 +159,7 @@ EntityClock *entity_clock(uintptr_t ent) {
     for (size_t i = 0; i < kClockProbe; ++i) {
         EntityClock &c = g_ent_clocks[(home + i) & mask];
         if (c.ent == ent) return &c;
-        if (!claim && (c.ent == 0 || c.frame + 1 < g_ent_frame)) claim = &c;
+        if (!claim && (c.ent == 0 || c.frame + 1 < g_ent_frame)) claim = &c;   // allow(frame-number): smooth motion's own count of game updates, which is what is meant
     }
     return claim;
 }

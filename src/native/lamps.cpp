@@ -745,7 +745,7 @@ void LampRegistry::begin(uint64_t epoch,uint64_t frame,const std::array<uintptr_
         reinterpret_cast<World>(layout_.world_point)(address,reinterpret_cast<DirectX::XMFLOAT3 *>(&point));
         s.world={point.x,point.y,point.z};
         b.source=s;b.source.pools=b.pools;
-        b.ready=s.updated_frame+1>=frame && make_light(s,layout_.rgb_scale,b.light);
+        b.ready=s.updated_frame+1>=frame && make_light(s,layout_.rgb_scale,b.light);   // allow(frame-number): the game sets its lamps in every update
     }
     for(auto &[key,b]:bound_) {
         b.ready=b.ready && b.sources==1;

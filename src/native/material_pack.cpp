@@ -249,7 +249,7 @@ void MaterialReader::run() {
 
 int material_publish(uint64_t frame, bool active, uint64_t &published, uint64_t &last_active) {
     if (!active)
-        return last_active + 1 < frame ? -1 : 0;
+        return last_active + 1 < frame ? -1 : 0;   // allow(frame-number): maps switched off: what was read goes at the next picture or the one after
     last_active = frame;
     if (published == frame)
         return 0;
