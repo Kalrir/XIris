@@ -1372,6 +1372,11 @@ void look_lamps_frame(bool own,bool surface) {
                 for (const LampFlame &f:flames) all_flames.push_back(f.at);
                 auto found=dark ? model_lamps(pieces,lit,all_flames,lights) : std::vector<ModelLamp>{};
                 found.erase(std::remove_if(found.begin(),found.end(),[&](const ModelLamp &m) {   // (a spare lantern on a shelf stays dark, and a listed lamp's hook or post is no second lamp)
+                    // Of a lamp's flame, only a lamp has one: not the arch or the rope posts lanterns hang from in other copies, with
+                    // nothing there. (A glowing plant's copies all glow.) Nor a lantern that has fallen over.
+                    const LampModelPiece &piece=pieces[m.piece];
+                    if (std::any_of(flames.begin(),flames.end(),[&](const LampFlame &f) { return f.lamp && d2(f.at,lit[m.twin])<=0.01f; }) && !lamp_named(piece.model)) return true;
+                    if (piece_fallen(piece.world)) return true;
                     for (const LampPlace &p:zone_places) if (p.alone()) {
                         const float d=d2({p.x*.1f,p.y*.1f,p.z*.1f},m.at);
                         if (!p.strength ? d<=1.f : d<=9.f && !lamp_model_named(kLampModels[p.model-1].name,pieces[m.piece].model)) return true;
@@ -1948,7 +1953,7 @@ void look_lamps_frame(bool own,bool surface) {
                 struct Piece { uint64_t key; uint8_t model; DirectX::XMFLOAT3 lo,hi; };
                 std::vector<Piece> named;
                 bool wanted[std::size(kLampModels)]{};
-                for (const LampPlace &p:unlit) if (p.alone() && p.strength) wanted[p.model-1]=true;
+                for (const LampPlace &p:unlit) if (p.lit()) wanted[p.model-1]=true;
                 if (std::find(std::begin(wanted),std::end(wanted),true)!=std::end(wanted)) for (const SceneObject *o:scenery_->registry.slots) {
                     if (!o || o->moving || (o->family!=SceneFamily::Scenery && o->family!=SceneFamily::Wind)) continue;
                     const SceneryAsset *a=o->lods[0].get();
@@ -1968,7 +1973,7 @@ void look_lamps_frame(bool own,bool surface) {
                     }
                 }
                 for (const LampPlace &p:unlit) {
-                    if (!p.alone() || !p.strength) continue;
+                    if (!p.lit()) continue;
                     ModelAlone l; l.place=&p; l.at={p.x*.1f,p.y*.1f,p.z*.1f};
                     float least=1.5f*1.5f;   // (its piece: the nearest of that name by its box; one name can be two models, so by the place's name too)
                     for (const Piece &n:named) {
@@ -2112,7 +2117,7 @@ void look_lamps_frame(bool own,bool surface) {
                         if (seen_haze(f.shown)) continue;
                         seen_pictures_.push_back({f.at,f.lamp ? SeenAs::Lamp : f.glow_kind>=0 || f.glow==GlowCrystal || f.glow==GlowWindow ? SeenAs::Glow : SeenAs::Other});
                     }
-                    for (const LampPlace &p:lamp_places_in(lamp_zone_)) if (p.alone() ? p.strength && dark : true) seen_pictures_.push_back({{p.x*.1f,p.y*.1f,p.z*.1f},SeenAs::Lamp});
+                    for (const LampPlace &p:lamp_places_in(lamp_zone_)) if (p.alone() ? p.lit() && dark : true) seen_pictures_.push_back({{p.x*.1f,p.y*.1f,p.z*.1f},SeenAs::Lamp});
                     for (const auto &[key,z]:zone_lights_) if (z.scenery) seen_lights_.push_back(z.at);
                 }
             }

@@ -269,6 +269,11 @@ inline bool lamp_glass_marks(uint64_t mask, size_t surface) { return surface < 6
 // Lamps the game leaves dark on copies of a lamp's model. A placed piece: its model's name, its
 // matrix and its model's box (the model's own space).
 struct LampModelPiece { const char *model = nullptr; DirectX::XMFLOAT4X4 world{}; DirectX::XMFLOAT3 lo{}, hi{}; };
+// One that has fallen over: its own upright leans more than 45 degrees.
+inline bool piece_fallen(const DirectX::XMFLOAT4X4 &w) {
+    const float up = std::sqrt(w._21 * w._21 + w._22 * w._22 + w._23 * w._23);
+    return up > 0 && std::fabs(w._22) < 0.7071f * up;
+}
 struct ModelLamp { uint32_t piece = 0, twin = 0, from = 0; DirectX::XMFLOAT3 at{}; };
 // A model is a lamp's when 3 or more of its copies hold a lit lamp (`lamps`: where each is lit) at one place of the model
 // (within 0.3 of its units; the lamp inside its box, or 0.1 units out), more than half the copies holding a lamp anywhere

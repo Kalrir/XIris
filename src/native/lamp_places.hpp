@@ -8,6 +8,7 @@
 #include <cstring>
 #include <iterator>
 #include <vector>
+#include "flame_table.hpp"
 namespace xi12::native {
 // A place in tenths of a unit, the strength in tenths (0: never lit: a spare on a shelf, a candle, whose bare wick shows, a lamp in the ruins of Promyvion and Apollyon, or an open, empty lantern in Ruhotz Silvermines), and what stands there: 0 a lamp
 // the zone places a picture of (LampFlame), kInHearth such a fire in a fireplace (strength 0 there: its kind's), else
@@ -16,6 +17,7 @@ inline constexpr uint8_t kInHearth = 255;
 struct LampPlace {
     int32_t x; int16_t y, z; uint8_t strength, model;   // (x: the open sea's ships stand over 3,276.7 units out)
     bool alone() const { return model && model != kInHearth; }
+    bool lit() const;   // a model alone we light by itself
 };
 #pragma warning(push)
 #pragma warning(error : 4305 4309 4838)   // (a number its field cannot hold stops the build: 72 lamps' x once wrapped round)
@@ -39,6 +41,13 @@ inline constexpr LampModel kLampModels[]{
 #include "lamp_places.inl"
 #undef LAMP_PLACE_MODELS
 };
+// An open lantern: a frame one can see into. With no flame in it, it gives no light (one behind glass does: nothing says it
+// is out). A copy of one that burns elsewhere in its zone is lit with that one's flame in it (model_lamps), standing or hung.
+inline bool lamp_open(const LampModel &model) {
+    for (const char *name : {"ramp01", "ramp02", "lamp", "ra_ranpu", "komo_lamp", "light", "kazam_ramp"})
+        if (!std::strcmp(model.name, name)) return true;
+    return false;
+}
 // (a zone's rows)
 struct LampPlaces {
     const LampPlace *first = nullptr; size_t count = 0;
@@ -70,6 +79,7 @@ inline void unlit_tint(const float at[3], const std::vector<UnlitNear> &lights, 
     const float most = (std::max)(sum[0], (std::max)(sum[1], sum[2]));
     if (most > 0) for (int c = 0; c < 3; ++c) tint[c] = sum[c] / most;
 }
+inline bool LampPlace::lit() const { return alone() && strength && !lamp_open(kLampModels[model - 1]); }
 // The zone's lamp with a picture nearest to a flame, within 2 units; null: none.
 inline const LampPlace *lamp_place_at(const LampPlaces & zone, float x, float y, float z) {
     const LampPlace *best = nullptr; float least = 4.f;
@@ -86,5 +96,11 @@ inline float lamp_place_reach(float strength) { return strength + 2.f; }
 inline bool lamp_model_named(const char *name, const char *held) {
     const size_t n = std::strlen(name);
     return !std::strncmp(name, held, n) && (n == 16 || held[n] == ' ' || held[n] == 0);
+}
+// A model that is a lamp by its name: one of those alone above, or a holder with a kind (lamp_kinds.inl); not an arch, a stair or
+// rope posts that lanterns hang from.
+inline bool lamp_named(const char *held) {
+    return std::any_of(std::begin(kLampModels), std::end(kLampModels), [&](const LampModel &m) { return lamp_model_named(m.name, held); }) ||
+           std::any_of(std::begin(kLampKindRows), std::end(kLampKindRows), [&](const LampKindRow &r) { return lamp_model_named(r.name, held); });
 }
 }
