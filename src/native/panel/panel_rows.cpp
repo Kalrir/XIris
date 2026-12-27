@@ -1070,6 +1070,9 @@ std::vector<std::vector<Row>> all_rows(const Values &v) {
         }
         else r.needs.clear();
         r.reset = !r.check && r.key != "preset" && (remembered(r.key) || r.key == "panel_lang") && changed(v, r.key);
+        // (Upscaling's start value Off under path tracing, which never runs without it: the renderer keeps the mode, so a
+        // mark could do nothing. A zone's own is put back by the panel: pages_now.)
+        if (r.key == "dlss" && num(v, "traced") != 0 && !no_rays && num(v, "default_dlss") == 0) r.reset = false;
     };
 
     std::vector<std::vector<Row>> out;
@@ -1284,8 +1287,10 @@ std::string trimmed(const std::string &s) {
     return a == std::string::npos ? std::string() : s.substr(a, s.find_last_not_of(" \t\r\n") + 1 - a);
 }
 // A line as the renderer reads it (host.cpp's load_config): its key and value, both empty when it holds no setting.
-std::pair<std::string, std::string> start_line(const std::string &line) {
-    const std::string s = trimmed(line);
+// A UTF-8 mark some editors put in front of the file is no part of its first line.
+const char UTF8_MARK[] = "\xEF\xBB\xBF";
+std::pair<std::string, std::string> start_line(const std::string &line, bool first) {
+    const std::string s = trimmed(first && !line.compare(0, 3, UTF8_MARK) ? line.substr(3) : line);
     const size_t eq = s.find('=');
     if (s.empty() || s[0] == ';' || s[0] == '#' || s[0] == '[' || eq == std::string::npos) return {};
     const std::string v = s.substr(eq + 1);
@@ -1296,18 +1301,18 @@ bool takes(const StartLine &l, const std::string &v) {
     if (l.takes == Takes::Version) return v == "auto" || (!v.empty() && v.size() < 16 && v.find_first_not_of("0123456789.") == std::string::npos);
     return !v.empty() && v.size() < 900;   // (the renderer reads lines of up to 1023 characters)
 }
-template <class F> void each_line(const std::string &text, F f) {   // (each with its line end)
+template <class F> void each_line(const std::string &text, F f) {   // (each with its line end, and whether it is the first)
     for (size_t at = 0; at < text.size();) {
         const size_t end = (std::min)(text.find('\n', at), text.size() - 1) + 1;
-        f(text.substr(at, end - at));
+        f(text.substr(at, end - at), at == 0);
         at = end;
     }
 }
 }
 std::vector<std::pair<std::string, std::string>> start_lines_in(const std::string &text) {
     std::vector<std::pair<std::string, std::string>> out;
-    each_line(text, [&](const std::string &line) {
-        const auto [key, v] = start_line(line);
+    each_line(text, [&](const std::string &line, bool first) {
+        const auto [key, v] = start_line(line, first);
         for (const StartLine &l : start_lines()) {
             if (key != l.key) continue;
             out.erase(std::remove_if(out.begin(), out.end(), [&](const auto &o) { return o.first == l.key; }), out.end());
@@ -1318,9 +1323,12 @@ std::vector<std::pair<std::string, std::string>> start_lines_in(const std::strin
 }
 std::string with_start_line(const std::string &ini, const std::string &key, const std::string &value) {
     std::string out;
-    each_line(ini, [&](const std::string &line) { if (start_line(line).first != key) out += line; });
+    each_line(ini, [&](const std::string &line, bool first) {
+        if (start_line(line, first).first != key) out += line;
+        else if (first && !line.compare(0, 3, UTF8_MARK)) out = UTF8_MARK;   // (the mark is the file's, not the line's)
+    });
     if (value.empty()) return out;
-    if (!out.empty() && out.back() != '\n') out += "\r\n";
+    if (!out.empty() && out != UTF8_MARK && out.back() != '\n') out += "\r\n";
     return out + key + " = " + value + "\r\n";
 }
 std::string local_start(const std::string &key) { return key == "panel_size" ? "100" : key == "update_check" ? "1" : "0"; }
@@ -1365,6 +1373,8 @@ std::string helper_stopped(const Values &v, bool &restart) {
         return tr("Ray-traced lighting and upscaling have stopped because xiris-helper.exe and d3d8.dll are from different XIris "
             "versions. Close the game, reinstall both from the same release, and restart the game.");
     }
+    if (is(v, "state_helper_why", "gave up"))   // (its three new tries used: nothing more happens unasked)
+        return tr("Ray-traced lighting and upscaling have stopped and did not come back after three tries. Select Restart Lighting & Upscaling to try again.");
     return tr("Ray-traced lighting and upscaling have stopped. XIris will attempt to restart them automatically within one minute, up to three times.");
 }
 // So the next start gives the preset, then only what is changed after it.

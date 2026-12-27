@@ -15,6 +15,9 @@ int panel_lang_setting();
 void set_panel_lang(int setting, bool save = true);
 Lang active_lang();
 int parse_lang_word(const std::string &word);   // "auto"->0, "en"->1, "zh"/"zh-cn"->2, "ja"/"jp"->3; -1 if unknown
+// No font on this PC can draw this language: English stands in for it until the next init_i18n; the choice stays as saved.
+void lang_unreadable(Lang lang);
+extern std::wstring fonts_folder;               // where the panel looks for its fonts, with its last backslash (empty: Windows' own; the offline test sets it)
 unsigned lang_generation();                     // increments whenever active language or loaded translations change
 
 // Verifies that `val` has identical printf format specifiers to `key` and introduces no lone or stray `%`.
