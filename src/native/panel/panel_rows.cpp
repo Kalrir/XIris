@@ -275,6 +275,7 @@ std::vector<Row> display(const C &c) {
         toggle("update_check", "Check for Updates", "Checks GitHub for updates the first time you open the panel after logging "
             "in, once per game session. Skipped when XIris VR is installed. This is XIris's only network access; "
             "turn off to disable it."),
+        toggle("camera_antijitter", "Camera Anti-Jitter", "Moves the camera away from walls immediately, as in XICamera. Turn off for a gradual adjustment.").off(timing_off),
         choice("cutscene_speed", "Cutscene Speed", { { 1, "Normal Speed" }, { 2, "2x Speed" }, { 3, "3x Speed" },
             { 4, "4x Speed" }, { 5, "5x Speed" }, { 6, "6x Speed" } }, "Speeds up cutscene animations and dialogue. Choice menus remain at normal speed.").off(timing_off),
         choice("world", "Render Scale", { { 0, "Game Resolution" }, { 50, "50%" }, { 75, "75%" },
@@ -853,6 +854,7 @@ const std::vector<Page> &layout() {
             { "Frame Rate", nullptr, { "vsync", "fps_limit", ">fps_background", "show_fps", ">show_times" } },
             { "Frame Generation", nullptr, { "framegen", ">framegen_by" } },
             { "HDR", "hdr", { "hdr_white", "hdr_peak", "hdr_sun", "hdr_sky" } },
+            { "Camera", nullptr, { "camera_antijitter" } },
             { "Cutscenes", nullptr, { "cutscene_speed" } } } },
         { "image", "Image Quality", nullptr, {
             { "Resolution & Upscaling", nullptr, { "@dlss", "upscaler", "dlss", "world" } },
@@ -1217,7 +1219,7 @@ std::string command(const std::string &key, const std::string &value) {
 // after it), what shapes the sun (its cut-outs, its characters, the tuning) before the sun, what path tracing needs before
 // path tracing, DLSS last.
 const std::vector<std::string> &order() {
-    static const std::vector<std::string> list = { "look", "preset", "world", "vsync", "hdr", "hdr_white", "hdr_peak", "hdr_sun", "hdr_sky", "fps_limit", "fps_background", "render_fps", "render_background", "cutscene_speed",
+    static const std::vector<std::string> list = { "look", "preset", "world", "vsync", "camera_antijitter", "hdr", "hdr_white", "hdr_peak", "hdr_sun", "hdr_sky", "fps_limit", "fps_background", "render_fps", "render_background", "cutscene_speed",
         "detail", "aniso", "sharpen", "picture_brightness", "picture_contrast", "picture_dark", "picture_color", "picture_warmth", "ambient", "ambient_level", "cel", "cel_outline", "cel_width", "cel_detail", "cel_fade", "cel_shade", "cel_tones",
         "rock_soft", "sun_size", "sun_soft", "sun_maps", "sun_tilt", "night",
         "bounce_strength", "bounce_sky", "bounce_back", "bounce_colour", "bounce_lamp_strength",
@@ -1239,7 +1241,7 @@ bool local(const std::string &key) { return key == "show_fps" || key == "show_ti
 // What a settings code carries: the look. Left out: this PC's own (`own`: its frame rate, upscaling and VR settings, and
 // HDR's switch and two brightness values, which describe the player's screen; the two HDR look dials are shared).
 bool shared(const std::string &key) {
-    static const std::vector<std::string> own = { "vsync", "hdr", "hdr_white", "hdr_peak", "fps_limit", "fps_background", "render_fps", "render_background", "upscaler", "dlss",
+    static const std::vector<std::string> own = { "vsync", "camera_antijitter", "hdr", "hdr_white", "hdr_peak", "fps_limit", "fps_background", "render_fps", "render_background", "upscaler", "dlss",
         "vr_dlss", "vr_edge", "vr_spacewarp", "vr_ahead", "framegen_by", "framegen" };
     return remembered(key) && !local(key) && std::find(own.begin(), own.end(), key) == own.end();
 }

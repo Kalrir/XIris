@@ -35,6 +35,8 @@ float fb(uint32_t bits) { float f; std::memcpy(&f, &bits, 4); return f; }
 struct Frame { double s = 1, sig = 1; float phi = 0, move = 1; int32_t w = 1, n = 1; bool one = true; };
 Frame g_frame;
 uint8_t g_one = 1;   // sig is 1: every factor stub runs the game's own instruction
+float g_eye_push = .125f;
+bool g_wall_snap = false;
 float g_f025 = .25f, g_f0125 = .125f, g_f05 = .5f, g_sigma = 1, g_q075 = .75f, g_p025 = .25f;
 float g_f001 = fb(kBits001), g_f002 = fb(kBits002), g_f00001 = fb(kBits00001), g_fc001 = fb(kBits001), g_fc00001 = fb(kBits00001);
 float g_fz025 = .25f, g_fzlow = -1, g_fzhigh = 1, g_fl04 = fb(kBits04), g_fl004 = fb(kBits004), g_fsound = 1;
@@ -42,9 +44,7 @@ double g_sig = 1;
 // The factors the camera's calls push, as the game holds them (another tool may retune them), and their conversion.
 uint32_t g_lookat_bits = kBits025, g_recenter_bits = kBits005, g_reset_bits = kBits0125, g_first_bits = kBits0125;
 float g_lookat_k = .25f, g_recenter_k = fb(kBits005), g_reset_k = .125f, g_first_k = .125f, g_reset_f = .125f;
-// Match XICamera: apply the full proximity correction in one frame, independent of follow smoothing.
-constexpr float kEyePush = 1.f, kEyePushVertical = -1.f;
-float g_k005 = fb(kBits005), g_k0012 = fb(kBits0012), g_spring_far = 100;
+float g_k005 = fb(kBits005), g_k0012 = fb(kBits0012), g_km0125 = fb(kBitsM0125), g_spring_far = 100;
 // Beyond TrueFPS (the survey of the tick's other readers): model actors' turn (1/8 a 60th) and characters' head turn (1/32),
 // as the camera's factors; a window's slide into place and the map's fade, which the game moves once a drawn frame, moved by
 // the frame's whole 60ths instead (the game's own step at one, none at none).
@@ -96,6 +96,12 @@ double __cdecl rot_factor(double x) { return 1 - std::pow(clamp01(1 - x * double
 double __cdecl spring_factor(double e, float d) {
     if (!(d > 0)) return e * double(g_k0012) * g_sig;
     return e * (1 - std::pow(clamp01(1 - double(g_k0012) * d), g_sig)) / d;
+}
+// The push-out below 3 (x = 3 - d; eye -= D * x * 0.125 a 60th).
+double __cdecl push_factor(double x, float d) {
+    const double k = -double(g_km0125);
+    if (d < 1e-6f) return -x * k * g_sig;
+    return -x * (1 - std::pow(clamp01(1 - k * d), g_sig)) / d;
 }
 // The heading loops: the caller's per-60th k as the factor for sig.
 void __cdecl convert_k(float *k) { *k = float(1 - std::pow(1 - clamp01(*k), g_sig)); }
@@ -616,6 +622,27 @@ __declspec(naked) void spring_stub() {
         jmp displaced
     }
 }
+__declspec(naked) void push_stub() {
+    __asm {
+        cmp byte ptr [g_one], 0
+        je slow
+        fmul dword ptr [g_km0125]
+        ret
+    slow:
+        push eax
+        push ecx
+        push edx
+        push dword ptr [esp + 24h]
+        sub esp, 8
+        fstp qword ptr [esp]
+        call push_factor
+        add esp, 0Ch
+        pop edx
+        pop ecx
+        pop eax
+        ret
+    }
+}
 // The auto-rotate hold (`mov eax,[D8C]; dec eax; mov [D8C],eax`): eax the new value, SF for the game's `jns`.
 __declspec(naked) void d8c_stub() {
     __asm {
@@ -874,7 +901,7 @@ struct SiteSpec {
     Global global;
     int8_t global_at;
     void (*stub)();
-    const float *slot;
+    float *slot;
     float *constant_copy;     // our copy of the game's constant the stub uses (a retuned one is followed)
     uint8_t new_byte;
     Band band;
@@ -939,9 +966,9 @@ constexpr SiteSpec kSites[] = {
     {"eye auto-rotate factor", "D8 0D ?? ?? ?? ?? D9 1C 24 50 51 E8 ?? ?? ?? ??", 0, nullptr, 0, Kind::ReplaceCall, 6, 2, kBits005, 0, 0, Target::None, Global::None, 0, &rot_stub, nullptr, &g_k005, 0, Band::UnitPositive, 0, nullptr},
     {"eye spring beyond 100", "D8 0D ?? ?? ?? ?? EB 24 D9 44 24 10 D8 1D ?? ?? ?? ??", 0, nullptr, 0, Kind::SwapImm, 6, 2, kBits05, 0, 0, Target::None, Global::None, 0, nullptr, &g_f05, nullptr, 0, Band::Exact, 0, nullptr},
     {"eye spring 6..100", "D8 0D ?? ?? ?? ?? D9 1C 24 8D 44 24 2C 50 E8 ?? ?? ?? ??", 6, "D9 44 24 10 D8 25 ?? ?? ?? ?? 51", -17, Kind::ReplaceCall, 7, -4, kBits0012, 0, 0, Target::None, Global::None, 0, &spring_stub, nullptr, &g_k0012, 0, Band::UnitPositive, 0, nullptr},
-    {"eye push-out", "D8 0D ?? ?? ?? ?? D9 1C 24 50 E8 ?? ?? ?? ?? 8D 4C 24 30", 0, "D9 05 ?? ?? ?? ?? D8 64 24 10 51 8D 44 24 2C", -15, Kind::SwapImm, 6, 2, kBitsM0125, 0, 0, Target::None, Global::None, 0, nullptr, &kEyePushVertical, nullptr, 0, Band::UnitNegative, 0, nullptr},
-    {"eye horizontal push x", "D8 0D ?? ?? ?? ?? D9 5C 24 38 D9 44 24 40 D8 C9", 0, nullptr, 0, Kind::SwapImm, 6, 2, kBits0125, 0, 0, Target::None, Global::None, 0, nullptr, &kEyePush, nullptr, 0, Band::Exact, 0, nullptr},
-    {"eye horizontal push z", "D8 0D ?? ?? ?? ?? D9 5C 24 40 DD D8 E8 ?? ?? ?? ??", 0, nullptr, 0, Kind::SwapImm, 6, 2, kBits0125, 0, 0, Target::None, Global::None, 0, nullptr, &kEyePush, nullptr, 0, Band::Exact, 0, nullptr},
+    {"eye push-out", "D8 0D ?? ?? ?? ?? D9 1C 24 50 E8 ?? ?? ?? ?? 8D 4C 24 30", 0, "D9 05 ?? ?? ?? ?? D8 64 24 10 51 8D 44 24 2C", -15, Kind::ReplaceCall, 6, 2, kBitsM0125, 0, 0, Target::None, Global::None, 0, &push_stub, nullptr, &g_km0125, 0, Band::UnitNegative, 0, nullptr},
+    {"eye horizontal push x", "D8 0D ?? ?? ?? ?? D9 5C 24 38 D9 44 24 40 D8 C9", 0, nullptr, 0, Kind::SwapImm, 6, 2, kBits0125, 0, 0, Target::None, Global::None, 0, nullptr, &g_eye_push, nullptr, 0, Band::Exact, 0, nullptr},
+    {"eye horizontal push z", "D8 0D ?? ?? ?? ?? D9 5C 24 40 DD D8 E8 ?? ?? ?? ??", 0, nullptr, 0, Kind::SwapImm, 6, 2, kBits0125, 0, 0, Target::None, Global::None, 0, nullptr, &g_eye_push, nullptr, 0, Band::Exact, 0, nullptr},
     // 10-11 the reset-camera key (0x2017C, 0x201A8)
     {"reset-key factor call", "E8 ?? ?? ?? ?? 8D 94 24 C0 00 00 00 8D 84 24 80 00 00 00", 0, "68 ?? ?? ?? ?? 51", -6, Kind::CallToStub, 5, 0, 0, 0, 0, Target::Scale, Global::None, 0, &scale_stub_reset, nullptr, nullptr, 0, Band::Exact, -5, &g_reset_bits},
     {"reset-key frame counter", "FF 0D ?? ?? ?? ?? 8D 8C 24 F4 00 00 00 E8 ?? ?? ?? ??", 0, nullptr, 0, Kind::ReplaceCall, 6, 0, 0, 0, 0, Target::None, Global::D88, 2, &d88_stub, nullptr, nullptr, 0, Band::Exact, 0, nullptr},
@@ -1379,6 +1406,21 @@ bool write_site(const SiteSpec &spec, const Site &s) {
 }
 
 Found g_found_all;
+// Keep the original multiply instruction when snapping so XICamera can recognize its -1 factor.
+// The normal vertical correction needs push_stub for fractional frames. Switch only on a setting change.
+void set_wall_snap(bool snap) {
+    constexpr size_t vertical = 7;   // eye push-out
+    static constexpr float factor = -1.f;
+    const Site &normal = g_found_all.sites[vertical];
+    Site change = normal;
+    std::memcpy(change.original, normal.patch, 6);
+    std::memcpy(change.patch, normal.original, 2);
+    const auto address = uintptr_t(&factor);
+    std::memcpy(change.patch + 2, &address, 4);
+    if (!snap) std::swap(change.original, change.patch);
+    if (write_site(kSites[vertical], change)) g_wall_snap = snap;
+}
+
 unsigned g_installed = 0;
 ULONGLONG g_refreshed = 0;
 // A camera constant or pushed factor another tool retunes in the game's own code or data is followed (about once a second).
@@ -1479,13 +1521,15 @@ void smooth_forget() {
     g_installed = 0;   // (first: nothing of the copy that is gone is read)
     smooth_frame(1, 1, 0, 1, false, -1);
     for (auto &x : g_found) x = false;
+    g_wall_snap = false;
     g_found_all = {};
     g_entries.clear();
     g_shadow_d8c = {}; g_shadow_d88 = {};
     g_thread = 0;
 }
 
-void smooth_frame(double s, double whole, double carry_before, double real, bool on, long player) {
+void smooth_frame(double s, double whole, double carry_before, double real, bool on, long player, bool wall_snap) {
+    if (g_installed && g_found[Eye] && wall_snap != g_wall_snap) set_wall_snap(wall_snap);
     ++g_ent_frame;
     g_player = player;
     const ULONGLONG ms = GetTickCount64();
@@ -1501,6 +1545,7 @@ void smooth_frame(double s, double whole, double carry_before, double real, bool
     if (!on || !g_installed) {   // the game's own constants everywhere; every reader on whole 60ths
         if (g_was_on) {
             for (auto &x : g_on) x = 0;
+            g_eye_push = .125f;
             g_one = 1; g_sig = 1; g_f025 = .25f; g_f0125 = .125f; g_f05 = .5f; g_sigma = 1; g_q075 = .75f; g_p025 = .25f;
             g_f001 = g_fc001 = fb(kBits001); g_f002 = fb(kBits002); g_f00001 = g_fc00001 = fb(kBits00001); g_fz025 = .25f; g_fzlow = -1; g_fzhigh = 1;
             g_fl04 = fb(kBits04); g_fl004 = fb(kBits004); g_fsound = 1; g_call_step = g_shove_pass = 1; g_six_degree = fb(kBitsSixDeg);
@@ -1535,6 +1580,7 @@ void smooth_frame(double s, double whole, double carry_before, double real, bool
         g_f025 = float(1 - std::pow(0.75, v.sig)); g_f0125 = float(1 - std::pow(0.875, v.sig)); g_f05 = float(1 - std::pow(0.5, v.sig));
         g_sigma = float(v.sig);
     } else { g_f025 = .25f; g_f0125 = .125f; g_f05 = .5f; g_sigma = 1; }
+    g_eye_push = g_wall_snap ? 1.f : g_f0125;
     const bool short_frame = v.s < kNative;   // shorter than a native frame
     g_fc001 = short_frame ? 0 : fb(kBits001);
     g_fc00001 = short_frame ? 0 : fb(kBits00001);
