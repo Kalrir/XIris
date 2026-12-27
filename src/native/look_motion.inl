@@ -160,7 +160,7 @@ void motion_frame() {
     f.jitter[2]=motion_.kept() ? motion_.kept_jitter()[0] : 0.f; f.jitter[3]=motion_.kept() ? motion_.kept_jitter()[1] : 0.f;
     if (fresh) motion_sink_.draws.clear();
     flush_ui();
-    if (!motion_.prepare(f,motion_sink_.draws,motion_now_.vp,motion_before_.vp,motion_sink_.cut_samplers)) {   // uploads first: one may submit the list
+    if (!motion_.prepare(f,motion_sink_.draws,motion_now_.vp,motion_before_.vp,motion_sink_.cut_sampler)) {   // uploads first: one may submit the list
         motion_sink_.draws.clear(); return;
     }
     r_.ensure_open();

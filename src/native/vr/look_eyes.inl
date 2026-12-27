@@ -219,7 +219,7 @@ bool eyes_motion(unsigned i,ID3D12Resource *motion_out,ID3D12Resource *depth_out
     static const std::vector<MotionDraw> none;
     const std::vector<MotionDraw> &draws=fresh ? none : motion_sink_.draws;
     flush_ui();
-    if (!m.prepare(f,draws,eye_now_[i].vp,eye_before_[i].vp,motion_sink_.cut_samplers)) return false;
+    if (!m.prepare(f,draws,eye_now_[i].vp,eye_before_[i].vp,motion_sink_.cut_sampler)) return false;
     r_.ensure_open();
     r_.transition(eye_depth_copy_[i].Get(),eye_depth_state_[i],D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE|D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     m.camera(r_.srv_cpu.at(eye_depth_srv_[i]));

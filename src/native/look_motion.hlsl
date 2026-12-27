@@ -18,7 +18,6 @@ Texture2D<float2> motion : register(t1);
 Texture2D<float> kind : register(t2);
 Texture2D<float4> world : register(t3);
 Texture2D<float4> previous : register(t4);
-SamplerState lin : register(s0);
 float2 picture_size() { return finished.x > 0 ? finished.xy : size.xy; }   // world, previous: this size
 
 // The distance along the view (clip w) of a depth: d = P._34*P._33 + P._43 / w.

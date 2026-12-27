@@ -993,7 +993,7 @@ bool SceneryRenderer::render(const SceneRegistry &scene,const SceneryTarget &tar
             1e3*double(preload_ended.QuadPart-preload_started.QuadPart)/double(preload_frequency.QuadPart));
     }
     bool complete=true; const auto &opaque=select(scene,vp,eye,target.view_id,complete);
-    if(motion_) for(int clamp=0;clamp<2;++clamp) motion_->cut_samplers[clamp]=base_sampler(clamp,target.mip_bias);   // the cut-out covers the same pixels
+    if(motion_) motion_->cut_sampler=base_sampler(false,target.mip_bias);   // the cut-out covers the same pixels
     last_surfaces_=unsigned(opaque.size());
 #ifdef XI12_SCENE_DEBUG
     if(trace_) fprintf(trace_,"owned view %u target %ux%u shift %.6g %.6g bias %.6g\n",target.view_id,target.width,target.height,
@@ -1367,6 +1367,6 @@ void SceneryRenderer::record_motion(const SceneObject &o,const Draw &draw,const 
     const uint32_t cut=o.alpha_mode!=1 ? 0u : !s.bump && !s.texture ? 2u : 1u;
     motion_->draws.push_back({b.positions[draw.pose],b.positions[before_pose],b.indices,D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST,0,b.count,
         o.world,before_world,moved?MotionScenery:MotionWind,float(bias),&o,cut?b.attributes:D3D12_VERTEX_BUFFER_VIEW{},
-        cut==1?texture:D3D12_CPU_DESCRIPTOR_HANDLE{},cut,o.alpha_mode==2?1u:0u});
+        cut==1?texture:D3D12_CPU_DESCRIPTOR_HANDLE{},cut});
 }
 }

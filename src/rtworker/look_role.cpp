@@ -265,7 +265,7 @@ struct LampBlock {
     uint32_t more[4];                   // x: every lamp as a ball (a check); y: the meters' dial (a float's bits); z: wide lamps;
                                         // w: a lamp's own body lit whichever way it faces
     uint32_t columns[4];                // x, y: the grid's columns across world x and z
-    float grid[4];                      // x, y: the grid's corner (world x, z); z: one over a column's width; w: that width
+    float grid[4];                      // x, y: the grid's corner (world x, z); z: one over a column's width; w: nothing
     float at[max_lamps][4];             // each: its point, w: its reach
     float colour[max_lamps][4];         // each: its colour times its power; w: its width (soft shadows)
     uint32_t kinds[max_lamps / 16];     // each lamp's kind, two bits a lamp
@@ -2516,7 +2516,7 @@ void Helper::open_traced() {
     if (!bounce_root_ ||
         FAILED(make_pipeline(dev_.Get(), bounce_root_.Get(), {kLookBounce_traced, sizeof kLookBounce_traced}, traced_pso_)))   // (it writes pictures of its own)
         traced_pso_.Reset();
-    // Path tracing's own grain remover: its constants (12 values) and one table (t0 to t8, u0 to u14). Its pictures
+    // Path tracing's own grain remover: its constants (8 values) and one table (t0 to t8, u0 to u14). Its pictures
     // are read back while written (a typed load of half floats), which every card with ray tracing does; a card that
     // says otherwise has no path tracing with FSR.
     D3D12_FEATURE_DATA_D3D12_OPTIONS options{};
@@ -2526,7 +2526,7 @@ void Helper::open_traced() {
     const D3D12_DESCRIPTOR_RANGE clean_table[2] = {{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 9, 0, 0, 0}, {D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 15, 0, 0, 9}};
     D3D12_ROOT_PARAMETER clean_params[2]{};
     clean_params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
-    clean_params[0].Constants.Num32BitValues = 12;
+    clean_params[0].Constants.Num32BitValues = 8;
     clean_params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
     clean_params[1].DescriptorTable = {2, clean_table};
     D3D12_ROOT_SIGNATURE_DESC clean_rd{};
@@ -2673,7 +2673,7 @@ uint32_t Helper::fill_lamps(const Slot &slot) {
                         b.index[first[z * nx + x]++] = uint16_t(i);
             }
         b.columns[0] = nx, b.columns[1] = nz;
-        b.grid[0] = x0, b.grid[1] = z0, b.grid[2] = 1.f / width, b.grid[3] = width;
+        b.grid[0] = x0, b.grid[1] = z0, b.grid[2] = 1.f / width;
     }   // (else, which the room makes impossible: no columns, only the wide lamps)
     ++lamp_fills_;
     // One line when the lamps' count moves by an eighth or more, at most one such line every 600 jobs (a camera moving
@@ -3263,13 +3263,13 @@ bool Helper::clean_pass(ID3D12GraphicsCommandList2 *list, Opened &g, const Slot 
         return false;
     const uint32_t w = g.desc.render_width, h = g.desc.render_height;
     struct {
-        float size[4], depth_map[4];
+        float size[2], depth_map[2];
         uint32_t step[4];
     } j{};
-    static_assert(sizeof j == 12 * 4, "look_clean.hlsl's Job");
-    j.size[0] = float(w), j.size[1] = float(h), j.size[2] = 1.f / float(w), j.size[3] = 1.f / float(h);
+    static_assert(sizeof j == 8 * 4, "look_clean.hlsl's Job");
+    j.size[0] = float(w), j.size[1] = float(h);
     const float *p = slot.projection;
-    j.depth_map[0] = p[14], j.depth_map[1] = p[11] * p[10], j.depth_map[2] = p[11];
+    j.depth_map[0] = p[14], j.depth_map[1] = p[11] * p[10];
     j.step[0] = uint32_t(g.clean_frames & 1);
     const uint32_t fresh = afresh || !g.clean_frames ? 1u : 0u;
     j.step[1] = fresh;
@@ -3364,13 +3364,13 @@ bool Helper::mirror_clean(ID3D12GraphicsCommandList2 *list, Opened &g, const Slo
         return false;
     const uint32_t w = g.desc.render_width, h = g.desc.render_height;
     struct {
-        float size[4], depth_map[4];
+        float size[2], depth_map[2];
         uint32_t step[4];
     } j{};
-    static_assert(sizeof j == 12 * 4, "look_clean.hlsl's Job");
-    j.size[0] = float(w), j.size[1] = float(h), j.size[2] = 1.f / float(w), j.size[3] = 1.f / float(h);
+    static_assert(sizeof j == 8 * 4, "look_clean.hlsl's Job");
+    j.size[0] = float(w), j.size[1] = float(h);
     const float *p = slot.projection;
-    j.depth_map[0] = p[14], j.depth_map[1] = p[11] * p[10], j.depth_map[2] = p[11];
+    j.depth_map[0] = p[14], j.depth_map[1] = p[11] * p[10];
     j.step[0] = uint32_t(g.clean_frames & 1);
     j.step[1] = afresh || !g.clean_frames ? 1u : 0u;
     ++g.clean_frames;
