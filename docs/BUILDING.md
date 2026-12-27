@@ -55,11 +55,18 @@ or name them in the environment variable `XIRIS_CLIENT_IMAGES` (separated by `;`
 translator's test (`tests\sm1test`) runs where the old DirectX runtime's `d3dx9_43.dll` is installed, and the Windower
 add-on's test (`tests\xiris-windower-addon-test.lua`) where `luajit` is on the path.
 
+The first of them, `scripts\Check-Source.ps1`, needs no build and takes seconds. It refuses two mistakes that reached players
+before: a thread started where nothing catches the failure to start it, and a frame number compared with "the one before",
+which is not the last picture under a drawing limit. It says what to write instead. A line that is right as it stands says
+why at its end: `// allow(frame-number): counted in pictures`.
+
 GitHub runs `scripts\Test.ps1 -NoHelper` on every pull request (`.github\workflows\tests.yml`). Its machine has no
 graphics card and no game, so the helper's test, the device test and the tests that search the game's code run on a developer's PC
 only.
 The workflow installs the old DirectX runtime and LuaJIT first, and there a test left out for want of either counts as
-failed, so the shader translator's and the Windower add-on's tests run on every pull request.
+failed, so the shader translator's and the Windower add-on's tests run on every pull request. It fetches AMD's SDK and
+builds with FSR. It does not build with DLSS, so a change to `look_ngx`, `look_sr`, `look_rr`, `look_fg` or `look_nr` must be
+built on a developer's PC.
 
 ## Layout
 

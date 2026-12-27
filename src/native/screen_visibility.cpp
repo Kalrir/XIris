@@ -697,7 +697,7 @@ void begin_frame(Renderer &r) {
         // the frame, for the characters asked in the previous one.
         for (auto &[key, e] : entries) {
             uint8_t forced = 0;
-            if (uint32_t(key >> 32) == hooks.character_call + 5 && e.asked + 1 == frame &&
+            if (uint32_t(key >> 32) == hooks.character_call + 5 && e.asked + 1 == frame &&   // allow(frame-number): counted in pictures while it answers (begin_frame)
                 read_guarded(uintptr_t(uint32_t(key)) + forced_offset, &forced, 1) && forced) {
                 e.forced = frame;
                 ++forced_seen;
@@ -873,7 +873,7 @@ __declspec(noinline) uint32_t __fastcall test(void *self, void *, const float *r
     Entry *asker = nullptr;
     try { asker = &entries[key]; } catch (const std::bad_alloc &) { return game(); }   // (no memory left for a new asker: the game's own waited test)
     Entry &entry = *asker;
-    const bool continuing = entry.asked != UINT64_MAX && entry.asked + 1 == frame;
+    const bool continuing = entry.asked != UINT64_MAX && entry.asked + 1 == frame;   // allow(frame-number): counted in pictures while it answers (begin_frame)
     // Characters (while tested every frame by us): the answer the unchanged game would show. In a frame where it tests
     // the character, the result of two frames before (the same phase of a camera that alternates between two places
     // every frame, as the game's own does at some spots); in the frames between, the result of its latest test frame.
@@ -1034,7 +1034,7 @@ __declspec(noinline) uint32_t __fastcall test(void *self, void *, const float *r
             if ((reveal || hide) && mode == 2) {
                 uint64_t &last = thin ? entry.thin_last : entry.late_last;
                 uint32_t &run = thin ? entry.thin_run : entry.late_run;
-                run = last + 1 == frame ? run + 1 : 1;
+                run = last + 1 == frame ? run + 1 : 1;   // allow(frame-number): the audit alone, whose frames are updates
                 last = frame;
                 if (thin && window_id)
                     thin_window.longest = (std::max)(thin_window.longest, run);

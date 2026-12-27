@@ -672,7 +672,7 @@ void CharacterEyeVisibility::begin(const SceneRegistry &scene) {
     for (auto &p : s.pages) p->pending.clear();
     s.lookup.clear();
     for (auto it = s.elements.begin(); it != s.elements.end();) {
-        if (s.records[it->second].answer[0].frame + 1 < s.frame) {
+        if (s.records[it->second].answer[0].frame + 1 < s.frame) {   // allow(frame-number): the headset's, which has no drawing limit
             s.free_elements.push_back(it->second); it = s.elements.erase(it);
         } else { s.lookup[it->first] = it->second; ++it; }
     }
@@ -967,7 +967,7 @@ const CharacterEyeAnswer &CharacterEyeVisibility::test(const SceneObject &o) {
     }
     const auto actor = o.actor, entity = o.entity;
     const auto flags = read<uint32_t>(entity + 0x120);
-    const bool test_now = r.door || !r.cached[i] || r.asked[i] + 1 != s.frame || r.tested[i] + 3 < s.frame || s.force ||
+    const bool test_now = r.door || !r.cached[i] || r.asked[i] + 1 != s.frame || r.tested[i] + 3 < s.frame || s.force ||   // allow(frame-number): the headset's, which has no drawing limit
                           read<uint8_t>(actor + 0x9f8) || (flags & 0x180) ||
                           ((s.counter % 4) == read<int>(actor + 0x9f0));
     r.asked[i] = s.frame;

@@ -11,6 +11,7 @@ $repo = Split-Path $PSScriptRoot -Parent
 $bin = Join-Path $repo 'build\renderer-tests\RelWithDebInfo'
 if (-not $ClientImages -and $env:XIRIS_CLIENT_IMAGES) { $ClientImages = @($env:XIRIS_CLIENT_IMAGES -split ';' | Where-Object { $_ }) }
 $tests = @(
+    @{ Name = 'known mistakes in the source'; Run = (Join-Path $PSScriptRoot 'Check-Source.ps1') },
     @{ Name = 'look settings'; Run = "$bin\look-settings-tests.exe" },
     @{ Name = 'VR settings'; Run = "$bin\vr-settings-tests.exe" },
     @{ Name = 'VR camera'; Run = "$bin\vr-camera-tests.exe" },

@@ -1535,7 +1535,7 @@ void look_lamps_frame(bool own,bool surface) {
                     }
                 }
                 constexpr float kNear=20.f,kInside=0.85f,kSeenFrom=0.5f,kMissed=1.f;
-                const bool camera=glow_view_frame_!=UINT64_MAX && glow_view_frame_+2>r_.frame;
+                const bool camera=glow_view_frame_!=UINT64_MAX && glow_view_frame_+2>r_.frame;   // allow(frame-number): the view is noted earlier in the same picture
                 const DirectX::XMMATRIX view=DirectX::XMLoadFloat4x4(reinterpret_cast<const DirectX::XMFLOAT4X4 *>(&glow_view_));
                 if (camera) for (const FlameLamp &l:flame_lamps_) for (const uint32_t i:l.flames) {   // (the kinds' readings: see flame_kinds_)
                     const LampFlame &f=flames[i];
@@ -1555,7 +1555,7 @@ void look_lamps_frame(bool own,bool surface) {
                     }
                     // (Before the camera by the projection's own sign: the game looks along the view's -z.)
                     const float ahead=v.z*glow_projection_._34;
-                    const bool inside=!f.switched && f.seen_frame+2>r_.frame && ahead>1.f && fabsf(v.x*glow_projection_._11)<kInside*ahead &&
+                    const bool inside=!f.switched && f.seen_frame+2>r_.frame && ahead>1.f && fabsf(v.x*glow_projection_._11)<kInside*ahead &&   // allow(frame-number): the game runs its flames in every update
                         fabsf(v.y*glow_projection_._22)<kInside*ahead && away<=drawn.seen_from+kSeenFrom;
                     drawn.missed=inside ? drawn.missed+float((std::min)((std::max)(passed,0.0),0.1)) : 0.f;   // (seconds)
                     if (drawn.missed>=kMissed) { ++flame_off; read(); (away<=kNear ? kind.off_near : kind.off_far)=true; }
@@ -2658,7 +2658,7 @@ void helper_frame_end(const LookOptions &want) {
     if (!background_look_.paused && alone && (want.helper || panel::character_applied())) {
         uint32_t light=helper_light_parts(want);
         if (const unsigned f=link.sun_features(); f && !(f&look::SunRays)) light&=look::EarlySun;   // (a card without rays: the maps alone)
-        const HelperStartNote now{want.helper,want.helper && helper_nvidia_wanted(want),light};
+        const HelperStartNote now{want.helper!=0,want.helper && helper_nvidia_wanted(want),light};
         if (!helper_note_since_ || !(now==helper_note_next_)) { helper_note_next_=now; helper_note_since_=tick; }
         else if (tick-helper_note_since_>=1000 && !(now==helper_note_)) {
             if (!write_helper_start_note(helper_note_file(),now)) log("native: look helper: xiris\\settings\\helper-start.txt could not be written; the next game starts the helper when a look asks");
@@ -3326,7 +3326,7 @@ uint64_t framegen_names_moved_=0;
 bool framegen_name_steps(LookPasses::MovedNames &steps, UINT w, UINT h) const {
     steps.count=0;
     // (a frame with the game's screen flash in the names layer: a name's box would cut its hole in the flash, so none move)
-    if (flash_frame_==r_.frame || name_anchors_.empty() || framegen_cut_ || motion_now_.frame!=r_.frame || motion_before_.frame+1!=r_.frame) return false;
+    if (flash_frame_==r_.frame || name_anchors_.empty() || framegen_cut_ || motion_now_.frame!=r_.frame || motion_before_.frame+1!=r_.frame) return false;   // allow(frame-number): frame generation only, which runs with no drawing limit
     const auto project=[&](const DirectX::XMFLOAT4X4 &m, const float *p, float &x, float &y) {   // (row vectors)
         const float cx=p[0]*m._11+p[1]*m._21+p[2]*m._31+m._41, cy=p[0]*m._12+p[1]*m._22+p[2]*m._32+m._42;
         const float cw=p[0]*m._14+p[1]*m._24+p[2]*m._34+m._44;
