@@ -693,9 +693,9 @@ void look_steady() {
 uint64_t cave_share_epoch_=UINT64_MAX,cave_share_tick_=0;
 ZoneLightKind cave_kind_{};   // ... and the game's word it came from (the panel's line)
 int cave_said_=-1;
-// Al'Taieu (zone 33): the game marks its light fixed, but it is open ground under the game's sky. It keeps the rule from
-// before the marker: its fixed light traced as its sun, held where the zone puts it (sun_areas_), no darker nights.
-static constexpr int cave_open_zone_=33;
+// Al'Taieu (zone_rule's open): the game marks its light fixed, but it is open ground under the game's sky. It keeps the rule
+// from before the marker: its fixed light traced as its sun, held where the zone puts it (sun_areas_), no darker nights.
+bool cave_open_zone() const { return zone_rule(zone_here(cave_kind_).number).open; }
 // ... and where it is (half or more), without GI (shadow maps, or rays with GI off) and our own light in use: that light
 // is kept as the game draws it, at Cave Brightness. Our scenery, trees and the game's lit layers do not take it as our
 // sun, nor do characters (they keep the game's fixed light); our lamps light everything, characters too
@@ -1099,7 +1099,7 @@ void look_lamps_frame(bool own,bool surface) {
             }
             lights_with_flame_.clear(); added_lamps_.clear(); flame_by_.clear(); lamp_pairing_version_=UINT32_MAX;   // (worked out anew below)
         }
-        if (cave_kind_.zone>=0) lamp_zone_=zone_number(cave_kind_);
+        if (cave_kind_.zone>=0) lamp_zone_=zone_here(cave_kind_).number;   // (-1 in a Mog House's room, but the three with lamps in the list)
         const auto zone_places=look_used_.lamps_own ? lamp_places_in(lamp_zone_) : LampPlaces{};
         uint32_t kinds[3]{};
         // Each lamp's power is eased over about a third of a second of real time, whatever the frame rate.
@@ -3953,7 +3953,7 @@ std::string look_values_state(const LookOptions &want) const {
         "state_hdr="+hdr_state()+"\n"+
         "state_smooth="+std::to_string(GameTime::routines_on())+" of "+std::to_string(GameTime::routines_present())+"\n"+
         // (what XIris takes this zone's light to be, by whose word, and how far a weather blend between the kinds is)
-        "state_zone_kind="+(cave_kind_.known && cave_kind_.zone==cave_open_zone_ ? "open_fixed" :
+        "state_zone_kind="+(cave_open_zone() ? "open_fixed" :
                             cave_kind_.blending && cave_kind_.from!=cave_kind_.to ? cave_kind_.to ? "to_cave" : "to_outdoors" :
                             (cave_kind_.known ? cave_kind_.fixed : cave_share_)>0.f ? "cave" : "outdoors")+"\n"+
         "state_zone="+(cave_kind_.known && cave_kind_.zone>=0 ? std::to_string(cave_kind_.zone) : std::string())+"\nstate_card="+r_.card+"\n"+   // (for a report)
@@ -4200,7 +4200,7 @@ bool look_sun_frame(const SceneRegistry &scene,const DirectX::XMFLOAT3 &eye,cons
         }
     }
     const ZoneLightKind &kind=cave_kind_;
-    const bool open_fixed=kind.known && kind.zone==cave_open_zone_,marked=kind.known && !open_fixed;
+    const bool open_fixed=cave_open_zone(),marked=kind.known && !open_fixed;
     {
         float share=marked ? kind.fixed : arc || sun_sky_seen_ ? 0.f : 1.f;
         const uint64_t tick=GetTickCount64();
