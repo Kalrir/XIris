@@ -1,9 +1,9 @@
 // The device test: a stand-in game. It loads our d3d8.dll (the inspection build) as the game does, makes a device on a real
 // (hidden) window, draws a few dozen frames through the ordinary Direct3D 8 calls and reads the colours back. Then what no
 // other test reaches: a Reset, a Reset that fails, a window whose swap chain cannot be made, a drawing limit below the
-// update rate, copies that cannot be made, a second device after the first is released, what a released device leaves in
-// memory, and textures and buffers used after their device. There is no FFXiMain.dll here: every search of the game's code
-// finds nothing, and the renderer runs without it.
+// update rate, copies that cannot be made, a buffer locked while the card may read it, a second device after the first is
+// released, what a released device leaves in memory, and textures and buffers used after their device. There is no
+// FFXiMain.dll here: every search of the game's code finds nothing, and the renderer runs without it.
 //
 // Colours are read in the middle of shapes, with a margin, and never whole pictures (drivers differ in the last digit). Time
 // is only ever checked from below (a wait that did not happen), so a slow PC fails nothing.
@@ -420,7 +420,91 @@ bool copies(Game &g) {
     return draws(g, "after the copies");
 }
 
-// ---- 6. a released device, and the next one -------------------------------------------------------------------------------
+// ---- 6. a moving buffer, a pixel program, and a piece of the picture --------------------------------------------------------
+bool pieces(Game &g) {
+    IDirect3DDevice8 &d = *g.device;
+    // A dynamic buffer locked again after a draw from it: DISCARD and a plain lock give new memory (the card may still read the
+    // old), the plain one with the old contents, and NOOVERWRITE the same memory.
+    IDirect3DVertexBuffer8 *moving = nullptr;
+    const WorldVertex v[3] = {{-.9f, .9f, .5f, kWhite, 0, 0}, {.9f, .9f, .5f, kWhite, 1, 0}, {-.9f, -.9f, .5f, kWhite, 0, 1}};
+    BYTE *first = nullptr, *again = nullptr, *same = nullptr, *thrown = nullptr;
+    OK(d.CreateVertexBuffer(sizeof v, D3DUSAGE_WRITEONLY | D3DUSAGE_DYNAMIC, kWorldVertex, D3DPOOL_DEFAULT, &moving));
+    NEED(moving && SUCCEEDED(moving->Lock(0, 0, &first, D3DLOCK_DISCARD)) && first, "a dynamic buffer locks");
+    memcpy(first, v, sizeof v); moving->Unlock();
+    d.BeginScene();
+    d.SetVertexShader(kWorldVertex); d.SetTexture(0, g.red); d.SetStreamSource(0, moving, sizeof *v);
+    OK(d.DrawPrimitive(D3DPT_TRIANGLELIST, 0, 1));
+    d.EndScene();
+    OK(moving->Lock(0, 0, &again, 0));
+    check(again && again != first && !memcmp(again, v, sizeof v), "a plain lock gives new memory with the old contents");
+    moving->Unlock();
+    OK(moving->Lock(0, 0, &same, D3DLOCK_NOOVERWRITE));
+    check(same == again, "a lock that overwrites nothing gives the same memory");
+    moving->Unlock();
+    OK(moving->Lock(0, 0, &thrown, D3DLOCK_DISCARD));
+    check(thrown && thrown != again, "a lock that discards gives new memory");
+    moving->Unlock();
+    d.SetStreamSource(0, nullptr, 0);
+    moving->Release();
+
+    // One pixel program with a plain picture, a cube and the plain one again: each needs its own translation.
+    // ps.1.1: tex t0; mul r0, t0, v0
+    constexpr DWORD kPixels[] = {0xFFFF0101, 0x42, 0xB00F0000, 0x05, 0x800F0000, 0xB0E40000, 0x90E40000, 0x0000FFFF};
+    IDirect3DCubeTexture8 *cube = nullptr;
+    DWORD pixels = 0;
+    OK(d.CreatePixelShader(kPixels, &pixels));
+    OK(d.CreateCubeTexture(8, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, &cube));
+    NEED(pixels && cube, "a pixel program and a cube");
+    for (int face = 0; face < 6; ++face) {
+        D3DLOCKED_RECT r{};
+        OK(cube->LockRect(D3DCUBEMAP_FACES(face), 0, &r, nullptr, 0));
+        for (int i = 0; r.pBits && i < 64; ++i) reinterpret_cast<DWORD *>(static_cast<BYTE *>(r.pBits) + i / 8 * r.Pitch)[i % 8] = kBlue;
+        cube->UnlockRect(D3DCUBEMAP_FACES(face), 0);
+    }
+    g.frame(tint_of(5));
+    d.BeginScene();
+    d.SetVertexShader(kScreenVertex);
+    d.SetPixelShader(pixels);
+    d.SetRenderState(D3DRS_ZENABLE, D3DZB_FALSE);
+    const struct { IDirect3DBaseTexture8 *art; DWORD colour; } bands[] = {{g.red, kRed}, {cube, kBlue}, {g.green, kGreen}};
+    for (int i = 0; i < 3; ++i) {
+        const float x = 40.f + 40.f * float(i);
+        const ScreenVertex band[4] = {{x, 40, .5f, 1, kWhite, .2f, .2f}, {x + 40, 40, .5f, 1, kWhite, .8f, .2f},
+                                      {x, 80, .5f, 1, kWhite, .2f, .8f}, {x + 40, 80, .5f, 1, kWhite, .8f, .8f}};
+        d.SetTexture(0, bands[i].art);
+        OK(d.DrawPrimitiveUP(D3DPT_TRIANGLESTRIP, 2, band, sizeof *band));
+    }
+    d.SetPixelShader(0);
+    d.SetTexture(0, nullptr);
+    d.EndScene();
+
+    // A piece of the back buffer into system memory, at another place: that piece, opaque, and nothing round it.
+    IDirect3DSurface8 *back = nullptr, *memory = nullptr;
+    D3DLOCKED_RECT r{};
+    OK(d.GetBackBuffer(0, D3DBACKBUFFER_TYPE_MONO, &back));
+    OK(d.CreateImageSurface(160, 64, D3DFMT_X8R8G8B8, &memory));
+    NEED(back && memory && SUCCEEDED(memory->LockRect(&r, nullptr, 0)), "a surface for the piece");
+    for (int y = 0; y < 64; ++y) memset(static_cast<BYTE *>(r.pBits) + y * r.Pitch, 0x11, 160 * 4);
+    memory->UnlockRect();
+    const RECT part{40, 45, 160, 75};
+    const POINT to{7, 9};
+    OK(d.CopyRects(back, &part, 1, memory, &to));
+    OK(memory->LockRect(&r, nullptr, D3DLOCK_READONLY));
+    for (int i = 0; i < 3; ++i) {
+        const DWORD got = pixel(r, 7 + 20 + 40 * i, 9 + 15);
+        check(near_to(got, bands[i].colour) && got >> 24 == 0xFF, "the pixel program's band %d is %08lX, not %08lX", i, got, bands[i].colour);
+    }
+    check(near_to(pixel(r, 7, 9), kRed) && near_to(pixel(r, 126, 38), kGreen), "the piece reaches its corners (%08lX, %08lX)", pixel(r, 7, 9), pixel(r, 126, 38));
+    check(pixel(r, 6, 24) == 0x11111111 && pixel(r, 127, 24) == 0x11111111 && pixel(r, 60, 8) == 0x11111111 && pixel(r, 60, 39) == 0x11111111,
+          "nothing round the piece is written");
+    memory->UnlockRect();
+    OK(d.DeletePixelShader(pixels));
+    for (IUnknown *o : {static_cast<IUnknown *>(memory), static_cast<IUnknown *>(back), static_cast<IUnknown *>(cube)}) o->Release();
+    OK(g.present());
+    return draws(g, "after the pieces");
+}
+
+// ---- 7. a released device, and the next one -------------------------------------------------------------------------------
 // This process' memory: its address space not free, and what it holds on the graphics cards (theirs and the shared), in MB.
 struct Memory { double space = 0, card = 0; };
 Memory memory_now() {
@@ -550,7 +634,7 @@ bool play(Game &g) {
     g_before = memory_now();
     if (!g.open(kWide, kHigh) || !g.make_art() || !draws(g, "without the game")) return false;
     ask("clock");   // (the frame limits need the game's clock: a stand-in for it, from here)
-    if (!resets(g) || !swap_chain(g) || !drawing_limit(g) || !copies(g)) return false;
+    if (!resets(g) || !swap_chain(g) || !drawing_limit(g) || !copies(g) || !pieces(g)) return false;
     close(g, "the first device");
     // The PlayOnline viewer's "Play again": another device in the same process, on the same window.
     if (!g.open(kWide, kHigh) || !g.make_art() || !draws(g, "a second device")) return false;
