@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <cmath>
 #include <cstring>
+#include <cwchar>
 #include <mutex>
 
 namespace xi12 { void log(const char *fmt, ...); }   // the renderer's log (src/front/host.cpp)
@@ -18,6 +19,7 @@ std::atomic<uint32_t> revision{0};
 bool ready = false;
 LookOptions current, start;   // start: the values at start (look_start, then xiris.ini's), for "defaults"
 LookOptions base;   // start with the last quality preset picked: what one setting goes back to (default_<key>)
+std::string base_text;   // look_values(base), kept until base changes (empty: to be worked out)
 std::string state;
 CommandFile commands;
 
@@ -35,9 +37,10 @@ std::string headset_values() {
 }
 // The start values where they differ from the current ones, as default_<key>=<value> lines: the panels put one setting
 // back from them. What a quality preset sets goes back to the last preset picked. A key not listed is at that value. (The
-// two lists have the same keys in the same order.)
-std::string changed_defaults() {
-    const std::string now = look_values(current), was = look_values(base);
+// two lists have the same keys in the same order.) `now`: the current ones, look_values(current).
+std::string changed_defaults(const std::string &now) {
+    if (base_text.empty()) base_text = look_values(base);
+    const std::string &was = base_text;
     std::string out;
     for (size_t a = 0, b = 0; a < now.size() && b < was.size();) {
         const size_t ea = now.find('\n', a), eb = was.find('\n', b);
@@ -49,8 +52,9 @@ std::string changed_defaults() {
 }
 // Every value, as xi12_look_values and look-command.txt.values give them; the caller holds the mutex.
 std::string values_text() {
+    const std::string now = ready ? look_values(current) : std::string();
     return "format=1\nready=" + std::string(ready ? "1" : "0") + "\nrevision=" + std::to_string(current.revision) + "\n" +
-        (ready ? look_values(current) + changed_defaults() + state + headset_values() : std::string());
+        (ready ? now + changed_defaults(now) + state + headset_values() : std::string());
 }
 
 bool is(const char *a, const char *b) { return std::strcmp(a, b) == 0; }
@@ -214,9 +218,17 @@ void look_read_ini(LookOptions &o, const std::function<std::string(const char *k
         } else if (k.off) {
             if (text == k.off || text == k.on) o.*k.u = text == k.on ? 1 : 0;
             else bad(k.ini, text, (std::string(k.off) + " or " + k.on).c_str());
-        } else if (!setting_number(text.c_str(), k, o.*k.f)) {
+        } else {
+            // HDR's two brightnesses take 0 (Windows' own, the screen's own) or a real one, as their typed commands do.
+            const float least = k.f == &LookOptions::hdr_white ? 80.f : k.f == &LookOptions::hdr_peak ? 200.f : 0.f;
+            float v = 0;
+            if (setting_number(text.c_str(), k, v) && !(v > 0 && v < least)) {
+                o.*k.f = v;
+                continue;
+            }
             char takes[48];
-            std::snprintf(takes, sizeof takes, "%g to %g", double(k.lo), double(k.hi));
+            if (least > 0) std::snprintf(takes, sizeof takes, "0 or %g to %g", double(least), double(k.hi));
+            else std::snprintf(takes, sizeof takes, "%g to %g", double(k.lo), double(k.hi));
             bad(k.ini, text, takes);
         }
     }
@@ -739,6 +751,7 @@ void open_own(CommandFile &channel, const std::wstring &shared) {
 void look_settings_init(const LookOptions &defaults, const std::wstring &command_path) {
     std::lock_guard<std::mutex> lock(mutex);
     current = start = base = defaults;
+    base_text.clear();
     current.revision = revision.fetch_add(1, std::memory_order_release) + 1;
     if (commands.open(command_path)) log("native: look: a command left in look-command.txt from before this start was set aside");
     open_own(game_commands, command_path);
@@ -764,8 +777,11 @@ void find_windower() {
     DWORD bytes = 0;
     if (K32EnumProcessModules(GetCurrentProcess(), mods, sizeof mods, &bytes))
         for (DWORD i = 0; i < bytes / sizeof(HMODULE) && i < 512 && !hook; ++i) {
-            wchar_t name[64];
-            if (K32GetModuleBaseNameW(GetCurrentProcess(), mods[i], name, 64) && _wcsicmp(name, L"Hook.dll") == 0) hook = mods[i];
+            // (its name from its path: K32GetModuleBaseNameW walks the whole list again for every module)
+            wchar_t file[MAX_PATH];
+            const DWORD n = GetModuleFileNameW(mods[i], file, MAX_PATH);
+            const wchar_t *name = n && n < MAX_PATH ? std::wcsrchr(file, L'\\') : nullptr;
+            if (name && _wcsicmp(name + 1, L"Hook.dll") == 0) hook = mods[i];
         }
     if (!hook) return;
     windower_looked = true;
@@ -839,12 +855,14 @@ extern "C" int __cdecl xi12_look_command(const char *line) {
     const bool rays = state.find("\nstate_rt=maps\n") == std::string::npos;
     if (line && !std::strcmp(line, "defaults")) {   // every setting back to its start value (the panels' Reset to Defaults)
         next = base = start;
+        base_text.clear();
         next.stats_serial = current.stats_serial, next.helper_serial = current.helper_serial;
     } else if (!look_apply_command(next, line, rays)) return 0;
     else if (const unsigned p = !std::strncmp(line, "preset ", 7) ? look_preset_of(next) : 0; p >= 1 && p <= LookPresets) {
         const uint32_t sun = base.sun;   // (a preset's values, not the lighting's switch)
         look_preset(base, p);
         base.sun = sun;
+        base_text.clear();
     }
     if (!(next == current) || next.stats_serial != current.stats_serial || next.helper_serial != current.helper_serial) {
         current = next;
