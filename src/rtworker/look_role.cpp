@@ -4608,11 +4608,18 @@ void Helper::time_poll() {
     for (size_t i = 0; i < count; ++i)
         time_copy_[i] = time_rows_[(time_count_ - count + i) % kTimeRows];
     time_written_ = false;
-    time_writer_ = std::thread([this] {
+    const auto write = [this] {
         if (time_dump())
             DeleteFileW(time_flag_.c_str());
         time_written_ = true;
-    });
+    };
+    try {
+        time_writer_ = std::thread(write);
+    } catch (const std::exception &) {   // (no thread to be had: written here, between two jobs)
+        if (log())
+            fprintf(log_, "times: no thread to write look-times.csv on: written in the pass\n"), fflush(log_);
+        write();
+    }
 }
 
 // look-times.csv from the writer's copy: every job kept, oldest first. Columns are only ever added at the end (readers
