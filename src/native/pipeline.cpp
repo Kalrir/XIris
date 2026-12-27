@@ -214,6 +214,8 @@ cbuffer VSCommon : register(b3) {
 		r->shaders = this;
 		HMODULE m = LoadLibraryW(L"d3dcompiler_47.dll");
 		d3dcompile_ = m ? reinterpret_cast<pD3DCompile>(GetProcAddress(m, "D3DCompile")) : nullptr;
+		if (!d3dcompile_)
+			log("native: XIris cannot start: d3dcompiler_47.dll, Windows' shader compiler, could not be loaded (error %lu)", GetLastError());
 		create_blob_ = m ? reinterpret_cast<HRESULT(WINAPI *)(SIZE_T, ID3DBlob **)>(GetProcAddress(m, "D3DCreateBlob")) : nullptr;
 
 		// Shader cache pack (xiris\cache\shader-cache.bin; its layout: file_layout.hpp). The key hashes the full HLSL
@@ -307,7 +309,12 @@ cbuffer VSCommon : register(b3) {
 		auto it = blobs_.find(h);
 		if (it != blobs_.end())
 			return it->second;
-		// Compiled earlier (this run or a previous one): the shader cache pack.
+		if (retry_.waits(h, GetTickCount64()))
+		{
+			short_of_memory_ = true;
+			return nullptr;
+		}
+		// Compiled earlier (this run or a previous one): the shader cache pack. Its bytes are let go once the blob has them.
 		auto dk = disk_.find(h);
 		if (dk != disk_.end() && create_blob_)
 		{
@@ -316,6 +323,7 @@ cbuffer VSCommon : register(b3) {
 			{
 				memcpy(b->GetBufferPointer(), dk->second.data(), dk->second.size());
 				blobs_[h] = b;
+				disk_.erase(dk);
 				++from_disk;
 				return b;
 			}
@@ -336,6 +344,17 @@ cbuffer VSCommon : register(b3) {
 			layout::append_shader(entry, h, code->GetBufferPointer(), static_cast<uint32_t>(code->GetBufferSize()));
 			DWORD written = 0;
 			WriteFile(pack_, entry.data(), static_cast<DWORD>(entry.size()), &written, nullptr);
+		}
+		if (hr == E_OUTOFMEMORY)
+		{
+			static int logged = 0;
+			if (logged++ < 20)
+				log("native: no memory to compile %s: tried again later", entry);
+			if (err)
+				err->Release();
+			retry_.failed(h, GetTickCount64());
+			short_of_memory_ = true;
+			return nullptr;
 		}
 		if (FAILED(hr))
 		{
@@ -983,14 +1002,21 @@ cbuffer VSCommon : register(b3) {
 		auto it = psos_.find(k);
 		if (it != psos_.end())
 			return it->second;
+		const uint64_t retry_key = fnv1a(&k, sizeof k);
+		if (retry_.waits(retry_key, GetTickCount64()))
+			return nullptr;
 
+		short_of_memory_ = false;
 		ID3DBlob *vsb = compile(vs ? vs_wrapper(k, vs) : ff_vs_source(k, decl), "vs_main",
 			k.stereo ? "vs_6_1" : "vs_5_0", k.stereo ? L"vs_6_1" : nullptr);
 		ID3DBlob *psb = compile(ps ? ps_wrapper(k, ps) : ff_ps_source(k), "ps_main",
 			k.stereo ? "ps_6_1" : "ps_5_0", k.stereo ? L"ps_6_1" : nullptr);
 		if (!vsb || !psb)
 		{
-			psos_[k] = nullptr;
+			if (short_of_memory_)
+				retry_.failed(retry_key, GetTickCount64());
+			else
+				psos_[k] = nullptr;
 			return nullptr;
 		}
 		std::vector<D3D12_INPUT_ELEMENT_DESC> il;
@@ -1107,6 +1133,11 @@ cbuffer VSCommon : register(b3) {
 			static int logged = 0;
 			if (logged++ < 20)
 				log("native: PSO failed 0x%08X (rtv %d dsv %d, %zu inputs, vs %s, ps %s, stereo %u)", hr, k.rtv, k.dsv, il.size(), vs ? "translated" : "ff", ps ? "translated" : "ff", k.stereo);
+			if (hr == E_OUTOFMEMORY)
+			{
+				retry_.failed(retry_key, GetTickCount64());
+				return nullptr;
+			}
 		}
 		psos_[k] = pso;
 		return pso;

@@ -41,6 +41,13 @@ int main() {
     CHECK(choose_card({}) == -1);
     CHECK(choose_card({real, weaker}, 0x1002) == 1);
     CHECK(choose_card({real}, 0x1002) == -1);
+    // A card Direct3D 12 did not start on is left out: the next best, then none.
+    std::vector<Card> tried{weaker, real, copy};
+    CHECK(choose_card(tried) == 1);
+    tried[1].failed = true;
+    CHECK(choose_card(tried) == 0);
+    tried[0].failed = true;
+    CHECK(choose_card(tried) == -1);
 
     std::vector<Card> cards;
     IDXGIFactory1 *factory = nullptr;

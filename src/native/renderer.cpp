@@ -196,13 +196,27 @@ namespace xi12::native
 		for (size_t i = 0; cards.size() > 1 && i < cards.size(); ++i)
 			log("native: graphics card %u: %ls, %llu MB as a 32-bit program is told, Windows' order %d", unsigned(i), cards[i].desc.Description,
 				static_cast<unsigned long long>(cards[i].desc.DedicatedVideoMemory >> 20), int(cards[i].rank));   // (-1: not said)
-		const int pick = choose_card(cards, probe_vendor);
+		// A card Direct3D 12 does not start on (an old second card with more memory, say) is left out and the next one tried,
+		// until none is left. None to choose at all: whatever Windows takes by itself.
+		int pick = choose_card(cards, probe_vendor);
+		HRESULT hr = E_FAIL;
+		while (pick >= 0 || !probe_vendor)
+		{
+			hr = D3D12CreateDevice(pick < 0 ? nullptr : adapters[pick], D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&dev));
+			if (SUCCEEDED(hr) || pick < 0)
+				break;
+			cards[pick].failed = true;
+			const int next = choose_card(cards, probe_vendor);
+			if (next < 0)
+				break;
+			log("native: Direct3D 12 did not start on %ls (0x%08X): trying the next graphics card", cards[pick].desc.Description, hr);
+			pick = next;
+		}
 		IDXGIAdapter1 *chosen = pick < 0 ? nullptr : adapters[pick];
 		for (IDXGIAdapter1 *a : adapters)
 			if (a != chosen)
 				a->Release();
 		if (probe_vendor && !chosen) { log("native: m4 probe adapter vendor %04x unavailable", probe_vendor); factory->Release(); return false; }
-		HRESULT hr = D3D12CreateDevice(chosen, D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&dev));
 		if (chosen)
 		{
 			DXGI_ADAPTER_DESC1 d = {};
@@ -241,6 +255,11 @@ namespace xi12::native
 		}
 		if (FAILED(hr))
 		{
+			if (pick < 0)
+				log("native: XIris cannot start: Windows lists no graphics card it can draw with, and Direct3D 12 did not start without one (0x%08X)", hr);
+			else
+				log("native: XIris cannot start: Direct3D 12 did not start (0x%08X). The graphics card or its driver most likely does not offer it; "
+					"a newer driver may help", hr);
 			factory->Release();
 			return false;
 		}
