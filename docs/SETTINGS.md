@@ -170,7 +170,7 @@ the button.
 ## The settings file
 
 XIris needs no settings file. For problem solving, a text file `xiris.ini` beside `d3d8.dll` can change how it starts, one
-`key = value` per line:
+`key = value` per line. Where the values are `1` and `0`, `on` and `off` work too:
 
 | Key | Values | |
 |---|---|---|

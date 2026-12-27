@@ -393,9 +393,9 @@ struct LookOptions {
 constexpr float look_dlss5_top = 8.f, look_dlss5_tone_top = 3.f, look_dlss5_detail_top = 1.5f, look_dlss5_skin_top = 4.f;
 // The settings, a line each, in the order the values give them (look_values): each one's key in the values, the panels'
 // saved files and settings codes, its typed command's words before the value ("sun soft on"), its xiris.ini key, and what
-// it takes: a switch its two words (the command's and the ini's: off and on unless it says; `whole`, the ini's is a whole
-// number, 0 off and anything else on), a number its range (typed and in the ini) and its digits in the values. The values,
-// operator==, look_read_ini, look_apply_command and the panels' commands walk it. A setting with code of its own says so:
+// it takes: a switch its two words (the command's: off and on unless it says; the ini's too, and there an off-and-on one
+// takes every word and number the file's other switches do, file_layout.hpp's number_in), a number its range (typed and in the
+// ini) and its digits in the values. The values, operator==, look_read_ini, look_apply_command and the panels' commands walk it. A setting with code of its own says so:
 // `own`, its typed command is look_apply_command's own (a choice of words, a top of its own, a side effect), the panels
 // still send it as the line says; `capped`, a number above its top comes in at the top, never refused (a top lowered
 // after looks were saved with more); no command or ini key, its own code reads it there (or it has none); a key alone,
@@ -408,8 +408,7 @@ struct LookSetting {
     const char *off = nullptr, *on = nullptr;
     float lo = 0, hi = 0;
     int digits = 3;
-    bool whole_ini = false, own_command = false, cap_above = false;
-    constexpr LookSetting whole() const { LookSetting s = *this; s.whole_ini = true; return s; }
+    bool own_command = false, cap_above = false;
     constexpr LookSetting capped() const { LookSetting s = *this; s.cap_above = true; return s; }
     constexpr LookSetting own() const { LookSetting s = *this; s.own_command = true; return s; }
 };
@@ -465,9 +464,9 @@ inline constexpr LookSetting kLookSettings[] = {
     look_choice("view", &LookOptions::view),
     look_switch("game_light", "sun gamelight", nullptr, &LookOptions::game_light),
     look_switch("scenery_paint", "sun paint", nullptr, &LookOptions::scenery_paint),
-    look_switch("vsync", "vsync", "native.vsync", &LookOptions::vsync).whole(),
-    look_switch("gameshadows", "gameshadows", "native.legacy_shadows", &LookOptions::game_shadows).whole(),
-    look_switch("detail", "detail", "native.full_detail", &LookOptions::detail).whole(),
+    look_switch("vsync", "vsync", "native.vsync", &LookOptions::vsync),
+    look_switch("gameshadows", "gameshadows", "native.legacy_shadows", &LookOptions::game_shadows),
+    look_switch("detail", "detail", "native.full_detail", &LookOptions::detail),
     look_switch("aniso", "aniso", "native.aniso", &LookOptions::aniso),
     look_number("sharpen", "sharpen", "native.sharpen", &LookOptions::sharpen, 0, 1),
     look_number("picture_brightness", "picture brightness", "native.picture_brightness", &LookOptions::picture_brightness, -1, 1),
@@ -477,7 +476,7 @@ inline constexpr LookSetting kLookSettings[] = {
     look_number("picture_warmth", "picture warmth", "native.picture_warmth", &LookOptions::picture_warmth, -1, 1),
     look_switch("ambient", "ambient", "native.ambient", &LookOptions::ambient),
     look_number("ambient_level", "ambient level", "native.ambient_level", &LookOptions::ambient_level, 0, 1),
-    look_switch("smooth_text", "aniso text", "native.smooth_text", &LookOptions::smooth_text).whole(),   // (no row: Diagnostics' Paste a Setting)
+    look_switch("smooth_text", "aniso text", "native.smooth_text", &LookOptions::smooth_text),   // (no row: Diagnostics' Paste a Setting)
     look_number("sun_tilt", "sun tilt", "native.rt_sun_tilt", &LookOptions::sun_tilt, -45, 45),   // (the slider: 0 to 45)
     look_number("night", "night", "native.night", &LookOptions::night, 0, 1),
     look_number("mist", "mist", "native.mist", &LookOptions::mist, 0, 1),
@@ -549,9 +548,9 @@ inline constexpr LookSetting kLookSettings[] = {
     look_choice("fps_background", &LookOptions::fps_background),   // "fps background off|5 to 1000"
     look_choice("cutscene_speed", &LookOptions::cutscene_speed),   // "cutscene off|2 to 6"
     look_choice("framegen", &LookOptions::framegen),   // off, 2x, 3x, 4x (a new try of the helper)
-    look_switch("vr_spacewarp", "spacewarp", "native.vr_spacewarp", &LookOptions::vr_spacewarp).whole(),
-    look_switch("vr_ahead", "vr ahead", "native.vr_ahead", &LookOptions::vr_ahead).whole(),
-    look_switch("hdr", "hdr", "native.hdr", &LookOptions::hdr).whole(),
+    look_switch("vr_spacewarp", "spacewarp", "native.vr_spacewarp", &LookOptions::vr_spacewarp),
+    look_switch("vr_ahead", "vr ahead", "native.vr_ahead", &LookOptions::vr_ahead),
+    look_switch("hdr", "hdr", "native.hdr", &LookOptions::hdr),
     look_number("hdr_white", "hdr white", "native.hdr_white", &LookOptions::hdr_white, 0, 480, 0).own(),   // typed: 0 or 80 and up
     look_number("hdr_peak", "hdr peak", "native.hdr_peak", &LookOptions::hdr_peak, 0, 10000, 0).own(),   // typed: 0 or 200 and up
     look_number("hdr_sun", "hdr sun", "native.hdr_sun", &LookOptions::hdr_sun, 1, 3, 2),

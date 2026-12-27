@@ -225,7 +225,9 @@ int main() {
         CHECK(start_lines_in("native.fsr_framegen=3.1 ; older\nnative.leave_models = a b, c\nnative.smooth_text = 0") ==
               (Lines{ { "native.fsr_framegen", "3.1" }, { "native.leave_models", "a b, c" }, { "native.smooth_text", "0" } }));
         CHECK(start_lines_in("dred = 0\ndred = 1\n") == (Lines{ { "dred", "1" } }) && start_lines_in("dred = 1\ndred = maybe").empty());
-        for (const char *no : { "", "\n", "dred", "dred =", "; dred = 1", "#dred = 1", "[dred = 1", "dred = 2", "add dred = 1", "backend = native",
+        for (const char *v : { "on", "Off", "true", "NO", "yes", "0" })   // (the words the renderer takes, kept as they were typed)
+            CHECK(start_lines_in(std::string("dred = ") + v) == (Lines{ { "dred", v } }));
+        for (const char *no : { "", "\n", "dred", "dred =", "dred = onn", "; dred = 1", "#dred = 1", "[dred = 1", "dred = 2", "add dred = 1", "backend = native",
                                 "native.nvidia_dir = C:\\x", "native.fsr_framegen = new", "native.leave_models =", "native.bogus = 1" })
             CHECK(start_lines_in(no).empty());
         CHECK(start_lines_in("native.leave_models = " + std::string(2000, 'a')).empty());

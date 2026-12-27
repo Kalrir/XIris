@@ -1,5 +1,6 @@
 #include "look_settings.hpp"
 #include "command_file.hpp"
+#include "../front/file_layout.hpp"
 #include "vr/vr_settings.hpp"
 #include <psapi.h>
 #include <algorithm>
@@ -202,20 +203,20 @@ LookOptions look_start() {
     return o;
 }
 
-void look_read_ini(LookOptions &o, const std::function<std::string(const char *key)> &get,
+void look_read_ini(LookOptions &o, const std::function<std::string(const char *key)> &as_written,
                    const std::function<void(const std::string &line)> &complain) {
+    const auto get = [&](const char *key) { return layout::plain_word(as_written(key)); };   // (yes, True: "on"; a choice of words has its "off" too)
     const auto bad = [&](const char *key, const std::string &text, const char *takes) {
         complain(std::string(key) + " = " + text + " not understood (" + takes + "); the start value stays");
     };
     for (const LookSetting &k : kLookSettings) {   // (a setting with no ini key here has its own code below, or none)
         const std::string text = k.ini ? get(k.ini) : std::string();
         if (text.empty()) continue;
-        if (k.whole_ini) {   // a whole number, 0 off and anything else on (as the renderer's other integer keys)
-            char *end = nullptr;
-            const long v = std::strtol(text.c_str(), &end, 10);
-            if (*end) bad(k.ini, text, "0 or 1");
-            else o.*k.u = v != 0;
-        } else if (k.off) {
+        if (k.off && is(k.off, "off")) {   // on or off, or a number, 0 off and anything else on (as the renderer's other keys)
+            int v = 0;
+            if (layout::number_in(text, v)) o.*k.u = v != 0;
+            else bad(k.ini, text, "off or on, 0 or 1");
+        } else if (k.off) {   // two words of its own
             if (text == k.off || text == k.on) o.*k.u = text == k.on ? 1 : 0;
             else bad(k.ini, text, (std::string(k.off) + " or " + k.on).c_str());
         } else {

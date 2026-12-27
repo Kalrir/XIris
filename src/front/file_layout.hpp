@@ -15,6 +15,7 @@
 #include <cwctype>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace xi12::layout {
@@ -72,8 +73,18 @@ inline std::string trimmed(const std::string &s) {
     const size_t a = s.find_first_not_of(" \t\r\n");
     return a == std::string::npos ? std::string() : s.substr(a, s.find_last_not_of(" \t\r\n") - a + 1);
 }
-// Each "key = value" line's key and value to `take`, ';' and '#' starting a comment. A UTF-8 mark some editors put in front
-// is no part of the first line. False when the file is UTF-16 (Notepad's Unicode), which is not read; one that is not there
+// A line's key and value ("key = value", ';' and '#' starting a comment), both empty when it holds no setting. A UTF-8 mark
+// some editors put in front of the file is no part of its first line.
+constexpr char kUtf8Mark[] = "\xEF\xBB\xBF";
+inline std::pair<std::string, std::string> setting_in(const std::string &line, bool first) {
+    const std::string s = trimmed(first && !line.compare(0, 3, kUtf8Mark) ? line.substr(3) : line);
+    const size_t eq = s.find('=');
+    if (s.empty() || s[0] == ';' || s[0] == '#' || s[0] == '[' || eq == std::string::npos)
+        return {};
+    const std::string v = s.substr(eq + 1);
+    return {trimmed(s.substr(0, eq)), trimmed(v.substr(0, v.find_first_of(";#")))};
+}
+// Each setting's key and value to `take`. False when the file is UTF-16 (Notepad's Unicode), which is not read; one that is not there
 // holds nothing.
 template <class Take> bool read_settings(const std::wstring &path, Take take) {
     FILE *f = _wfopen(path.c_str(), L"r");
@@ -85,29 +96,30 @@ template <class Take> bool read_settings(const std::wstring &path, Take take) {
             fclose(f);
             return false;
         }
-        const std::string s = trimmed(first && !strncmp(line, "\xEF\xBB\xBF", 3) ? line + 3 : line);
-        if (s.empty() || s[0] == ';' || s[0] == '#' || s[0] == '[')
-            continue;
-        const size_t eq = s.find('=');
-        if (eq == std::string::npos)
-            continue;
-        const std::string v = s.substr(eq + 1);
-        take(trimmed(s.substr(0, eq)), trimmed(v.substr(0, v.find_first_of(";#"))));
+        const auto [key, v] = setting_in(line, first);
+        if (!key.empty())
+            take(key, v);
     }
     fclose(f);
     return true;
 }
-// A value read as a number, on and off (true, false, yes, no) as 1 and 0. False, and 0, for any other word.
-inline bool number_in(const std::string &v, int &out) {
+// The words every setting takes for on and off, large or small letters: "on" or "off" for one of them, else the value as it is.
+inline std::string plain_word(const std::string &v) {
     for (const char *on : {"on", "true", "yes"})
-        if (!_stricmp(v.c_str(), on)) {
-            out = 1;
-            return true;
-        }
-    out = atoi(v.c_str());
+        if (!_stricmp(v.c_str(), on))
+            return "on";
     for (const char *off : {"off", "false", "no"})
         if (!_stricmp(v.c_str(), off))
-            return true;
+            return "off";
+    return v;
+}
+// A value read as a number, the words for on and off as 1 and 0. False, and 0, for any other word. (Whoever reads a switch
+// in xiris.ini reads it here: the renderer's keys, the look's, the panel's box.)
+inline bool number_in(const std::string &v, int &out) {
+    const std::string word = plain_word(v);
+    out = word == "on" ? 1 : atoi(v.c_str());
+    if (word == "on" || word == "off")
+        return true;
     const size_t digit = !v.empty() && (v[0] == '-' || v[0] == '+') ? 1 : 0;
     return digit < v.size() && v[digit] >= '0' && v[digit] <= '9';
 }

@@ -449,11 +449,18 @@ int main() {
         // The values fit their buffer with room to spare (look_values' own; the add-on reads them with the state after).
         CHECK(look_values(look_start()).size() < 3000);
         ini = {{"native.rt_sun", "maybe"}, {"native.rt_lamps_strength", "9"}, {"native.dlss", "sideways"}, {"native.world_size", "500"},
-               {"native.vsync", "yes"}, {"native.look_helper", "toggle"}, {"native.rt_sun_rock", "on"}, {"native.upscaler", "xess"}};
+               {"native.vsync", "onn"}, {"native.look_helper", "toggle"}, {"native.rt_sun_rock", "on"}, {"native.upscaler", "xess"}};
         r = look_start();
         look_read_ini(r, get, complain);
         CHECK(r == look_start() && told.size() == 8);
-        CHECK(told[0].find("native.rt_sun = maybe not understood (off or on)") == 0);
+        CHECK(told[0].find("native.rt_sun = maybe not understood (off or on, 0 or 1)") == 0);
+        told.clear();
+        // The words for on and off, wherever a choice has them (every switch: the settings' table below).
+        ini = {{"native.look_helper", "No"}, {"native.dlss", "false"}, {"native.fps_limit", "OFF"}, {"native.framegen", "no"}, {"native.cutscene_speed", "Off"}};
+        r = look_start();
+        r.fps_limit = 60, r.framegen = 1, r.cutscene_speed = 3, r.dlss = DlssDlaa;
+        look_read_ini(r, get, complain);
+        CHECK(r.helper == HelperOff && r.dlss == DlssOff && r.fps_limit == 0 && r.framegen == 0 && r.cutscene_speed == 1 && told.empty());
     }
     {   // The motion picture is made only for what reads it: with Lighting Off, no upscaling and no Cel Shading, nothing does.
         LookOptions p{}; p.look = 1; p.motion = 1; p.dlss = DlssOff; p.sun = p.framegen = p.dlss5 = p.cel = 0; p.helper = HelperOff; p.view = ViewPicture;
@@ -1902,7 +1909,7 @@ int main() {
             if (k.ini) CHECK(inis.insert(k.ini).second);
             if (k.u || k.f) CHECK(members.insert(at_of(k)).second);
             CHECK(!(k.u && k.f) && (k.key || k.u || k.f));
-            CHECK(!k.off == !k.on && (!k.off || k.u) && (!k.whole_ini || k.off) && (!k.command || k.off || k.lo < k.hi));
+            CHECK(!k.off == !k.on && (!k.off || k.u) && (!k.command || k.off || k.lo < k.hi));
             std::vector<std::string> good, bad;   // values typed, and their own refused
             if (k.off) good = {k.on, k.off, "toggle"}, bad = {"maybe"};
             else if (k.lo < k.hi) {
@@ -1926,14 +1933,21 @@ int main() {
                 }
             }
             if (k.ini) {
-                for (const std::string &v : good) {
+                const auto read = [&](const std::string &text, uint32_t was, uint32_t is) {   // (a switch from `was`, so that a line passed over shows)
                     LookOptions o = start;
                     std::string said;
-                    if (v == "toggle") continue;   // (typed only)
-                    const std::string text = !k.whole_ini ? v : v == k.on ? "1" : "0";
+                    if (k.off) o.*k.u = was;
                     look_read_ini(o, [&](const char *key) { return key == std::string(k.ini) ? text : std::string(); },
                                   [&](const std::string &line) { said += line; });
-                    CHECK(said.empty() && (k.off ? o.*k.u == (v == k.on ? 1u : 0u) : o.*k.f == std::strtof(v.c_str(), nullptr)));
+                    const bool set = said.empty() && (k.off ? o.*k.u == is : o.*k.f == std::strtof(text.c_str(), nullptr));
+                    if (!set) std::printf("setting %s: \"%s = %s\" does not set it\n", name.c_str(), k.ini, text.c_str());
+                    return set;
+                };
+                for (const std::string &v : good)
+                    if (v != "toggle") CHECK(read(v, k.off && v == k.off, k.on && v == k.on));   // (toggle: typed only)
+                if (k.off && !std::strcmp(k.off, "off")) {   // on and off in every way the renderer's own reader takes them
+                    for (const char *on : {"on", "On", "TRUE", "yes", "1"}) CHECK(read(on, 0, 1));
+                    for (const char *off : {"off", "Off", "false", "NO", "0"}) CHECK(read(off, 1, 0));
                 }
                 LookOptions o = start;
                 std::string said;

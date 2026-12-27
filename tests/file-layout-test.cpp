@@ -187,6 +187,11 @@ int main() {
         CHECK(read() && got.empty());
         fs::remove(ini);
         CHECK(read() && got.empty());
+        // One line, as the panel's box reads it too; the mark counts on the first line only.
+        using Setting = std::pair<std::string, std::string>;
+        CHECK(setting_in(" native.vsync = on ; why\r\n", false) == Setting("native.vsync", "on") && setting_in("; a = b", true) == Setting());
+        CHECK(setting_in("\xEF\xBB\xBF" "a = b", true) == Setting("a", "b") && setting_in("\xEF\xBB\xBF" "a = b", false) != Setting("a", "b"));
+        CHECK(plain_word("Yes") == "on" && plain_word("FALSE") == "off" && plain_word("Quality") == "Quality" && plain_word("") == "");
         const auto number = [](const char *v) { int n = -99; return number_in(v, n) ? n : -1000 - n; };
         for (const char *on : {"1", "on", "On", "TRUE", "yes", "+1"}) CHECK(number(on) == 1);
         for (const char *off : {"0", "off", "False", "no"}) CHECK(number(off) == 0);

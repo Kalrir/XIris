@@ -3,6 +3,7 @@
 #include "../../rtworker/look_protocol.hpp"
 #include "panel_i18n.hpp"
 #include "../look_settings.hpp"
+#include "../../front/file_layout.hpp"
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -1282,22 +1283,8 @@ const std::vector<StartLine> &start_lines() {
     return list;
 }
 namespace {
-std::string trimmed(const std::string &s) {
-    const size_t a = s.find_first_not_of(" \t\r\n");
-    return a == std::string::npos ? std::string() : s.substr(a, s.find_last_not_of(" \t\r\n") + 1 - a);
-}
-// A line as the renderer reads it (host.cpp's load_config): its key and value, both empty when it holds no setting.
-// A UTF-8 mark some editors put in front of the file is no part of its first line.
-const char UTF8_MARK[] = "\xEF\xBB\xBF";
-std::pair<std::string, std::string> start_line(const std::string &line, bool first) {
-    const std::string s = trimmed(first && !line.compare(0, 3, UTF8_MARK) ? line.substr(3) : line);
-    const size_t eq = s.find('=');
-    if (s.empty() || s[0] == ';' || s[0] == '#' || s[0] == '[' || eq == std::string::npos) return {};
-    const std::string v = s.substr(eq + 1);
-    return { trimmed(s.substr(0, eq)), trimmed(v.substr(0, v.find_first_of(";#"))) };
-}
 bool takes(const StartLine &l, const std::string &v) {
-    if (l.takes == Takes::Switch) return v == "0" || v == "1";
+    if (int n = 0; l.takes == Takes::Switch) return layout::number_in(v, n) && (n == 0 || n == 1);
     if (l.takes == Takes::Version) return v == "auto" || (!v.empty() && v.size() < 16 && v.find_first_not_of("0123456789.") == std::string::npos);
     return !v.empty() && v.size() < 900;   // (the renderer reads lines of up to 1023 characters)
 }
@@ -1312,7 +1299,7 @@ template <class F> void each_line(const std::string &text, F f) {   // (each wit
 std::vector<std::pair<std::string, std::string>> start_lines_in(const std::string &text) {
     std::vector<std::pair<std::string, std::string>> out;
     each_line(text, [&](const std::string &line, bool first) {
-        const auto [key, v] = start_line(line, first);
+        const auto [key, v] = layout::setting_in(line, first);   // (as the renderer reads the file)
         for (const StartLine &l : start_lines()) {
             if (key != l.key) continue;
             out.erase(std::remove_if(out.begin(), out.end(), [&](const auto &o) { return o.first == l.key; }), out.end());
@@ -1324,11 +1311,11 @@ std::vector<std::pair<std::string, std::string>> start_lines_in(const std::strin
 std::string with_start_line(const std::string &ini, const std::string &key, const std::string &value) {
     std::string out;
     each_line(ini, [&](const std::string &line, bool first) {
-        if (start_line(line, first).first != key) out += line;
-        else if (first && !line.compare(0, 3, UTF8_MARK)) out = UTF8_MARK;   // (the mark is the file's, not the line's)
+        if (layout::setting_in(line, first).first != key) out += line;
+        else if (first && !line.compare(0, 3, layout::kUtf8Mark)) out = layout::kUtf8Mark;   // (the mark is the file's, not the line's)
     });
     if (value.empty()) return out;
-    if (!out.empty() && out != UTF8_MARK && out.back() != '\n') out += "\r\n";
+    if (!out.empty() && out != layout::kUtf8Mark && out.back() != '\n') out += "\r\n";
     return out + key + " = " + value + "\r\n";
 }
 std::string local_start(const std::string &key) { return key == "panel_size" ? "100" : key == "update_check" ? "1" : "0"; }
