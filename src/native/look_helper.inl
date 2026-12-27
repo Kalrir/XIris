@@ -282,6 +282,12 @@ float sun_fade_=1.f,sun_ray_[3]{},sun_ray_view_[3]{};
 float night_ambient_=1.f,night_moon_=1.f; int night_clock_=-1;
 float sun_tint_[3]{1.f,1.f,1.f};   // the living sky's colour on our sun's or moon's light (look_sun_frame), with night_moon_
 float sky_tint_[3]{1.f,1.f,1.f};   // ... and on the sky's own light, the ambient (look_sky_tint), with night_ambient_: 1
+// The game's own light again. Its characters take these factors at every lit draw, whether our light runs or not, so they go
+// back wherever it stops: before look_sun_frame sets them, and after a picture without it (look_frame_end).
+void night_clear() {
+    night_ambient_=night_moon_=1.f;
+    for (int i=0;i<3;++i) sun_tint_[i]=sky_tint_[i]=1.f;
+}
 float sky_seen_[3]{};   // the game's sky as a level floor takes it (sky_level_colour): this zone's last, through a frame without the dome
 bool sky_seen_ok_=false;
 bool moon_lit_=false;   // our light this frame the moon's
@@ -1343,7 +1349,7 @@ void look_lamps_frame(bool own,bool surface) {
             // The light whose schedule a lamp here follows by the rules above: the game's nearest within 4 units that is no
             // other lamp's, else the twin of the light they add for it; null: they give it none. (Looked up anew as the
             // lights are paired, twice a second at 60 frames a second, and once its light is gone.)
-            const bool look_up=flame_schedules_frame_!=lamp_pairing_frame_ || r_.frame%30==0;
+            const bool look_up=flame_schedules_frame_!=lamp_pairing_frame_ || picture_frame()%30==0;
             const auto schedule_of=[&](FlameLamp &l) {
                 auto light=l.scheduled ? zone_lights_.find(l.schedule) : zone_lights_.end();
                 if (look_up || !l.looked_up || (l.scheduled && light==zone_lights_.end())) {
@@ -1493,7 +1499,7 @@ void look_lamps_frame(bool own,bool surface) {
                     DirectX::XMFLOAT3 v; DirectX::XMStoreFloat3(&v,DirectX::XMVector3TransformCoord(DirectX::XMLoadFloat3(&f.at),view));
                     const float away=sqrtf(v.x*v.x+v.y*v.y+v.z*v.z);
                     const auto read=[&] { if (kind.read_frame!=r_.frame) { kind.read_frame=r_.frame; kind.reading=-1; kind.off_near=kind.far_on=kind.off_far=false; } };
-                    if (drawn.frame+2>r_.frame) {
+                    if (drawn_lately(drawn.frame,r_.frame,previous_picture_)) {
                         drawn.missed=0; drawn.seen_from=(std::max)(drawn.seen_from,away); kind.most=(std::max)(kind.most,drawn.now);
                         read();
                         if (away<=kNear) kind.reading=(std::max)(kind.reading,drawn.now);
@@ -1539,7 +1545,7 @@ void look_lamps_frame(bool own,bool surface) {
                         const float most=(std::max)(drawn.colour[0],(std::max)(drawn.colour[1],drawn.colour[2]));
                         // (however faint: a small flame's sheet is drawn at a hundredth of a lamp glow's level, Castle Oztroja's torches)
                         // Its first picture's colour; another's (the brightest) only in a frame without that one.
-                        if (drawn.frame+2>r_.frame && most>0 && (i==l.first || (!first_now && most>brightest))) {
+                        if (drawn_lately(drawn.frame,r_.frame,previous_picture_) && most>0 && (i==l.first || (!first_now && most>brightest))) {
                             brightest=most; first_now=i==l.first; for (int c=0;c<3;++c) now[c]=drawn.colour[c]/most;
                         }
                         if (kind!=flame_kinds_.end() && i==l.first && drawn.placed) {   // (what every copy of its kind shows: see FlameKind)
@@ -1918,7 +1924,7 @@ void look_lamps_frame(bool own,bool surface) {
                 const auto piece=scenery_->registry.objects.find(l.piece);
                 if (piece==scenery_->registry.objects.end() || piece->second.hidden) continue;
                 auto light=zone_lights_.find(l.light);
-                if (!l.looked_up || (r_.frame+k)%60==0) {   // (in turn: a few of them a frame)
+                if (!l.looked_up || (picture_frame()+k)%60==0) {   // (in turn: a few of them a frame)
                     l.looked_up=true; light=zone_lights_.end(); float least=60.f*60.f;
                     for (auto z=zone_lights_.begin();z!=zone_lights_.end();++z) if (z->second.scenery && z->second.lit)
                         if (const float d=d2(z->second.at,l.at); d<least) { least=d; light=z; }
@@ -1983,12 +1989,12 @@ void look_lamps_frame(bool own,bool surface) {
                 const GlowLight &glow=kGlows[g.kind];
                 const auto drawn=flame_drawn_.find(f.id);
                 if (drawn==flame_drawn_.end()) {   // (several pictures make one glow, and the game may draw only another of them: that one's, from then)
-                    if ((r_.frame+k)%30==0) for (size_t i=0;i<flames.size();++i)
+                    if ((picture_frame()+k)%30==0) for (size_t i=0;i<flames.size();++i)
                         if (flames[i].glow_kind==g.kind && d2(flames[i].at,f.at)<glow.apart*glow.apart && flame_drawn_.count(flames[i].id)) { g.flame=uint32_t(i); break; }
                     continue;
                 }
                 const FlameDrawn &d=drawn->second;
-                if (const float most=(std::max)(d.colour[0],(std::max)(d.colour[1],d.colour[2])); d.frame+2>r_.frame && most>0) {
+                if (const float most=(std::max)(d.colour[0],(std::max)(d.colour[1],d.colour[2])); drawn_lately(d.frame,r_.frame,previous_picture_) && most>0) {
                     const bool had=g.colour[0]+g.colour[1]+g.colour[2]>0;   // (eased: some pulse from colour to colour)
                     if (!had) log("native: lamps you see: glow: %s %.4s/%.4s at %.1f %.1f %.1f (its file: %.1f %.1f %.1f), colour %.2f %.2f %.2f",glow.name,
                         reinterpret_cast<const char *>(&f.shown),reinterpret_cast<const char *>(&f.folder),f.at.x+d.off[0],f.at.y+d.off[1],f.at.z+d.off[2],
@@ -1996,7 +2002,7 @@ void look_lamps_frame(bool own,bool surface) {
                     for (int i=0;i<3;++i) g.colour[i]=had ? g.colour[i]+(d.colour[i]/most-g.colour[i])*0.05f : d.colour[i]/most;
                 }
                 const DirectX::XMFLOAT3 own{f.at.x+d.off[0],f.at.y+d.off[1],f.at.z+d.off[2]};
-                if (!g.looked_up || (r_.frame+k)%30==0) {
+                if (!g.looked_up || (picture_frame()+k)%30==0) {
                     const float apart=(std::max)(glow.apart,3.f);
                     g.looked_up=true; g.covered=false;
                     for (size_t e=0;e<others && !g.covered;++e) g.covered=d2(nearest[e].point,own)<apart*apart;
@@ -3883,7 +3889,7 @@ bool look_sun_frame(const SceneRegistry &scene,const DirectX::XMFLOAT3 &eye,cons
 bool look_sun_frame(const SceneRegistry &scene,const DirectX::XMFLOAT3 &eye,const ZoneLight &light,UINT width,UINT height,
                     LookSunTargets &into,D3D12_CPU_DESCRIPTOR_HANDLE (&targets)[4]) {
     LookLink &link=r_.look_link;
-    sky_tint_[0]=sky_tint_[1]=sky_tint_[2]=1.f;   // (until look_sky_tint: none without our own light this frame)
+    night_clear();   // (until they are set below: none without our own light this frame)
     if (!look_used_.look || !look_used_.sun) {   // off: kept for an instant toggle, let go in another zone
         if (sun_assets_ && scene.epoch!=sun_epoch_) {
             sun_assets_.reset();
@@ -4196,7 +4202,7 @@ bool look_sun_frame(const SceneRegistry &scene,const DirectX::XMFLOAT3 &eye,cons
         if (scenery_ && (scenery_->registry.view_lists_missed[0] || scenery_->registry.view_lists_missed[1] || scenery_->registry.view_lists_missed[2])) {
             auto &missed=scenery_->registry.view_lists_missed;
             log("native: camera lists: %llu lookups since the last line found none at the eye: %llu took the game's own list, "
-                "%llu the last one found, %llu went without (every piece drawn and traced)",
+                "%llu the last one found (the rays only), %llu went without (every piece in range)",
                 static_cast<unsigned long long>(missed[0]+missed[1]+missed[2]),static_cast<unsigned long long>(missed[0]),
                 static_cast<unsigned long long>(missed[1]),static_cast<unsigned long long>(missed[2]));
             missed[0]=missed[1]=missed[2]=0;

@@ -179,6 +179,7 @@ bool look_copy_quad(D3DPRIMITIVETYPE type,UINT prims,UINT stride) const {
 // Called from DrawPrimitiveUP ahead of UI batching. Returns true when it drew the call itself.
 bool look_copy_draw(D3DPRIMITIVETYPE type,UINT prims,const void *data,UINT stride,HRESULT &result) {
     replay_flush();   // (spells' haze steps held: distort_replay.inl)
+    if (!backbuffer_) return false;   // (a Reset that failed: no window to make the picture for)
     if (!(final_copy_scope_ || after_final_copy_) || !look_copy_quad(type,prims,stride)) return false;
     Image *src=image_of(tex_[0]);
     const DWORD diffuse=reinterpret_cast<const DWORD *>(static_cast<const uint8_t *>(data)+16)[0];
@@ -232,7 +233,7 @@ bool cel_inputs(LookPasses::Outline &o, float share=0.f) {
     o.cel=look_used_.cel_shade; o.cel_bands=look_used_.cel_tones;
     o.has_kind=motion_kind_frame_==r_.frame && motion_.kind_picture(o.kind);   // which pixels are characters
     o.has_motion=o.has_kind && motion_.motion_picture(o.motion);   // (this frame's motion, made with the kinds)
-    o.fresh=motion_fresh_now_; o.share=share;
+    o.fresh=motion_fresh_now_; o.share=share; o.previous_picture=previous_picture_;
     const D3DMATRIX &p=motion_now_.projection;   // (this frame's camera, where it was captured: distances for the thinning)
     if (motion_now_.frame==r_.frame && motion_projection(p)) { o.depth_map[0]=p._43; o.depth_map[1]=p._34; o.depth_map[2]=p._33; }
     if (share>0.f) look_passes_.move_shapes(o);   // (failing that, the real frame's shapes)
@@ -260,11 +261,11 @@ bool make_window_image() {
     replay_flush();   // (spells' haze steps held: distort_replay.inl)
     const UINT w=rt_->width(), h=rt_->height();
     const Image *last=window_image_ ? &static_cast<Texture8 *>(window_image_.Get())->img : nullptr;
-    const bool repeat=window_repeat_frame_==r_.frame && window_frame_+1==r_.frame && last && last->width==w && last->height==h;
+    const bool repeat=window_repeat_frame_==r_.frame && window_frame_==previous_picture_ && last && last->width==w && last->height==h;
     if (!world_picture_ || !world_picture_->res || !distortion_texture(window_image_,w,h,D3DFMT_A8R8G8B8)) return false;
     window_frame_=r_.frame;
     if (repeat) {   // (an HDR world's light beside it too)
-        if (hdr_world_frame_+1==r_.frame) hdr_world_frame_=r_.frame;
+        if (hdr_world_frame_==previous_picture_) hdr_world_frame_=r_.frame;
         return window_image_ready_=true;
     }
     Image &out=static_cast<Texture8 *>(window_image_.Get())->img;
@@ -373,6 +374,7 @@ void look_route_names(const VertexDecl &decl) {
 // Once per frame, at the first name draw: the layer cleared, and the names depth filled from the world depth.
 bool begin_names_layer() {
     replay_flush();   // (spells' haze steps held: distort_replay.inl)
+    if (!backbuffer_) return false;   // (a Reset that failed)
     if (names_drawn_) return true;
     if (names_failed_) return false;
     const UINT w=backbuffer_->width(), h=backbuffer_->height();
@@ -447,6 +449,7 @@ Microsoft::WRL::ComPtr<IDirect3DTexture8> body_layer_;
 SceneryTarget body_target_{};
 bool body_drawn_=false;
 bool open_body_layer() {
+    if (!backbuffer_) return false;   // (a Reset that failed)
     if (body_drawn_) return true;
     const UINT w=backbuffer_->width(), h=backbuffer_->height();
     if (!distortion_texture(body_layer_,w,h,D3DFMT_A8R8G8B8)) return false;
@@ -594,6 +597,7 @@ void look_frame_end() {
     }
     motion_frame_end(want);
     look_used_=want;
+    if (!want.look || !want.sun || sun_light_frame_!=previous_picture_) night_clear();   // (our light is off, or the last picture had none)
     // The world picture's real size: the game's, the window's, or a share of the window (a minimised window keeps it).
     // A picture that stopped being the world picture or its depth goes back to the game's size.
     for (Image *img:std::vector<Image *>(world_group_))

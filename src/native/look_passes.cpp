@@ -849,7 +849,7 @@ bool LookPasses::lines(const Outline &o, UINT w, UINT h, const float *constants,
         !make(steady_[1], w, h, DXGI_FORMAT_R8_UNORM, false)) return false;
     const bool made = o.share > 0;
     // The history: the last real frame's (this frame's, for a made one), unless the motion starts afresh (a cut, a zone)
-    const bool history = !resized && o.has_motion && !o.fresh && steady_frame_ + (made ? 0 : 1) == r_->frame;
+    const bool history = !resized && o.has_motion && !o.fresh && steady_frame_ == (made ? r_->frame : o.previous_picture);
     if (!made) steady_frame_ = r_->frame;
     float c[kConstants];
     std::memcpy(c, constants, sizeof c);

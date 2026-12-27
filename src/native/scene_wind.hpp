@@ -21,13 +21,14 @@ public:
     bool active() const { return active_ == this; }
     bool initializes() const { return initialize_; }
     // The ordinary scene, once per frame: every loaded swaying piece of the current zone.
-    void prepare_scene(const ZoneLight &light);
+    // `previous_picture`: the frame the last picture was drawn in (game updates without one can lie between).
+    void prepare_scene(const ZoneLight &light, uint64_t previous_picture);
     void log_stats() const;
     // The true picture adds frames up: while it is held, no piece's sway advances (each keeps the pose it has).
     void hold(bool on) { hold_ = on; }
 
 private:
-    void prepare(uintptr_t renderer, const std::vector<uintptr_t> &placements);
+    void prepare(uintptr_t renderer, const std::vector<uintptr_t> &placements, uint64_t previous_picture);
     void build_groups();
     void advance_groups(uintptr_t renderer);
     static void __fastcall wind_at_draw(uintptr_t renderer, void *, uintptr_t placement);

@@ -874,7 +874,9 @@ uint32_t __fastcall test(void *self, void *, const float *rect, uint32_t z, uint
         log_stats("running");
     }
 
-    Entry &entry = entries[key];
+    Entry *asker = nullptr;
+    try { asker = &entries[key]; } catch (const std::bad_alloc &) { return game(); }   // (no memory left for a new asker: the game's own waited test)
+    Entry &entry = *asker;
     const bool continuing = entry.asked != UINT64_MAX && entry.asked + 1 == frame;
     // Characters (while tested every frame by us): the answer the unchanged game would show. In a frame where it tests
     // the character, the result of two frames before (the same phase of a camera that alternates between two places
@@ -1258,8 +1260,10 @@ bool install_screen_visibility(Device *device, unsigned next, bool every_frame) 
     }
     stock = reinterpret_cast<Query>(detour.trampoline);
     mode = next;
-    for (auto &s : slots)
+    for (auto &s : slots) {
         s = Slot{};
+        s.tests.reserve(slot_capacity);   // (all of them now: a test adds its own inside the game's readback)
+    }
     entries.clear();
     current = nullptr;
     active = nullptr;

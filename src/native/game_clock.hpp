@@ -28,6 +28,12 @@ struct RenderClock {
     void reset() { phase = 0; }
 };
 
+// Whether a mark a draw left is this picture's or the last one's. Frames are game updates: under a drawing limit several can
+// pass between two pictures, so the last picture's frame is given (Device::previous_picture_), never taken as frame - 1.
+constexpr bool drawn_lately(uint64_t mark, uint64_t frame, uint64_t previous_picture) {
+    return mark == frame || mark == previous_picture;
+}
+
 // The frame limit as the settings and the moment give it.
 struct FrameLimit {
     uint32_t setting = 1;      // native.fps_limit: 0 off, 1 the screen, 20 to 1000 that rate
@@ -52,12 +58,14 @@ struct FrameLimit {
         if (shown > 1 && vsync && !vr && refresh && (setting == 1 || !rate)) rate = refresh;
         // Skipped pictures have no blocking Present to pace the game under V-Sync.
         if (render_rate() && vsync && refresh) rate = rate ? (std::min)(rate, double(refresh)) : refresh;
-        if (!in_front && background) rate = rate ? (std::min)(rate, double(background)) : background;
         // Out of the world (title, character select, between zones) the game counts its waits for the servers in frames
         // (VanaCore: unlocked, FFXI-3001 three or four seconds after the map server's first packet). The timeout is kept to
         // the clock now (WaitClock); never unlimited there all the same.
         if (!in_world) rate = rate ? (std::min)(rate, 1000.0) : 1000.0;
-        return shown > 1 ? rate / shown : rate;
+        if (shown > 1) rate /= shown;
+        // Behind other windows: this one counts the game's updates, not what is shown, so it comes after the frames made.
+        if (!in_front && background) rate = rate ? (std::min)(rate, double(background)) : background;
+        return rate;
     }
 };
 

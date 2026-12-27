@@ -396,7 +396,7 @@ bool SceneRegistry::far_admits(const SceneObject &o,uint32_t list,const XMFLOAT3
     const auto &stand_in=stand_ins(list);
     return o.view_index>=stand_in.size() || !stand_in[o.view_index];
 }
-uint32_t SceneRegistry::camera_list(const XMFLOAT3 &eye) const {
+uint32_t SceneRegistry::camera_list(const XMFLOAT3 &eye,bool last_found) const {
     const auto &lists=view_grid.lists;
     if(const uint32_t list=scene_view_query(view_grid,eye).list) { view_list_found=lists[list-1].source; return list; }
     if(lists.empty()) return 0;
@@ -405,9 +405,14 @@ uint32_t SceneRegistry::camera_list(const XMFLOAT3 &eye) const {
         return 0;
     };
     if(const uint32_t game=index(view_native_list)) { ++view_lists_missed[0]; return game; }
-    if(const uint32_t kept=index(view_list_found)) { ++view_lists_missed[1]; return kept; }
+    if(const uint32_t kept=last_found?index(view_list_found):0) { ++view_lists_missed[1]; return kept; }
     ++view_lists_missed[2];
     return 0;
+}
+uint32_t SceneRegistry::picture_list(const XMFLOAT3 &eye,unsigned view) const {
+    if(!view_requested) return 0;
+    if(view<3 && !memcmp(&eye,view?&view_eye[view-1]:&view_main_eye,sizeof eye)) return view?view_eye_list[view-1]:view_main_list;
+    return camera_list(eye,false);
 }
 void SceneRegistry::clear() {
     empty_zone_since = 0;
@@ -930,7 +935,7 @@ void SceneRegistry::begin(const ZoneLight *light, uint64_t current_frame) {
             water_faces=view_grid.water.size(); water_first=water_faces ? view_grid.water.front().level : 0.f;
             if(water_read && water_faces) try {
                 water_making=std::async(std::launch::async,[faces=std::move(view_grid.water)]{ return water_map_build(faces); });
-            } catch(const std::system_error &) { log("native: water: no thread to make the zone's water map on: none this zone"); }
+            } catch(const std::exception &) { log("native: water: no thread to make the zone's water map on: none this zone"); }   // (std::async throws a runtime_error too)
             if(view_ready && !view_distance_only) {
                 if(!view_grid.water_known) log("native: water: the zone's water is not read (the collision objects are not laid out as the zone file's); the game's own stays");
                 else if(!water_read && water_faces) log("native: water: %zu water faces in this zone; their map is made with XIris's lighting on",water_faces);

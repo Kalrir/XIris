@@ -180,6 +180,7 @@ private:
     OwnedActorGpuOutput gpu_spare_;
     const ID3D12Resource *shown_buffer_=nullptr;
     uint64_t shown_frame_=UINT64_MAX;
+    uint64_t shown_picture_=UINT64_MAX;   // ... and as the motion counts (MotionSink::frame: pictures, not game updates)
     uint32_t entity_=0;
     UploadAlloc streams_{};
     UINT size_class_=0;

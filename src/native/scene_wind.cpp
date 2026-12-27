@@ -77,15 +77,17 @@ int __cdecl SceneWind::wind_seed() {
 
 void __fastcall SceneWind::wind_at_draw(uintptr_t renderer, void *, uintptr_t placement) {
     auto *s = active_;
-    if (s && s->frame_ == s->renderer_->frame && renderer == s->renderer_object_ &&
-        std::binary_search(s->prepared_.begin(), s->prepared_.end(), placement)) {
-        ++s->draw_skips_;
-        return;
+    if (s && renderer == s->renderer_object_ && std::binary_search(s->prepared_.begin(), s->prepared_.end(), placement)) {
+        if (s->hold_ || s->frame_ == s->renderer_->frame) {
+            ++s->draw_skips_;
+            return;
+        }
+        s->groups_.clear();   // advanced on its own, in an update without a picture: grouped anew at the next picture
     }
     reinterpret_cast<WindUpdate>(stock_wind_)(renderer, placement);
 }
 
-void SceneWind::prepare_scene(const ZoneLight &light) {
+void SceneWind::prepare_scene(const ZoneLight &light, uint64_t previous_picture) {
     if (active_ != this || !light.player) return;
     const auto pools = world_caster_pools(light.renderer, layout_);
     if (!scene_listed_ || scene_pools_ != pools) {
@@ -96,17 +98,17 @@ void SceneWind::prepare_scene(const ZoneLight &light) {
             if (rd<int16_t>(p + layout_.placement_alpha_mode) == 1) scene_placements_.push_back(p);
         }
     }
-    prepare(light.renderer, scene_placements_);
+    prepare(light.renderer, scene_placements_, previous_picture);
 }
 
-void SceneWind::prepare(uintptr_t renderer, const std::vector<uintptr_t> &placements) {
+void SceneWind::prepare(uintptr_t renderer, const std::vector<uintptr_t> &placements, uint64_t previous_picture) {
     if (frame_ == renderer_->frame && renderer_object_ == renderer)
         return;   // once per frame, whoever asks first
-    if (hold_ && !prepared_.empty() && frame_ + 1 == renderer_->frame && renderer_object_ == renderer) {
+    if (hold_ && !prepared_.empty() && frame_ == previous_picture && renderer_object_ == renderer) {
         frame_ = renderer_->frame;   // held (the true picture): the pieces stay prepared, none advances
         return;
     }
-    const bool reuse = grouping_ && !groups_.empty() && frame_ + 1 == renderer_->frame && renderer_object_ == renderer;
+    const bool reuse = grouping_ && !groups_.empty() && frame_ == previous_picture && renderer_object_ == renderer;
     frame_ = renderer_->frame;
     renderer_object_ = renderer;
     if (reuse) {

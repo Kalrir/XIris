@@ -712,6 +712,7 @@ namespace xi12::native
 		// of textures and buffers at once, 50 to 90 ms of Release calls in one frame of the game's thread: a long frame right
 		// after every zone change. (All of them Direct3D's own objects, which any thread may release.)
 		std::vector<IUnknown *> due;
+		try
 		{
 			std::lock_guard<std::mutex> lock(lists_mutex_);
 			while (!releases_.empty() && releases_.front().first <= done)
@@ -720,16 +721,29 @@ namespace xi12::native
 				releases_.pop_front();
 			}
 		}
+		catch (const std::bad_alloc &) {}   // (no memory left for more: the rest stays listed for the next time)
 		for (size_t i = 0; i < letting_go_.size();)
 			if (letting_go_[i].wait_for(std::chrono::seconds(0)) == std::future_status::ready)
 				letting_go_.erase(letting_go_.begin() + ptrdiff_t(i));
 			else
 				++i;
+		// With no memory or thread to be had (std::async then throws, and not always bad_alloc) the batch is released here. The
+		// room in the list first: a failure after the thread has started would release everything twice.
+		std::shared_ptr<std::vector<IUnknown *>> batch;
 		if (due.size() >= 32)
-			letting_go_.push_back(std::async(std::launch::async, [due = std::move(due)] { for (IUnknown *o : due) o->Release(); }));
-		else
-			for (IUnknown *o : due)
-				o->Release();
+			try
+			{
+				letting_go_.reserve(letting_go_.size() + 1);
+				batch = std::make_shared<std::vector<IUnknown *>>();
+				batch->swap(due);
+				letting_go_.push_back(std::async(std::launch::async, [batch] { for (IUnknown *o : *batch) o->Release(); }));
+			}
+			catch (const std::exception &)
+			{
+				if (batch) batch->swap(due);
+			}
+		for (IUnknown *o : due)   // (none where the thread has them)
+			o->Release();
 		std::lock_guard<std::mutex> arena_lock(arena_mutex_);
 		while (!arena_frees_.empty() && arena_frees_.front().first <= done)
 		{
@@ -1129,6 +1143,7 @@ namespace xi12::native
 			frame_end(false, false);
 			return;
 		}
+		if (display && !swap) swap_again();
 		ensure_open();
 		ID3D12Resource *target = nullptr;
 		if (display && swap && SUCCEEDED(swap->GetBuffer(swap->GetCurrentBackBufferIndex(), IID_PPV_ARGS(&target))) && target) {   // (none: a lost card)
@@ -1163,8 +1178,10 @@ namespace xi12::native
 		if (!display) { frame_end(true, false); return; }
 		// Not on a lost device either: an overlay hooked into Present would still send it work each frame, and the driver
 		// keeps that (about 450 KB a frame, issue 294).
-		const HRESULT hr = swap && !lost_ ? swap->Present(sync_interval, (sync_interval == 0 && tearing) ? DXGI_PRESENT_ALLOW_TEARING : 0)
-		                                  : DXGI_ERROR_DEVICE_REMOVED;   // (no swap chain: swap_onto could not make one)
+		// With no swap chain (swap_onto could not make one) the frame is not shown, and only the card's own word says it is lost.
+		const HRESULT hr = lost_ ? DXGI_ERROR_DEVICE_REMOVED
+		                 : swap ? swap->Present(sync_interval, (sync_interval == 0 && tearing) ? DXGI_PRESENT_ALLOW_TEARING : 0)
+		                        : dev->GetDeviceRemovedReason();
 		static int failures = 0;
 		if (FAILED(hr) && !lost_ && failures++ < 10)   // (a lost device is said once, in check_removed)
 			log("native: Present failed 0x%08X", hr);
@@ -1200,6 +1217,14 @@ namespace xi12::native
 	bool Renderer::resize(UINT w, UINT h)
 	{
 		wait_idle();
+		if (!swap && !lost_ && swap_desc_.Width)   // (none could be made yet: swap_again makes it at the new size)
+		{
+			swap_desc_.Width = width = w;
+			swap_desc_.Height = height = h;
+			swap_retry_ = 0;
+			log("native: swapchain: none yet; the next try is at %ux%u", w, h);
+			return true;
+		}
 		const HRESULT hr = swap ? swap->ResizeBuffers(3, w, h, hdr ? DXGI_FORMAT_R10G10B10A2_UNORM : DXGI_FORMAT_B8G8R8A8_UNORM,
 		                                              tearing ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0)
 		                        : DXGI_ERROR_DEVICE_REMOVED;
@@ -1214,35 +1239,62 @@ namespace xi12::native
 	bool Renderer::swap_onto(ID3D12CommandQueue *onto)
 	{
 		wait_idle();
-		if (!swap || !onto)
+		if (!onto || (!swap && (lost_ || !swap_desc_.Width)))
 			return false;
-		DXGI_SWAP_CHAIN_DESC1 sd{};
-		swap->GetDesc1(&sd);
-		swap->Release();   // (DXGI allows one swap chain a window: the old one goes first)
-		swap = nullptr;
+		ULONG held = 0;
+		if (swap) {
+			swap->GetDesc1(&swap_desc_);
+			held = swap->Release();   // (DXGI allows one swap chain a window: the old one goes first)
+			swap = nullptr;
+		}
+		const HRESULT hr = make_swap(onto);
+		const HRESULT back = FAILED(hr) && onto != queue ? make_swap(queue) : S_OK;   // back on our own queue, as it was
+		log("native: swapchain made again on %s -> 0x%08X%s; other programs' holds on the old one: %lu",
+			onto == queue ? "our own queue" : "frame generation's queue", hr,
+			FAILED(hr) ? (SUCCEEDED(back) && swap ? " (kept on our own queue)" : " (none yet: tried again at Present)") : "", held);
+		driver_keys::direct();   // (any driver file loaded since the first swapchain)
+		return SUCCEEDED(hr) && swap;
+	}
+
+	HRESULT Renderer::make_swap(ID3D12CommandQueue *onto)
+	{
 		IDXGIFactory2 *factory = nullptr;
 		HRESULT hr = CreateDXGIFactory1(IID_PPV_ARGS(&factory));
 		IDXGISwapChain1 *s1 = nullptr;
 		if (SUCCEEDED(hr))
-			hr = factory->CreateSwapChainForHwnd(onto, hwnd, &sd, nullptr, nullptr, &s1);
-		HRESULT back = S_OK;
-		if (FAILED(hr) && factory && onto != queue)   // back on our own queue, as it was
-			back = factory->CreateSwapChainForHwnd(queue, hwnd, &sd, nullptr, nullptr, &s1);
+			hr = factory->CreateSwapChainForHwnd(onto, hwnd, &swap_desc_, nullptr, nullptr, &s1);
 		if (s1) {
 			factory->MakeWindowAssociation(hwnd, DXGI_MWA_NO_ALT_ENTER | DXGI_MWA_NO_WINDOW_CHANGES);
 			s1->QueryInterface(IID_PPV_ARGS(&swap));
 			s1->Release();
-			if (hdr && FAILED(hdr_space())) {   // (the new swap chain keeps the format, not the colour space)
-				hdr = false;
-				swap->ResizeBuffers(3, width, height, DXGI_FORMAT_B8G8R8A8_UNORM, tearing ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0);
-				log("native: HDR: the remade swap chain refused HDR10; back to SDR");
+			swap_tries_ = 0;
+			if (swap && hdr && FAILED(hdr_space())) {   // (the new swap chain keeps the format, not the colour space)
+				// (buffers that stay 10-bit are still drawn as such: an 8-bit picture copied into them would lose the card)
+				hdr = FAILED(swap->ResizeBuffers(3, width, height, DXGI_FORMAT_B8G8R8A8_UNORM, tearing ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0));
+				log("native: HDR: the remade swap chain refused HDR10; %s", hdr ? "its buffers stay 10-bit" : "back to SDR");
 			}
 		}
 		if (factory)
 			factory->Release();
-		log("native: swapchain made again on %s -> 0x%08X%s", onto == queue ? "our own queue" : "frame generation's queue", hr,
-			FAILED(hr) ? (SUCCEEDED(back) && swap ? " (kept on our own queue)" : " (none: the device reports itself lost)") : "");
-		driver_keys::direct();   // (any driver file loaded since the first swapchain)
-		return SUCCEEDED(hr) && swap;
+		return hr;
+	}
+
+	// The window's swap chain could not be made (an overlay or a recorder can hold the old one a while; a window has only one).
+	// The graphics card is fine, so this is no lost device: the game runs on, and the picture is back once one can be made.
+	void Renderer::swap_again()
+	{
+		const uint64_t now = GetTickCount64();
+		if (lost_ || !swap_desc_.Width || now < swap_retry_ || FAILED(dev->GetDeviceRemovedReason()))
+			return;
+		swap_retry_ = now + 1000;
+		const unsigned tries = ++swap_tries_;
+		const HRESULT hr = make_swap(queue);
+		if (swap) {
+			log("native: the window has its picture again (tries: %u)", tries);
+			driver_keys::direct();
+		} else if (tries == 1 || tries % 60 == 0)
+			log("native: the window's picture could not be made again (0x%08X, tries: %u): it stands still while the game runs on. XIris tries "
+				"again every second. If it stays so, close programs that draw over the game or record it, or close the game with "
+				"/shutdown and start it again", hr, tries);
 	}
 }

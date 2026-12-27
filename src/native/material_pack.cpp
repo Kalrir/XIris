@@ -174,7 +174,7 @@ void MaterialReader::ask(uint64_t key, std::wstring path) {
         stop_ = false;
         try {
             thread_ = std::thread([this] { run(); });
-        } catch (const std::system_error &) {   // (no thread to be had: read here, in the frame, as before)
+        } catch (const std::exception &) {   // (no thread to be had: read here, in the frame, as before)
             read_.push_back(read({key, std::move(path)}));
             return;
         }
@@ -203,7 +203,7 @@ void MaterialReader::run() {
         lock.unlock();
         Read r = read(a);
         lock.lock();
-        read_.push_back(std::move(r));
+        try { read_.push_back(std::move(r)); } catch (const std::bad_alloc &) {}   // (no memory left: that texture stays without its maps)
     }
 }
 

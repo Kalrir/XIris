@@ -9,8 +9,19 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <new>
 #include <vector>
 using namespace xi12::native;
+// `fail_at`: that many `new` from now, one is refused; `refuse_all`: every one is, as in a 32-bit game with no memory left.
+unsigned fail_at = 0;
+bool refuse_all = false;
+void *operator new(size_t size) {
+    if (refuse_all || (fail_at && !--fail_at)) throw std::bad_alloc();
+    if (void *p = std::malloc(size ? size : 1)) return p;
+    throw std::bad_alloc();
+}
+void operator delete(void *p) noexcept { std::free(p); }
+void operator delete(void *p, size_t) noexcept { std::free(p); }
 unsigned checks = 0;
 #define CHECK(x) do { ++checks; if (!(x)) { std::printf("FAIL line %d: %s\n", __LINE__, #x); std::exit(1); } } while (0)
 
@@ -266,6 +277,47 @@ void ledger_tests() {
         bool ordered = true;
         for (size_t i = 1; i < s.cast_.size(); ++i) ordered = ordered && in[s.cast_[i - 1].body].distance < in[s.cast_[i].body].distance;
         CHECK(ordered);
+    }
+    {   // No memory left: blocks go in and out of a pool that is made without asking for any, and the pool comes back whole.
+        SunBodyBlocks b(kSunBodyPoolBytes, kSunBodyBlockBytes);
+        std::vector<uint32_t> at(kSunBodyPoolBytes / kSunBodyBlockBytes);
+        refuse_all = true;
+        for (uint32_t &a : at) a = b.alloc(kSunBodyBlockBytes);
+        const uint32_t full = b.used(), more = b.alloc(1);
+        for (size_t i = 0; i < at.size(); i += 2) b.free(at[i]);
+        for (size_t i = 1; i < at.size(); i += 2) b.free(at[i]);
+        const uint32_t whole = b.alloc(kSunBodyPoolBytes);
+        refuse_all = false;
+        CHECK(full == kSunBodyPoolBytes && more == none && whole == 0);
+    }
+    {   // A frame refused memory at each of its allocations in turn, then forgotten as SunBodyPool::frame does (with still no
+        // memory): nothing is taken as copied that was not, and the next frame makes and copies every body anew.
+        unsigned refused = 0;
+        for (unsigned n = 1;; ++n) {
+            SunBodyLedger l;
+            l.reset(1u << 20, 16u << 10);
+            Sink s;
+            s.counts = {300, 600, 900};
+            std::vector<SunBodyIn> in = {body(1, 1, object(), object()), body(2, 2, object(), object())};
+            l.frame(1, in, s);
+            in[0].deformation = object();
+            in.push_back(body(3, 3, object(), object()));
+            s.clear();
+            bool thrown = false;
+            fail_at = n;
+            try { l.frame(2, in, s); } catch (const std::bad_alloc &) { thrown = true; }
+            fail_at = 0;
+            if (!thrown) break;
+            ++refused;
+            refuse_all = true;
+            l.forget();
+            refuse_all = false;
+            CHECK(l.records() == 0 && l.used() == 0);
+            s.clear();
+            l.frame(3, in, s);
+            CHECK(s.cast_.size() == 3 && s.made.size() == 3 && s.copied.size() == 3 && apart(s, 16u << 10, 16u << 10));
+        }
+        CHECK(refused > 0);
     }
 }
 }
