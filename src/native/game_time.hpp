@@ -30,7 +30,7 @@ public:
     // the local player's entity index (-1 not known) and `entity` its entity (0 not known); `cutscene`: how much faster
     // cutscenes play (1 normal, to 6). Smooth motion is always on (its routines whole 60ths only while another tool holds the
     // rate).
-    void frame(FrameLimit limit, HWND window, long player, uintptr_t entity, uint32_t cutscene);
+    void frame(FrameLimit limit, HWND window, long player, uintptr_t entity, uint32_t cutscene, bool wall_snap = false);
     // Why the game's own timing holds (for the panel), or nullptr while XIris's does.
     const char *why() const;
     // The interval the limit held the last frame to, seconds (0: no limit of ours): frame generation spaces its frames by it.

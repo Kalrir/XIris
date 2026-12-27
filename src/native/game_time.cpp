@@ -272,7 +272,7 @@ void GameTime::wait(double per_second, bool precise) {
     deadline_ = next;
 }
 
-void GameTime::frame(FrameLimit limit, HWND window, long player, uintptr_t entity, uint32_t cutscene) {
+void GameTime::frame(FrameLimit limit, HWND window, long player, uintptr_t entity, uint32_t cutscene, bool wall_snap) {
     if (!started_) return;
     // The PlayOnline viewer's own device can draw on after the game has ended and its code is gone: asked every frame, as the
     // reads below would end the viewer in the first one.
@@ -322,7 +322,7 @@ void GameTime::frame(FrameLimit limit, HWND window, long player, uintptr_t entit
     last_ = now;
     draw_ = render_.due(other_tool_ ? 0 : limit.render_rate(), seconds, limit.in_front);
     const double whole = step_.next(seconds, other_tool_ ? 1 : cutscene_speed(entity, cutscene, limit.in_world));
-    smooth_frame(step_.smooth, whole, step_.carry_before, step_.real, !other_tool_, player);
+    smooth_frame(step_.smooth, whole, step_.carry_before, step_.real, !other_tool_, player, wall_snap && !other_tool_);
     g_move_block[kMoveTicks] = float(smooth_move_real() ? step_.real : whole);   // (your own movement: never sped up)
     if (other_tool_) return;
     waits_.frame(wait_sites_, sites_.app_slot, seconds);

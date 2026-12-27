@@ -844,7 +844,7 @@ namespace xi12::native
 				const uintptr_t entity = environment_installed_ ? environment_.local_entity(&index) : 0;
 				if (entity) player = long(index);
 				limit.in_world = environment_installed_ && environment_.in_world(entity);
-				game_time_.frame(limit, r_.hwnd, player, entity, look_.cutscene_speed);
+				game_time_.frame(limit, r_.hwnd, player, entity, look_.cutscene_speed, look_.camera_antijitter != 0);
 				return D3DERR_DEVICELOST;
 			}
 			replay_flush();   // (spells' haze steps held: distort_replay.inl)
@@ -1112,7 +1112,7 @@ namespace xi12::native
 #endif
 			}
 			if (reflex_on_) nvidia_frame_start(r_.dev);   // (Reflex's wait, once a frame, before the next frame starts)
-			game_time_.frame(frame_limit, r_.hwnd, frame_player, frame_entity, look_.cutscene_speed);   // the limit's wait, then the next frame's tick
+			game_time_.frame(frame_limit, r_.hwnd, frame_player, frame_entity, look_.cutscene_speed, look_.camera_antijitter != 0);   // the limit's wait, then the next frame's tick
 			render_skip_tick(this, game_time_.draw_frame(), world_picture_ != nullptr);
 			if (scenery_) scenery_->registry.defer_actor_assets = !game_time_.draw_frame();
 #ifdef XI12_SCENE_DEBUG

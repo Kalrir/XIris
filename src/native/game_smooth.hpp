@@ -18,7 +18,7 @@ unsigned smooth_find(ClientText text, const uintptr_t (&ticks)[2], unsigned &pre
 // Once a frame, before the game's next frame: this frame's step (`s` in 60ths, a cutscene's speed-up in it; `whole` and the
 // carry before it; `real`, the step without the speed-up, which the game's per-frame clocks follow), whether smooth motion is
 // on, and `player`, the local player's entity index (-1 not known).
-void smooth_frame(double s, double whole, double carry_before, double real, bool on, long player);
+void smooth_frame(double s, double whole, double carry_before, double real, bool on, long player, bool wall_snap = false);
 // What a reader of the tick gets, by its return address (`esi`: its ESI, which some routines' answers depend on).
 float __cdecl smooth_tick(uintptr_t ret, uintptr_t esi);
 // The game's calls of the tick function at `tick` go to `entry` from now on (game_time.cpp's jump after it, the function left

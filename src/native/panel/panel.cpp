@@ -796,7 +796,7 @@ bool chat_setting(const std::string &words) {
     const int n = std::sscanf(words.c_str(), "%15s %15s %1s", a, b, extra);
     const std::string name = n == 2 ? a : n == 1 ? "graphics" : "", word = n == 2 ? b : a;
     static const std::unordered_map<std::string, std::string> switches = { { "graphics", "look" }, { "cel", "cel" }, { "pt", "traced" }, { "hdr", "hdr" },
-        { "ambient", "ambient" } };
+        { "ambient", "ambient" }, { "antijitter", "camera_antijitter" } };
     if (const auto s = switches.find(name); s != switches.end() && (word == "on" || word == "off")) {
         if (name == "pt" && word == "on") set("lighting", "3");
         else if (name == "pt" && owned("lighting")) { if (lighting(values) == 3) set("lighting", "2"); }   // (the zone's: one choice)
