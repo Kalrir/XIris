@@ -74,7 +74,7 @@ public:
     // Where the game has too few lights, a file met by one of its pictures that reads whole and holds it confirms it too.
     bool flames_confirmed() const { return (setup_checked_>=3 || borne_out_) && setup_checked_>=setup_odd_; }
     const std::vector<LampFlame> &flames() const { static const std::vector<LampFlame> none; return flames_confirmed() ? flames_ : none; }
-    uint32_t flames_version() const { return flames_version_; }   // steps whenever the list, or a flame's `ran`, changes
+    uint32_t flames_version() const { return flames_version_; }   // steps whenever the list or what a flame is changes (not its `ran`, which is read live: nothing worked out from the list goes by it)
     unsigned flames_checked() const { return setup_checked_; }
     unsigned flames_odd() const { return setup_odd_; }
     unsigned files() const { return unsigned(files_.size()); }
@@ -121,6 +121,9 @@ public:
     // The listed flame a generator the game ran is (its index in flames(); -1: none, or not met yet). Lists nothing.
     static int32_t flame_of(uintptr_t generator);
 private:
+#ifdef XI12_SCENE_DEBUG
+    friend struct LampRegistryTest;   // (tests/scene-registry-test.cpp)
+#endif
     static inline int32_t running_flame_=-1;
     struct Bound { uint32_t key=0; unsigned sources=0; uint8_t pools=0; LampSource source{}; D3DLIGHT8 light{}; bool ready=false; };
     Renderer *renderer_=nullptr;

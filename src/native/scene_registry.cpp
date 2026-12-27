@@ -297,8 +297,8 @@ const char *SceneRegistry::init_actors(ClientText text) {
 }
 namespace {
 // A solid piece of the camera lists' pool with its bounds known: one the stand-in rule looks at.
-bool listed_solid(const SceneObject &o, size_t places) {
-    return owned_scenery_geometry(o) && !switched_off(o) && o.alpha_mode != 1 && o.view_pool == 0 && o.view_index < places && o.world_bounds_any;
+template<class Piece> bool listed_solid(const Piece &o, size_t places) {
+    return o.owned && !switched_off(o) && o.alpha_mode != 1 && o.view_pool == 0 && o.view_index < places && o.world_bounds_any;
 }
 // The share of the smaller box that the two boxes have in common (each padded by 0.025 a side, so a flat piece has a volume).
 float shared_share(const CasterBounds &a, const CasterBounds &b) {
@@ -384,12 +384,38 @@ const std::vector<uint8_t> &SceneRegistry::stand_ins(uint32_t list) const {
     if(stand_in_frame_!=frame || stand_in_epoch_!=epoch || stand_in_list_!=list) {
         stand_in_frame_=frame;
         size_t pieces=0;
-        for(const auto &[identity,o]:objects) pieces+=listed_solid(o,view_grid.lists[0].members.size());
+        for(const auto &p:scenery_pieces()) pieces+=listed_solid(p,view_grid.lists[0].members.size());
         if(stand_in_epoch_!=epoch || stand_in_list_!=list || stand_in_pieces_!=pieces) find_stand_ins(list,pieces);
     }
     return stand_in_;
 }
-bool SceneRegistry::far_admits(const SceneObject &o,uint32_t list,const XMFLOAT3 &eye) const {
+const std::vector<ScenePiece> &SceneRegistry::scenery_pieces() const {
+    const auto copy=[](ScenePiece &p,const SceneObject &o) {
+        p.object=&o; for(unsigned i=0;i<3;++i) p.lods[i]=o.lods[i].get();
+        p.area_input=o.area_input; p.producer=o.producer; p.origin=o.origin; p.view_origin=o.view_origin;
+        p.lod_distance[0]=o.lod_distance[0]; p.lod_distance[1]=o.lod_distance[1];
+        p.view_distance_squared=o.view_distance_squared; p.wind_phase=o.wind_phase; p.view_pool=o.view_pool; p.view_index=o.view_index;
+        p.family=o.family; p.admission=o.admission; p.alpha_mode=o.alpha_mode; p.view_own_distance=o.view_own_distance;
+        p.reverse_cull=o.reverse_cull; p.owned=o.owned; p.world_bounds_any=o.world_bounds_any; p.dynamic=o.dynamic;
+    };
+    // (Every record made or removed, characters' too: one can change the order the others are walked in.)
+    const std::array<uint64_t,7> from{epoch,full_passes,still_reads,next_generation,retirements,resets,objects.size()};
+    if(!pieces_version_ || pieces_from_!=from) {
+        pieces_.clear(); pieces_dynamic_.clear();
+        for(const auto &[identity,o]:objects) {
+            if(o.family==SceneFamily::Actor || (!o.owned && !o.dynamic)) continue;
+            if(o.dynamic) pieces_dynamic_.push_back(uint32_t(pieces_.size()));
+            copy(pieces_.emplace_back(),o);
+        }
+        static uint64_t versions=0;   // (one count for every registry)
+        pieces_from_=from; pieces_version_=++versions; pieces_snapshot_=snapshot;
+    } else if(pieces_snapshot_!=snapshot) {
+        for(const auto i:pieces_dynamic_) copy(pieces_[i],*pieces_[i].object);
+        pieces_snapshot_=snapshot;
+    }
+    return pieces_;
+}
+template<class Piece> bool SceneRegistry::far_admits(const Piece &o,uint32_t list,const XMFLOAT3 &eye) const {
     if(far_distance<=kFarNear || o.view_pool!=0 || o.admission==SceneryAdmission::Fixed || switched_off(o)) return false;
     const float x=eye.x-o.view_origin.x,y=eye.y-o.view_origin.y,z=eye.z-o.view_origin.z,d=x*x+y*y+z*z;
     if(d<=kFarNear*kFarNear || d>far_distance*far_distance) return false;
@@ -476,7 +502,11 @@ void SceneRegistry::observe_lamp_slots(uintptr_t p) {
     }
     o.observed_frame=frame;
 }
-bool SceneRegistry::view_admits(const SceneObject &o,uint32_t list,const XMFLOAT3 &eye) const {
+static const SceneObject &object_of(const SceneObject &o) { return o; }
+static const SceneObject &object_of(const ScenePiece &p) { return *p.object; }
+bool SceneRegistry::view_admits(const SceneObject &o,uint32_t list,const XMFLOAT3 &eye) const { return admits(o,list,eye); }
+bool SceneRegistry::view_admits(const ScenePiece &p,uint32_t list,const XMFLOAT3 &eye) const { return admits(p,list,eye); }
+template<class Piece> bool SceneRegistry::admits(const Piece &o,uint32_t list,const XMFLOAT3 &eye) const {
     if(!view_requested || o.view_pool==UINT32_MAX) return true;
     if(o.admission==SceneryAdmission::Fixed) {
         // The game's fixed-list (door/lever) routine has no camera list and keeps the smaller of the general limit
@@ -488,8 +518,8 @@ bool SceneRegistry::view_admits(const SceneObject &o,uint32_t list,const XMFLOAT
     const bool listed=o.view_pool==0 && view_has_lists && list;
     if(scene_view_admits(view_grid,listed?list:0,o.view_index,o.view_own_distance,o.view_distance_squared,view_distance_scale,
         view_general_distance,eye,o.view_origin)) return true;
-    if(listed && lamp_pieces && lamp_piece_live(o) && scene_view_admits(view_grid,0,o.view_index,o.view_own_distance,
-        o.view_distance_squared,view_distance_scale,view_general_distance,eye,o.view_origin)) return true;
+    if(listed && lamp_pieces && scene_view_admits(view_grid,0,o.view_index,o.view_own_distance,
+        o.view_distance_squared,view_distance_scale,view_general_distance,eye,o.view_origin) && lamp_piece_live(object_of(o))) return true;
     return far_admits(o,listed?list:0,eye);
 }
 uint64_t lamp_glass_surfaces(const std::vector<std::vector<XMFLOAT3>> &surfaces,const std::vector<XMFLOAT3> &lamps) {
@@ -628,7 +658,7 @@ void SceneRegistry::lamp_places_fresh() const {
     const auto &flames=lamps->flames();
     if(lamp_places_version==lamps->flames_version() && lamp_places_size==flames.size()) return;   // (the list shows only once confirmed)
     lamp_places_version=lamps->flames_version();
-    // A new version is mostly a lamp run for the first time: the places are the same, and what was found from them stands.
+    // A new version can hold the same places (a name or a kind learned): what was found from them stands.
     uint64_t hash=1469598103934665603ull;
     for(const auto &f:flames) for(const float v:{f.at.x,f.at.y,f.at.z}) { uint32_t bits; memcpy(&bits,&v,4); hash=(hash^bits)*1099511628211ull; }
     if(hash==lamp_places_hash && lamp_places_size==flames.size()) return;
@@ -706,12 +736,14 @@ bool SceneRegistry::lamp_piece_live(const SceneObject &o) const {
     }
     return o.lamp_flame>=0 && size_t(o.lamp_flame)<flames.size() && flames[size_t(o.lamp_flame)].seen_frame+2>=frame;
 }
-bool SceneRegistry::view_admits_distance(const SceneObject &o,const XMFLOAT3 &eye,float &limit) const {
+bool SceneRegistry::view_admits_distance(const SceneObject &o,const XMFLOAT3 &eye,float &limit) const { return admits_distance(o,eye,limit); }
+bool SceneRegistry::view_admits_distance(const ScenePiece &p,const XMFLOAT3 &eye,float &limit) const { return admits_distance(p,eye,limit); }
+template<class Piece> bool SceneRegistry::admits_distance(const Piece &o,const XMFLOAT3 &eye,float &limit) const {
     limit=FLT_MAX;
     if(!view_requested || o.view_pool==UINT32_MAX) return true;
     const float own=o.view_distance_squared*view_distance_scale;   // as view_admits and scene_view_admits weigh it
     limit=o.view_own_distance && (o.admission!=SceneryAdmission::Fixed || own<view_general_distance)?own:view_general_distance;
-    return view_admits(o,0,eye);
+    return admits(o,0,eye);
 }
 void SceneRegistry::record_view_selection(const SceneObject &o,unsigned view) const {
     if(!view_requested || !view_ready || view>2 || o.view_pool>=pools.size()) return;
@@ -1412,7 +1444,9 @@ float SceneRegistry::view_radius() const {
     const float squared = (std::max)(view_general_distance, max_own_distance * view_distance_scale);
     return std::isfinite(squared) && squared >= 0 ? (std::max)(std::sqrt(squared), far_distance) : FLT_MAX;
 }
-float SceneRegistry::wind_phase(const SceneObject &o) const {
+float SceneRegistry::wind_phase(const SceneObject &o) const { return phase_of(o); }
+float SceneRegistry::wind_phase(const ScenePiece &p) const { return phase_of(p); }
+template<class Piece> float SceneRegistry::phase_of(const Piece &o) const {
     // The wind updater advances every swaying piece's phase each frame before any view draws: read it where drawn.
     return o.family == SceneFamily::Wind && o.producer && layout.cutout.placement_phase ? rd<float>(o.producer + layout.cutout.placement_phase) : o.wind_phase;
 }
@@ -1486,7 +1520,9 @@ void SceneRegistry::resolve_lights(SceneObject &o, uintptr_t p) {
     }
 }
 SceneObject &SceneRegistry::read_placement(SceneFamily family, uintptr_t p) {
-    auto &o = touch(family, p); o.hidden = false; o.dynamic = false;
+    auto &o = touch(family, p); o.hidden = false;
+    if (!o.dynamic) ++still_reads;
+    o.dynamic = false;
     o.admission = family == SceneFamily::Fixed ? SceneryAdmission::Fixed : SceneryAdmission::Ordinary;
     auto world = rd<XMFLOAT4X4>(p + layout.placement_world);
     // A moving-zone piece: the game's scenery routine draws it with placement x moving transform (and tests its

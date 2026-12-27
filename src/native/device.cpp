@@ -2151,10 +2151,10 @@ namespace xi12::native
 		}
 		// Every original scenery piece the game draws passes through one of these two routines: the scenery-instance
 		// routine (ordinary pieces; parent = moving-zone transform) or the fixed-list routine (door and lever leaves).
-		static void __fastcall scenery_instance(uintptr_t renderer,void *,uintptr_t table,uintptr_t placement,int parent) {
+		__declspec(noinline) static void __fastcall scenery_instance(uintptr_t renderer,void *,uintptr_t table,uintptr_t placement,int parent) {
 			original_instance<false>(renderer,table,placement,parent,uintptr_t(_ReturnAddress()));
 		}
-		static void __fastcall fixed_instance(uintptr_t renderer,void *,uintptr_t table,uintptr_t placement) {
+		__declspec(noinline) static void __fastcall fixed_instance(uintptr_t renderer,void *,uintptr_t table,uintptr_t placement) {
 			original_instance<true>(renderer,table,placement,0,uintptr_t(_ReturnAddress()));
 		}
 		static void __fastcall rigid_model_instance(uintptr_t renderer,void *,uintptr_t placement,uintptr_t extra) {
@@ -7082,7 +7082,7 @@ namespace xi12::native
 	}
 	void look_forget_image(Device *d, Image *image) { d->look_forget(image); }
 	MotionSink *motion_sink(Device *d) { return d->motion_sink_now(); }
-	bool motion_keeps_previous(Device *d) { return d->motion_on(); }
+	bool motion_keeps_previous(Device *d) { return d->motion_on() && d->motion_read(); }
 	void motion_forget(Device *d, const void *owner) { d->motion_sink_.forget(owner); }
 #ifdef XI12_SCENE_DEBUG
 	void dump_lock(Device *d, const Image *image, UINT sub, const RECT *rc, DWORD flags) { d->dump_lock(image, sub, rc, flags); }

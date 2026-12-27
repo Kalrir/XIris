@@ -180,9 +180,25 @@ inline bool owned_scenery_geometry(const SceneObject &object) { return object.ow
 // Switched off by its zone: its own draw distance is 1, so the game never shows it (Ru'Aun Gardens' islands keep blue
 // untextured shells a hair over their rock; nearly all the others are collision walls without a model). In no ray and
 // never brought in from afar. (Read squared. 0 is no limit of its own; 5 is a real one, Beadeaux [S]'s bed covers.)
-inline bool switched_off(const SceneObject &object) {
+template<class Piece> bool switched_off(const Piece &object) {   // (a SceneObject or a ScenePiece)
     return object.view_own_distance && object.view_distance_squared > 0 && object.view_distance_squared <= 1;
 }
+// What choosing the sun's casters asks of a scenery piece, side by side (SceneRegistry::scenery_pieces): a SceneObject is
+// large, and visiting each of a zone's thousands every frame is mostly waiting for memory. Copies of the object's
+// fields of the same names, so the rules written for the one read the other.
+struct ScenePiece {
+    const SceneObject *object = nullptr;
+    std::array<const SceneryAsset *, 3> lods{};
+    const SceneryInputs *area_input = nullptr;   // (its light is read every frame; the record stays in place)
+    uintptr_t producer = 0;
+    DirectX::XMFLOAT3 origin{}, view_origin{};
+    float lod_distance[2]{}, view_distance_squared = 0, wind_phase = 0;
+    uint32_t view_pool = UINT32_MAX, view_index = 0;
+    SceneFamily family = SceneFamily::Scenery;
+    SceneryAdmission admission = SceneryAdmission::NotScenery;
+    int16_t alpha_mode = 0;
+    bool view_own_distance = false, reverse_cull = false, owned = false, world_bounds_any = false, dynamic = false;
+};
 // The game's placement state pass, found in the loaded client. It rewrites every placement's state when a zone or a
 // building interior (sub-area) loads: drawn, keyed group member (doors, lifts: drawn by the fixed list), or stand-in
 // hidden while its interior is loaded. A second routine flips the state of pieces carrying one marker sub-area id
@@ -377,7 +393,7 @@ struct SceneRegistry {
     float sun_reach=0;   // Distant Lighting off: no cut-out farther than this from the eye casts the sun's shadow (rt_assets.cpp; 0: no limit)
     bool far_fog=true;   // false (Distant Fog off): the game's whole fog stretched out to far_distance (scenery_renderer.cpp)
     static constexpr float kFarNear=100;
-    bool far_admits(const SceneObject &object, uint32_t list, const DirectX::XMFLOAT3 &eye) const;
+    template<class Piece> bool far_admits(const Piece &object, uint32_t list, const DirectX::XMFLOAT3 &eye) const;
     // The zone's stand-ins for camera list `list` (find_stand_ins), by placement: 1 for a plainer piece the game draws only
     // from far parts of the zone, in place of detailed ones listed here. Empty with no list. Found again when the list,
     // the zone or the count of pieces with their bounds changes (counted once a frame); the rays and far pieces leave them out.
@@ -491,6 +507,7 @@ struct SceneRegistry {
     // The CPU shape copy of each placement's model (SceneObject::geometry): read by the inspection view and dumps only.
     bool caster_copies = true;
     uint64_t resets = 0, retirements = 0, actor_reloads = 0;
+    uint64_t still_reads = 0;   // +1 each time a piece not re-read every frame is read (a new one too)
     uint32_t position_slot = 0;
     bool in_world = false, roster_ready = false;
     uint64_t empty_zone_since = 0;   // (GetTickCount64) the game in a zone with none of its scenery loaded; 0: not
@@ -512,11 +529,17 @@ struct SceneRegistry {
     mutable DirectX::XMFLOAT4X4 view_clip[3]{};
     mutable bool view_clip_ready[3]{};
     float wind_phase(const SceneObject &object) const;
+    float wind_phase(const ScenePiece &piece) const;
+    // Every scenery piece that is ours or can become ours without a full pass, in the order of `objects`. A piece the game
+    // does not re-read every frame changes only where it is read or goes, and the list is then made anew; the others
+    // (doors, lifts, ships) are copied from their objects again at each snapshot.
+    const std::vector<ScenePiece> &scenery_pieces() const;
+    uint64_t scenery_pieces_version() const { return pieces_version_; }   // a new one, never used before, each time it is made
     // The detail level a piece is drawn with from `eye` (an index into SceneObject::lods): the game's distance rule, or,
     // with full detail on, the most detailed model at every distance it is drawn (the game's own path gets the same
     // change in its code; see Device::set_scenery_detail). Every view, lamp and the sun's casters choose through here.
     bool full_detail = false;
-    unsigned lod(const SceneObject &object, const DirectX::XMFLOAT3 &eye) const {
+    template<class Piece> unsigned lod(const Piece &object, const DirectX::XMFLOAT3 &eye) const {
         const auto band = scenery_lod(object.lod_distance, eye, object.origin);
         return full_detail && band < 3 ? 2 : band;
     }
@@ -601,6 +624,7 @@ struct SceneRegistry {
     uint32_t drawn_count() const { return scenery_layout.drawn_counter ? *reinterpret_cast<const uint32_t *>(renderer+scenery_layout.drawn_counter) : 0; }
     void observe_lamp_slots(uintptr_t producer);
     bool view_admits(const SceneObject &object, uint32_t selected_list, const DirectX::XMFLOAT3 &eye) const;
+    bool view_admits(const ScenePiece &piece, uint32_t selected_list, const DirectX::XMFLOAT3 &eye) const;
     // The camera list at `eye` (one-based; 0: none). Where the eye finds none (the camera swung over a wall's top or into
     // a gap of the grid), the game's own list this frame, else the last one found: taken as no list, every piece was
     // drawn and traced, and the zone's plainer stand-ins covered and shaded its detailed walls as the camera moved.
@@ -615,6 +639,7 @@ struct SceneRegistry {
     // squared distance from its view origin within which the game draws it (FLT_MAX: none). The sun's cut-outs fade
     // toward it.
     bool view_admits_distance(const SceneObject &object, const DirectX::XMFLOAT3 &eye, float &limit_squared) const;
+    bool view_admits_distance(const ScenePiece &piece, const DirectX::XMFLOAT3 &eye, float &limit_squared) const;
     // stand_ins' answer and what it was found for; which lists hold each placement (list_words_ words a placement, once a zone).
     void find_stand_ins(uint32_t list, size_t pieces) const;
     mutable std::vector<uint8_t> stand_in_;
@@ -622,6 +647,12 @@ struct SceneRegistry {
     mutable size_t list_words_ = 0, stand_in_pieces_ = 0;
     mutable uint64_t lists_epoch_ = UINT64_MAX, stand_in_epoch_ = UINT64_MAX, stand_in_frame_ = UINT64_MAX;
     mutable uint32_t stand_in_list_ = 0;
+    // scenery_pieces: the list, the places in it of the pieces re-read every frame, the snapshot those were copied at, and
+    // what the list was made from.
+    mutable std::vector<ScenePiece> pieces_;
+    mutable std::vector<uint32_t> pieces_dynamic_;
+    mutable uint64_t pieces_snapshot_ = 0, pieces_version_ = 0;
+    mutable std::array<uint64_t, 7> pieces_from_{};
 #ifdef XI12_SCENE_DEBUG
     void compare_view();
     void compare_native_draw(uintptr_t placement, bool fallback=false);
@@ -631,6 +662,9 @@ struct SceneRegistry {
     // The flat and eye lamp lists of a placement from its four lamp slots (once a frame per lit piece).
     void resolve_lights(SceneObject &object, uintptr_t placement);
 private:
+    template<class Piece> bool admits(const Piece &object, uint32_t list, const DirectX::XMFLOAT3 &eye) const;
+    template<class Piece> bool admits_distance(const Piece &object, const DirectX::XMFLOAT3 &eye, float &limit_squared) const;
+    template<class Piece> float phase_of(const Piece &object) const;
     friend class ActorHandoff;
     SceneObject *actor_record(uintptr_t actor);
     SceneObject &observe_actor(uintptr_t entity);
