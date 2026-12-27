@@ -670,8 +670,14 @@ bool truth_lamp_blocked(uint i, float3 p, float3 face, float lift, bool along, f
     // (a light wider than its stop, a crystal's: the ray ends where it enters the light's ball, on its way to the
     // point picked within it)
     const float toward = dot(to, aim), enter = toward - sqrt(max(stop * stop - (dot(to, to) - toward * toward), 0));
-    return truth_blocked(p + truth_off(face, aim, along) * lift, aim, (stop > 1 ? enter : far - stop) - lift, body_gap, rng, false,
-                         lamp_own_body(i));
+    const float reach = (stop > 1 ? enter : far - stop) - lift;
+    // (the point picked can be nearer than the light's own, within the stop: nothing is left to ask, and a ray may not end
+    // before it starts. truth_blocked's random number is drawn all the same, so the ones after it stay as they were.)
+    if (!(reach > 0)) {
+        truth_random(rng);
+        return false;
+    }
+    return truth_blocked(p + truth_off(face, aim, along) * lift, aim, reach, body_gap, rng, false, lamp_own_body(i));
 }
 float3 truth_lamp(uint i, float3 p, float3 n, float3 face, float lift, bool along, float body_gap, inout uint rng) {
     const float3 gives = truth_lamp_gives(i, p, n, face, along);
@@ -1261,10 +1267,9 @@ bool truth_pixel(uint2 px, inout uint rng, uint bounces, bool cached, out float3
     const float d = s.d;
     const uint2 l = s.l;
     const bool marked = s.marked, character = s.character, wet = s.wet, own_water = s.own_water, sea = s.sea;
-    const float glowing = s.glowing, flash = s.flash, keep = s.keep, lift = s.lift, map_rough = s.map_rough, gear = s.gear;
+    const float glowing = s.glowing, flash = s.flash, keep = s.keep, lift = s.lift;
     const float shallow = s.shallow;
     const float3 own = s.own, n = s.n, p = s.p, face = s.face, card = s.card, water_at = s.at;
-    const uint finish = s.finish;
     // (a character's own limbs within a quarter unit of its pixel pass, as the sun pass's)
     float3 by_lamps;
     truth_glass = !marked && ((l.y >> 1) & 1) != 0;   // a lamp's glass (our scenery's mark), for this point's own lamps only

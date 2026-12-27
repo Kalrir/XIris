@@ -166,10 +166,10 @@ HRESULT LookScene::unmirror(Pending &asset) {
         std::vector<bool> rows(asset.mirror->GetDesc().Height, true);
         mirror::copy_rows(list.Get(), asset.mirror.Get(), own.Get(), rows, false);
         hr = submit(list.Get());
+        retire(std::move(asset.mirror));   // (before this nothing uses it: kept, so a shortage can be tried again)
     }
     retire(std::move(allocator));
     retire(std::move(list));
-    retire(std::move(asset.mirror));
     if (FAILED(hr))
         return failed(hr, "shape %u's copy from its texture could not be made", asset.slot.serial);
     retire(own);   // (held until the copy is done, whatever becomes of the shape)
@@ -729,9 +729,10 @@ void LookScene::update(uint64_t completed) {
                 why_ = "an asset could not be built";
                 result_ = unsigned(hr);
                 InterlockedIncrement(&c_->asset_failures);
-                // Short of memory (graphics memory, the view heap) before anything was submitted (its buffer still
-                // held): tried again about a second later while the renderer still names it. Refused: dropped.
-                if (hr == E_OUTOFMEMORY && p.source && p.named + kUnused >= newest_frame_) {
+                // Short of memory (graphics memory, the view heap) before anything was submitted (its buffer, or
+                // under Wine its texture, still held): tried again about a second later while the renderer still names it.
+                // Refused: dropped.
+                if (hr == E_OUTOFMEMORY && (p.source || p.mirror) && p.named + kUnused >= newest_frame_) {
                     p.retry = newest_frame_ + kRetry;
                     ++i;
                     continue;
