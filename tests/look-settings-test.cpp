@@ -4,6 +4,7 @@
 #include "vr/vr_settings.hpp"
 #include "panel/panel_rows.hpp"
 #include "helper_start_note.hpp"
+#include <algorithm>
 #include <windows.h>
 #include <cmath>
 #include <cstddef>
@@ -869,6 +870,50 @@ int main() {
             // Only NVIDIA's "not supported" blames the card; a refused file is named, and every other code still gives a reason.
             CHECK(std::strstr(look_dlss5_refusal(0xBAD00001u), "RTX 50") && std::strstr(look_dlss5_refusal(0xBAD00004u), "patched"));
             CHECK(std::strstr(look_dlss5_refusal(0xBAD0000Cu), "newer NVIDIA driver") && std::strstr(look_dlss5_refusal(0), "xiris-helper.log"));
+            // DLSS and FSR: the true reason. A GTX card is told it needs an RTX one whatever NVIDIA's code; an RTX card is told of
+            // its driver; what is not known points at the log.
+            const std::string gtx = "NVIDIA GeForce GTX 1080 Ti, driver 32.0.15.6094 (560.94)", rtx = "NVIDIA GeForce RTX 4070, driver 32.0.15.6094 (560.94)",
+                              old_rtx = "NVIDIA GeForce RTX 3080", quadro = "Quadro RTX 4000", unnamed;
+            for (unsigned code : {0xBAD00001u, 0xBAD0000Cu, 0xBAD00002u, 0u})
+                CHECK(!std::strcmp(look_upscaler_refusal(UpscalerDlss, code, gtx), "DLSS requires an NVIDIA RTX GPU") && look_dlss_refused(code, gtx));
+            for (const std::string &card : {rtx, old_rtx, quadro, unnamed}) {
+                CHECK(!std::strcmp(look_upscaler_refusal(UpscalerDlss, 0xBAD00001u, card), "NVIDIA's driver refused DLSS on this PC"));
+                CHECK(!std::strcmp(look_upscaler_refusal(UpscalerDlss, 0xBAD0000Cu, card), "DLSS requires a newer NVIDIA driver"));
+                CHECK(look_dlss_refused(0xBAD00001u, card) && look_dlss_refused(0xBAD0000Cu, card) && look_dlss_refused(0xBAD00011u, card));
+                CHECK(!look_dlss_refused(0xBAD0000Du, card) && !look_dlss_refused(0x8007000Eu, card) && !look_dlss_refused(0xBAD00000u, card));
+            }
+            CHECK(std::strstr(look_upscaler_refusal(UpscalerDlss, 0xBAD0000Du, rtx), "video memory") &&
+                  std::strstr(look_upscaler_refusal(UpscalerFsr, 0x8007000Eu, gtx), "video memory"));
+            CHECK(!std::strcmp(look_upscaler_refusal(UpscalerDlss, 0xBAD00000u, rtx), "DLSS failed to start; see xiris-helper.log for details") &&
+                  !std::strcmp(look_upscaler_refusal(UpscalerFsr, 3, gtx), "FSR failed to start; see xiris-helper.log for details"));
+            // Frame generation: an RTX 40 on an old driver is told of the driver, not that it needs an RTX 40.
+            CHECK(!std::strcmp(look_framegen_refusal(0xBAD0000Cu, rtx), "NVIDIA Frame Generation requires a newer NVIDIA driver"));
+            CHECK(!std::strcmp(look_framegen_refusal(0xBAD00001u, rtx), "NVIDIA's driver refused Frame Generation on this PC"));
+            CHECK(std::strstr(look_framegen_refusal(0, rtx), "xiris-helper.log"));
+            for (const std::string &card : {gtx, old_rtx})
+                CHECK(!std::strcmp(look_framegen_refusal(0xBAD00001u, card), "NVIDIA Frame Generation requires an RTX 40-series or newer GPU"));
+            CHECK(std::strstr(look_traced_refusal(0xBAD0000Cu), "newer NVIDIA driver") && !*look_traced_refusal(0x8007000Eu));
+            // Which upscaler: a choice stands; Automatic takes FSR where DLSS cannot run, or did not start and FSR can stand in.
+            for (bool never : {false, true}) for (bool failed : {false, true}) for (bool fsr : {false, true}) {
+                CHECK(look_upscaler_for(UpscalerDlss, never, failed, fsr) == UpscalerDlss && look_upscaler_for(UpscalerFsr, never, failed, fsr) == UpscalerFsr);
+                CHECK(look_upscaler_for(UpscalerAuto, never, failed, fsr) == uint32_t(never || (failed && fsr) ? UpscalerFsr : UpscalerDlss));
+            }
+            // A failure stays over new pictures (no flipping back and forth) until asked for again, and the old pictures' word
+            // does not bring it back while the new ones open.
+            LookUpscalerFaults f;
+            f.asked(3, rtx);
+            CHECK(!f.judge(1, UpscalerDlss, false, 1) && !f.failed[UpscalerDlss]);
+            CHECK(f.judge(2, UpscalerDlss, true, 0xBAD0000Du) && f.failed[UpscalerDlss] && f.code[UpscalerDlss] == 0xBAD0000Du && !f.refused(rtx));
+            CHECK(!f.judge(2, UpscalerDlss, true, 0xBAD0000Du) && !f.judge(3, UpscalerFsr, false, 0) && f.failed[UpscalerDlss] && !f.failed[UpscalerFsr]);
+            CHECK(f.judge(4, UpscalerFsr, true, 3) && f.failed[UpscalerFsr]);
+            f.asked(3, rtx);
+            CHECK(f.failed[UpscalerDlss] && f.failed[UpscalerFsr]);
+            f.asked(4, rtx);
+            CHECK(!f.failed[UpscalerDlss] && !f.failed[UpscalerFsr] && !f.judge(4, UpscalerFsr, true, 3) && !f.failed[UpscalerFsr]);
+            // NVIDIA's refusal stays for the session, also when asked for again.
+            CHECK(f.judge(5, UpscalerDlss, true, 0xBAD0000Cu) && f.refused(rtx));
+            f.asked(5, rtx);
+            CHECK(f.failed[UpscalerDlss] && f.refused(rtx));
             for (auto bad : {"dlss5 preset", "dlss5 preset custom", "dlss5 size", "dlss5 size ultra", "dlss5 keep 2", "dlss5 colors -1",
                              "dlss5 brighten", "dlss5 lights maybe", "dlss5 compare", "dlss5 sky 1.5"}) {
                 LookOptions before = n; CHECK(!look_apply_command(n, bad) && n == before);
@@ -1721,6 +1766,54 @@ int main() {
         game.sun = 0;
         look_always_on(game);
         CHECK(game.sun_own == 0 && look_effective(game).sun_cutouts == 0);   // (Lighting Off: nothing of ours)
+    }
+    {   // The panel's greying (panel_rows.cpp) and look_effective say the same of every row, in each lighting mode with its
+        // switches on and off: a row that can be moved changes what the frame uses, and one that is greyed does not, if
+        // look_effective ever sets its value aside. (Values it always passes on, and the diagnostics, which switch on what
+        // they need, have nothing to compare.)
+        using namespace xi12::panel;
+        struct Seen { std::string state; bool off, acts; };
+        std::map<std::string, std::vector<Seen>> seen;
+        for (int mode = 0; mode < 4; ++mode)
+            for (unsigned on = 0; on < 128; ++on) {
+                LookOptions o = look_start();
+                o.sun = mode != 0, o.sun_maps = mode == 1, o.traced = mode == 3, o.dlss = DlssQuality;
+                o.sun_own = on & 1, o.sun_bounce = on >> 1 & 1, o.lamps_own = on >> 2 & 1, o.ao = on >> 3 & 1;
+                o.bounce_lamp_strength = on & 16 ? 1.f : 0.f, o.cel = on >> 5 & 1, o.ambient = on >> 6 & 1, o.ambient_level = 0.5f;
+                const auto used = [](LookOptions x) { look_always_on(x); return look_effective(x); };   // (as the frame does)
+                Values v = {{"ready", "1"}};
+                for (const LookSetting &s : kLookSettings)
+                    if (s.key && (s.u || s.f)) v[s.key] = s.u ? std::to_string(o.*s.u) : std::to_string(o.*s.f);
+                std::map<std::string, Row> shown;
+                for (const auto &page : all_rows(v)) for (const Row &r : page) if (!r.key.empty()) shown[r.key] = r;
+                for (const LookSetting &s : kLookSettings) {
+                    const auto r = s.key && (s.u || s.f) ? shown.find(s.key) : shown.end();
+                    if (r == shown.end() || r->second.check) continue;
+                    if (mode == 3 && !r->second.why.empty()) continue;   // (path tracing never reads it, and the row says so)
+                    LookOptions a = o, b = o;
+                    if (s.u) a.*s.u = 0, b.*s.u = 1; else a.*s.f = s.lo, b.*s.f = s.hi;
+                    const LookOptions x = used(a), y = used(b);
+                    seen[s.key].push_back({"mode " + std::to_string(mode) + ", switches " + std::to_string(on), r->second.off,
+                                           s.u ? x.*s.u != y.*s.u : x.*s.f != y.*s.f});
+                }
+            }
+        for (const char *key : {"halos", "lamps_all", "glow_light", "lamps_body", "min_light", "ao", "night"}) {
+            const auto found = seen.find(key);   // (these are set aside somewhere: greyed alone, the frame would go on using them)
+            const bool aside = found != seen.end() && std::any_of(found->second.begin(), found->second.end(), [](const Seen &s) { return !s.acts; });
+            if (!aside) std::printf("panel row %s: never set aside by look_effective\n", key);
+            CHECK(aside);
+        }
+        for (const auto &[key, all] : seen) {
+            bool set_aside = false;
+            for (const Seen &s : all) set_aside |= !s.acts;
+            for (const Seen &s : all) {
+                // (Shadow Strength with Lighting Off: kept as it is, with no shadow to scale)
+                const bool agree = s.off ? !s.acts || !set_aside || (key == "sun_strength" && !s.state.compare(0, 6, "mode 0")) : s.acts;
+                if (!agree) std::printf("panel row %s, %s: %s, but look_effective %s it\n", key.c_str(), s.state.c_str(),
+                                        s.off ? "greyed" : "live", s.acts ? "keeps" : "sets aside");
+                CHECK(agree);
+            }
+        }
     }
     {   // The settings' table (look_settings.hpp): every setting has every part it needs. Its typed command takes its words
         // with a value in its range (a switch's two words) and sets it, and refuses one outside; its xiris.ini key sets it, and

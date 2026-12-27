@@ -58,6 +58,22 @@ int main() {
     uint32_t fresh_id = 0, fresh_index = 0;
     control = {0, 0x01000300, 300};
     CHECK(local_player(p, true, player, fresh_id, fresh_index) == 0 && !fresh_id);
+    // A client whose entity ranges and event flag were not found: an NPC the control handle names in a talk is still not
+    // you, not even as the first one named; another character is, once logged in.
+    {
+        const auto any = [](uint32_t) { return true; };
+        const auto unsure = [&] { return local_player(p, false, any, fresh_id, fresh_index); };
+        CHECK(unsure() == 0 && !fresh_id);   // (the handle still on the NPC)
+        place(5, 1050, 105);
+        control = {0, 105, 1050};
+        CHECK(unsure() == uintptr_t(&entities[5]) && fresh_id == 105);
+        control = {0, 0x01000300, 300};
+        CHECK(unsure() == uintptr_t(&entities[5]) && fresh_id == 105 && fresh_index == 1050);
+        entities[5].flags = 0;
+        control = {0, 200, 1030};
+        CHECK(unsure() == uintptr_t(&entities[2]) && fresh_id == 200);
+        fresh_id = fresh_index = 0;
+    }
     // No handles found in this client: none.
     PlayerPresence none{};
     CHECK(local_player(none, false, player, fresh_id, fresh_index) == 0);

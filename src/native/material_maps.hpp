@@ -146,6 +146,7 @@ class MaterialMaps {
     std::unordered_map<uint64_t, Map> maps_;
     MaterialReader reader_;
     std::unordered_set<uint64_t> asked_, bad_;   // maps asked of the reader and not back yet; maps that could not be had
+    std::vector<uint64_t> later_;   // of asked_: maps the GPU had no room for, asked again at the next sweep
     uint64_t spent_ = 0, frame_ = 0, swept_ = 0, published_ = ~0ull, active_ = 0;
     unsigned known_ = 0, by_name_ = 0, unknown_ = 0, failed_ = 0, logged_ = 0, census_[4]{}, waiting_ = 0;
 };

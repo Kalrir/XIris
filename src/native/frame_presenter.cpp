@@ -250,8 +250,7 @@ void FramePresenter::run() {
                     until(at);   // (the first no sooner than a step after the last real frame, each next a step after it)
                 }
                 QueryPerformanceCounter(&last_made_);
-                present(j, j.made[i], j.slot * (kMade + 1) + i, j.worlds.made[i] != nullptr);
-                ++made_shown_;
+                if (present(j, j.made[i], j.slot * (kMade + 1) + i, j.worlds.made[i] != nullptr)) ++made_shown_;
             }
             if (!vsync) {
                 LARGE_INTEGER at;
@@ -260,9 +259,9 @@ void FramePresenter::run() {
             }
         } else if (j.count)
             skipped_ += j.count;   // the next frame is already here: the real one at once
-        present(j, j.real, j.slot * (kMade + 1) + kMade, j.worlds.real != nullptr);
+        const bool real_shown = present(j, j.real, j.slot * (kMade + 1) + kMade, j.worlds.real != nullptr);
         QueryPerformanceCounter(&last_real_);
-        ++shown_;
+        if (real_shown) ++shown_;   // (one that failed is counted in failed_ alone, as a made one is)
         {
             std::lock_guard<std::mutex> lock(mutex_);
             slot_value_[j.slot] = value_;   // (the real copy's signal; the made one's came before it)

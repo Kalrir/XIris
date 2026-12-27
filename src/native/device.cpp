@@ -2763,7 +2763,7 @@ namespace xi12::native
             HitchScope hitch_snapshot(g_hitch.snapshot);
             scene_wind_.hold(look_used_.view==ViewTruth);   // (the true picture adds its frames up: the wind stands still)
             scene_wind_.prepare_scene(light,previous_picture_);
-			{ HitchScope hitch(g_hitch.registry); s.registry.begin_guarded(&light,r_.frame); } s.snapshot_frame=r_.frame;
+			{ HitchScope hitch(g_hitch.registry); if(!s.registry.begin_guarded(&light,r_.frame)) scene_wind_.forget(); } s.snapshot_frame=r_.frame;
 #ifdef XI12_SCENE_DEBUG
             // Loading-frame evidence only: three same-frame pairs after each full resource snapshot.
             // Synchronous image readbacks are deliberately excluded from cost runs.
@@ -3054,7 +3054,15 @@ namespace xi12::native
 			copy.width = w = source.real_width(); copy.height = h = source.real_height();
 			if (!room_for(copy.shadow, 1) || !room_for(copy.shadow[0], size_t(w) * h * 4))
 				return false;
-			r_.ensure_open(); copy.readback(this, 0); source.state = copy.state; r_.release_later(copy.rb);
+			r_.ensure_open();
+			const bool read = copy.readback(this, 0);
+			source.state = copy.state; r_.release_later(copy.rb);
+			if (!read)   // (its pixels are all zero then: no reader is given a black picture as the screen's)
+			{
+				static bool told = false;
+				if (!told) { told = true; log("native: a picture could not be read back into system memory (%ux%u; a screenshot)", w, h); }
+				return false;
+			}
 			pixels = std::move(copy.shadow[0]);
 			static bool logged = false;
 			if (!logged) { logged = true; log("native: a picture read back into system memory (%ux%u; a screenshot)", w, h); }
@@ -3225,13 +3233,15 @@ namespace xi12::native
 				fprintf(dump_, " rects %u first %ld,%ld,%ld,%ld to %ld,%ld\n", count, r0.left, r0.top, r0.right, r0.bottom, p0.x, p0.y);
 			}
 #endif
+			// (one that cannot be made is said, so that the caller can take another way; the others are made all the same)
+			bool copied = true;
 			for (UINT i = 0; i < count; ++i)
 			{
 				const RECT sr = rects ? rects[i] : full;
 				const POINT dp = points ? points[i] : POINT{ sr.left, sr.top };
-				copy_rect(src, sr, dst, dp);
+				copied = copy_rect(src, sr, dst, dp) && copied;
 			}
-			return D3D_OK;
+			return copied ? D3D_OK : D3DERR_INVALIDCALL;
 		}
 
 		// The window's picture is kept with an alpha (B8G8R8A8) whatever format it reports, and a plugin's own picture in that
@@ -3273,7 +3283,8 @@ namespace xi12::native
 		}
 		Microsoft::WRL::ComPtr<ID3D12Resource> recast_;
 
-		void copy_rect(Surface8 *src, const RECT &sr, Surface8 *dst, const POINT &dp)
+		// False: nothing was copied.
+		bool copy_rect(Surface8 *src, const RECT &sr, Surface8 *dst, const POINT &dp)
 		{
 			Image *si = src->img, *di = dst->img;
 			const UINT ss = src->subresource(), ds = dst->subresource();
@@ -3282,8 +3293,13 @@ namespace xi12::native
 			const LONG w = (std::min)({ sr.right - sr.left, LONG(src->width()) - sr.left, LONG(dst->width()) - dp.x });
 			const LONG h = (std::min)({ sr.bottom - sr.top, LONG(src->height()) - sr.top, LONG(dst->height()) - dp.y });
 			if (sr.left < 0 || sr.top < 0 || dp.x < 0 || dp.y < 0 || w <= 0 || h <= 0)
-				return;
-			if (si->res && di->res && !(si->dirty.size() > ss && si->dirty[ss]))
+				return false;
+			// Two pictures that each keep a CPU copy are copied there (the card gets it at the next use): on the card alone the
+			// destination's CPU copy would be older than its picture, and a lock hands that copy out. Not where an earlier copy on
+			// the card has already left one of the two behind: only the card has its pixels then.
+			const auto kept = [](const Image *i) { return !i->shadow.empty() && !i->rt && !i->ds && !i->card_newer; };
+			const bool by_cpu = kept(si) && kept(di);
+			if (!by_cpu && si->res && di->res && !(si->dirty.size() > ss && si->dirty[ss]))
 			{
 				// GPU -> GPU
 				r_.ensure_open();
@@ -3306,7 +3322,7 @@ namespace xi12::native
 					if (!look_fallback_) log("native: look: a copy between the float world picture and an 8-bit picture (%ux%u -> %ux%u) was skipped",
 						si->width, si->height, di->width, di->height);
 					look_fallback_ = "the game copied between the float world picture and an 8-bit picture";
-					return;
+					return false;
 				}
 				if (si->res_w || di->res_w)
 				{
@@ -3317,39 +3333,39 @@ namespace xi12::native
 						if (!look_fallback_) log("native: look: a copy between pictures at different scales (%ux%u real %ux%u -> %ux%u real %ux%u) was skipped",
 							si->width, si->height, si->real_width(), si->real_height(), di->width, di->height, di->real_width(), di->real_height());
 						look_fallback_ = "the game copied between pictures at different scales";
-						return;
+						return false;
 					}
 					box = { UINT(look_map(sr.left, si->res_w, si->width, false)), UINT(look_map(sr.top, si->res_h, si->height, false)), 0,
 						UINT(look_map(right, si->res_w, si->width, false)), UINT(look_map(bottom, si->res_h, si->height, false)), 1 };
 					dx = UINT(look_map(dp.x, di->res_w, di->width, false)); dy = UINT(look_map(dp.y, di->res_h, di->height, false));
 					box.right = (std::min)(box.right, (std::min)(si->real_width(), box.left + di->real_width() - dx));
 					box.bottom = (std::min)(box.bottom, (std::min)(si->real_height(), box.top + di->real_height() - dy));
-					if (box.right <= box.left || box.bottom <= box.top) return;
+					if (box.right <= box.left || box.bottom <= box.top) return true;   // (less than one of its pixels at this scale: nothing to copy)
 				}
 				const DXGI_FORMAT from = si->res->GetDesc().Format, to = di->res->GetDesc().Format;
 				if (from == to)
 					r_.list->CopyTextureRegion(&d, dx, dy, 0, &s, &box);
 				else if (!copy_recast(d, dx, dy, s, box, from, to))
-					return;
+					return false;
+				di->card_newer = true;
 #ifdef XI12_SCENE_DEBUG
                 if (di->m4_track_texture) ++di->m4_texture_revision;
 #endif
 				dirty_ |= DIRTY_TEX | DIRTY_RT;
-				return;
+				return true;
 			}
 			// Through CPU copies: bring the source's CPU copy up to date, copy rows, mark the destination dirty.
 			if (si->shadow.empty())
 			{
 				// The back buffer or a render target into system memory (a screenshot): read back from the card.
 				std::vector<uint8_t> pixels; UINT w = 0, h = 0;
-				if (!di->shadow.empty() && read_pixels(*si, pixels, w, h))
+				return !di->shadow.empty() && read_pixels(*si, pixels, w, h) &&
 					paste_pixels(pixels, w, h, src->width(), src->height(), sr, dst, dp);
-				return;
 			}
-			if (si->res && (si->rt || si->ds))
-				si->readback(this, ss);
-			if (di->shadow.empty())
-				return;
+			if (di->shadow.empty())   // (from system memory into a picture only the card has)
+				return false;
+			if (si->res && (si->rt || si->ds) && !si->readback(this, ss))
+				return false;
 			const FormatInfo &fi = format_info(si->format);
 			const UINT spitch = row_pitch(si->format, src->width()), dpitch = row_pitch(di->format, dst->width());
 			const UINT bw = fi.block ? 4 : 1;
@@ -3369,6 +3385,7 @@ namespace xi12::native
                 if (di->m4_track_texture) ++di->m4_texture_revision;
 #endif
 			}
+			return true;
 		}
 
 		HRESULT STDMETHODCALLTYPE UpdateTexture(IDirect3DBaseTexture8 *src, IDirect3DBaseTexture8 *dst) override

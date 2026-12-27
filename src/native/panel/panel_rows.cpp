@@ -205,7 +205,9 @@ std::vector<Row> top(const C &c) {
         state(c.chosen > c.mode ? "Ray Tracing is not supported by this GPU. Using Shadow Maps instead; your selected mode is saved."
             : c.chosen < c.mode ? "Using Ray Tracing because Shadow Maps are unavailable." : ""),
         state(unavailable && c.chosen ? f(tr("Sun and moon shadows are unavailable. %s"), c.said("state_rt_why", "").c_str()) : ""),
-        state(c.pt && pt && *pt == "failed" ? "Path Tracing failed to start. Using Ray Tracing instead. See xiris-helper.log for details."
+        state(c.pt && pt && *pt == "failed" && !c.str("state_traced_why", "").empty()
+            ? f(tr("Path Tracing failed to start: %s. Using Ray Tracing instead."), c.said("state_traced_why").c_str())
+            : c.pt && pt && *pt == "failed" ? "Path Tracing failed to start. Using Ray Tracing instead. See xiris-helper.log for details."
             : c.pt && pt && *pt != "on" && *pt != "off" && *pt != "starting" ? f(tr("Not running: %s"), tr(pt->c_str())) : ""),
         choice("preset", "Quality Preset", { { 1, "Low" }, { 2, "Medium" }, { 3, "High" }, { 4, "Ultra" } },
             "Adjusts rendering quality and performance together, including lighting quality, lamp size and distance, volumetric "
@@ -247,7 +249,7 @@ std::vector<Row> display(const C &c) {
         choice("fps_limit", "Max FPS", { { 0, "Unlimited" }, { 1, "Match Display" }, { 30, "30" }, { 60, "60" }, { 90, "90" },
             { 120, "120" }, { 144, "144" }, { 165, "165" }, { 240, "240" }, { 360, "360" } }, std::string("Limits displayed FPS without changing game speed. Match "
                 "Display follows the display's refresh rate with V-Sync, or stays slightly below it without V-Sync. "
-                "Generated frames count toward this limit; outside the game world, FPS is capped at 60.")
+                "Generated frames count toward this limit. Outside the game world, Unlimited means up to 1000 FPS.")
             + (c.vr ? " In VR, the headset's refresh rate is used." : "")).off(timing_off),
         state(timing_off ? f(tr("XIris frame timing is unavailable: %s. FPS limits and Cutscene Speed are unavailable."), c.said("state_timing_why").c_str()) : ""),
         state(c.is("state_timing", "on") && c.has("state_smooth")
@@ -344,9 +346,11 @@ std::vector<Row> dlss(const C &c) {
     if (!c.vr && c.str("state_fallback", "") != "" && c.num("dlss") >= 2 && !(drawn && tonumber(*drawn, mode) && mode == c.num("dlss")))
         rows.push_back(state(f(tr("Using %s instead because rendering at the selected resolution failed (%s)."),
             tr(u.dlaa), c.said("state_fallback").c_str())));
+    const std::string failed_why = c.said(u.fsr ? "state_fsr_why" : "state_dlss_why", "");
     rows.push_back(state(s == "on" ? "Active."
         : s == "making" ? "Initializing. First-time setup may take a few seconds." : s == "stalled"
-        ? "Temporarily paused. Rendering normally until upscaling recovers." : s == "failed"
+        ? "Temporarily paused. Rendering normally until upscaling recovers." : s == "failed" && !failed_why.empty()
+        ? f(tr("Upscaling failed: %s"), failed_why.c_str()) : s == "failed"
         ? f(tr("Upscaling failed (code %s)."), c.str("state_dlss_code", "?").c_str()) : ""));
     if (s == "failed") {
         const char *key = c.vr ? "vr_dlss" : "dlss";
@@ -469,7 +473,7 @@ std::vector<Row> bounce(const C &c) {
         state(zone_line(c)),
         slider("glow_light", "Avatar & Monster Glow", 0, 100, PCT, 100, "Controls how much of the original glow is retained on "
             "avatars, certain trusts and monsters. At 0%, these creatures receive normal XIris lighting; other "
-            "characters are unaffected."),
+            "characters are unaffected.").off(b),
     };
 }
 
@@ -500,7 +504,8 @@ std::vector<Row> lamps(const C &c) {
             "walls."),
         toggle("lamps_body", "Illuminated Lanterns", "Makes lantern glass glow evenly from within, including surfaces facing away from the light.").indent(1).off(off),
         toggle("lamps_all", "All Lamps in View", "Allows up to 512 lamps within range to illuminate the scene instead of the "
-            "nearest 32. Useful in areas with many lights, but may reduce performance.").indent(1).off(off),
+            "nearest 32. Useful in areas with many lights, but may reduce performance.").indent(1)
+            .off(off && !(c.on("sun_bounce") && c.num("bounce_lamp_strength") > 0)),   // (GI's lamps go by it too)
         slider("lamp_strength", "Lamp Intensity", 0, 300, PCT, 100, "Adjusts the brightness of environmental lights. 100% is "
             "their normal strength.").indent(1).off(off),
         slider("lamp_reach", "Lamp Range", 100, 400, PCT, 100, "Controls how far environmental lights reach. Higher values "

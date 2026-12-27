@@ -514,6 +514,7 @@ void look_frame_end() {
             !recording_ && !independent_view_target_ && !motion_stats_open_ && !game_time_.why()))
         log("native: background look %s (requested look %u, dlss %u)",
             background_look_.paused ? "paused" : "resumed",look_.look,look_.dlss);
+    upscaler_watch();
     chosen.upscaler=upscaler_for(look_.upscaler);   // never automatic from here on: the one in use (look_helper.inl)
     chosen.framegen_by=framegen_maker_for(look_.framegen_by);   // (frame generation's maker, the same way)
     const unsigned features=r_.look_link.sun_features();
@@ -524,7 +525,11 @@ void look_frame_end() {
     else if (const uint32_t traced=look_traced_dlss(chosen)) chosen.dlss=traced;
     // A card that cannot run the upscaler in use (DLSS there, or FSR without AMD's files): none, whatever the mode chosen
     // (else an upscaling mode drew the picture smaller and only stretched it back, and in the headset the eyes' step stayed shut).
-    if (upscaler_impossible(chosen.upscaler)) chosen.dlss=DlssOff;
+    // The same for one that did not start, and for a helper that has stopped for good: the world at its full size, with our
+    // light where the helper makes it. (Not while either is still starting, or every login changed the size twice.)
+    const bool helper_gone=helper_given_up();
+    upscaler_off_=helper_gone || upscaler_cannot(chosen.upscaler) ? chosen.dlss : uint32_t(DlssOff);
+    if (upscaler_off_) chosen.dlss=DlssOff;
     // Hall of the Gods (zone 251): the game marks its hall as water 1.6 units over the floor and draws none there (a sheet
     // nobody sees at that height): our water put a mirror over the floor. Its marked water is left out.
     if (chosen.water && environment_.zone_kind().zone==251) chosen.water=0;
@@ -532,6 +537,8 @@ void look_frame_end() {
     // Spacewarp in the headset: the eyes' depth and motion are made in the helper's step (eyes_cut_look), so it keeps the
     // helper on (a plain copy where nothing else asks for it), with or without DLSS.
     if (vr && want.look && want.vr_spacewarp) { if (!want.helper) want.helper=HelperOn; want.motion=1; }
+    // (A stopped helper only the upscaler wanted is still wanted: its new tries, and the panel's word that it stopped.)
+    if (helper_gone && upscaler_off_ && want.look && !want.helper) want.helper=HelperOn;
     look_off_reason_=nullptr;
     if (want.look && vr) { want.world=0; want.names_after=0; }
     else if (!vr && (want.look || look_.render_fps || look_.render_background) && !look_hooks_tried_) install_look_hooks();

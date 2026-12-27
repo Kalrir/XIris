@@ -394,6 +394,7 @@ int main(int argc,char **argv) {
   smooth_forget();
   const GameCopy game(raw);
   void *taken=nullptr;unsigned routines=0;
+  GameTime viewer;viewer.init();   // (the viewer's own device: made before the game's code is there, and still drawing once it is gone)
   for(int run=0;run<4;++run) {
    const HMODULE m=game.load();CHECK(m);
    const auto copy=ClientText::loaded(uintptr_t(m));GameClockSites at{};CHECK(!discover_game_clock(copy,at));
@@ -404,7 +405,11 @@ int main(int argc,char **argv) {
     FrameLimit limit{};for(int frame=0;frame<3;++frame){time.frame(limit,nullptr,-1,0,1);CHECK(!GameTime::in_event());}
     CHECK(GameTime::routines_on()>40);
    }
+   FrameLimit limit{};viewer.frame(limit,nullptr,-1,0,1);CHECK(!viewer.why());
    FreeLibrary(m);CHECK(!GetModuleHandleW(L"FFXiMain.dll"));
+   CHECK(!GameTime::in_event());
+   for(int frame=0;frame<3;++frame)viewer.frame(limit,nullptr,-1,0,1);
+   CHECK(viewer.why() && !GameTime::routines_present() && !GameTime::in_event());
    if(!run)CHECK((taken=VirtualAlloc(m,0x10000,MEM_RESERVE,PAGE_NOACCESS))!=nullptr);   // (its place taken: the next goes elsewhere)
   }
   VirtualFree(taken,0,MEM_RELEASE);

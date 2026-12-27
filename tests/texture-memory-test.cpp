@@ -111,6 +111,7 @@ int main(int argc, char **argv) {
             CHECK(g_bounds == had);
             FreeLibrary(m);
             CHECK(!GetModuleHandleW(L"FFXiMain.dll"));
+            CHECK(g_bounds == had && !megabytes());   // (asked by a device that outlives the game: nothing of the copy that is gone is read)
             if (!run) CHECK((taken = VirtualAlloc(m, 0x10000, MEM_RESERVE, PAGE_NOACCESS)) != nullptr);   // (its place taken: the next goes elsewhere)
         }
         VirtualFree(taken, 0, MEM_RELEASE);

@@ -178,7 +178,8 @@ const char *discover_player_presence(ClientText text, PlayerPresence &out);
 // control handle names it; the user handle follows what you select (an enemy, another player), so it is never taken
 // for you. A talk or a cutscene hands the control handle to the event's NPC, so it is read only outside events and
 // only for a player character's index (`is_player`); your character is found again by its server id (kept across
-// zones) when its index changes.
+// zones) when its index changes. An NPC's server id is 0x1000000 or more, never a player's: it alone tells them apart where
+// the client's ranges and event flag were not found.
 template <class IsPlayer>
 uintptr_t local_player(const PlayerPresence &p, bool in_event, IsPlayer is_player, uint32_t &id, uint32_t &index) {
     if (!p.control_handle)
@@ -191,7 +192,7 @@ uintptr_t local_player(const PlayerPresence &p, bool in_event, IsPlayer is_playe
     if (!in_event) {
         const auto named = *reinterpret_cast<const uint32_t *>(p.control_handle + p.handle_id);
         const auto at = *reinterpret_cast<const uint32_t *>(p.control_handle + p.handle_index);
-        if (named && is_player(at) && valid(at, named))
+        if (named && named < 0x1000000 && is_player(at) && valid(at, named))
             id = named, index = at;
     }
     if (!id)

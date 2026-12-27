@@ -188,9 +188,10 @@ namespace xi12::native
 
 		// upload ring (transient: valid until the submission that used it completes). Full, it waits for lists in
 		// flight (stats_upload_waits); when the open list alone has filled it, a piece up to 64 KB comes from the
-		// slices and the list stays (stats_upload_slices), a larger one submits the list and leaves none open
-		// (stats_upload_ends).
+		// slices and the list stays (stats_upload_slices), a larger one submits the list and opens the next, with
+		// nothing bound (stats_upload_ends): a pass takes its room before it binds, or looks at `epoch` after.
 		UploadAlloc upload(UINT64 size, UINT64 align);
+		UINT64 upload_most() const { return ring_size_; }   // no larger piece ever fits
 		uint64_t stats_upload_waits = 0, stats_upload_slices = 0, stats_upload_ends = 0;
 		// Room for `bytes` more uploads without a submission: submits and waits for older work only when the ring is
 		// fuller than that. For a caller that has just pushed a large burst, at a point where a submission is safe.
@@ -200,6 +201,7 @@ namespace xi12::native
 		DescriptorHeapCpu srv_cpu, rtv_cpu, dsv_cpu;
 		// shader-visible rings
 		D3D12_GPU_DESCRIPTOR_HANDLE gpu_srv_table(const D3D12_CPU_DESCRIPTOR_HANDLE *src, UINT count);
+		// (a full sampler heap starts over on a new list: a pass asks for its samplers before it binds, or looks at `epoch`)
 		D3D12_GPU_DESCRIPTOR_HANDLE gpu_sampler_table(const D3D12_SAMPLER_DESC *descs, UINT count);
 		ID3D12DescriptorHeap *srv_gpu = nullptr, *sampler_gpu = nullptr;
 		D3D12_CPU_DESCRIPTOR_HANDLE null_srv_2d, null_srv_cube;
@@ -465,6 +467,7 @@ namespace xi12::native
 		std::vector<std::vector<uint8_t>> shadow;   // CPU copy per subresource (face * levels + level)
 		std::vector<uint8_t> dirty;                  // per subresource: CPU copy newer than the GPU
 		bool any_dirty = false;
+		bool card_newer = false;                     // a copy made on the card alone wrote it: its CPU copy is older
 		UINT srv = UINT(-1);                         // index in Renderer::srv_cpu
 		std::vector<UINT> rtv;                       // per subresource, lazily
 		UINT dsv = UINT(-1);
@@ -495,7 +498,8 @@ namespace xi12::native
 		bool reback(Device *d, UINT w, UINT h, bool as_float = false);
 		bool wide() const { return res && res->GetDesc().Format == DXGI_FORMAT_R16G16B16A16_FLOAT; }
 		void upload_dirty(Device *d);                // CPU copy -> GPU for dirty subresources (on the open list)
-		void readback(Device *d, UINT subresource);  // GPU -> CPU copy (waits for the GPU)
+		// GPU -> CPU copy (waits for the GPU). False: not read (no memory for it), the CPU copy is as it was.
+		bool readback(Device *d, UINT subresource);
 		D3D12_CPU_DESCRIPTOR_HANDLE rtv_handle(Device *d, UINT subresource);
 		D3D12_CPU_DESCRIPTOR_HANDLE dsv_handle(Device *d);
 	};

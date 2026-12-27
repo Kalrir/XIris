@@ -7,7 +7,8 @@
 #include <windows.h>
 #include <winternl.h>
 #include <d3dkmthk.h>
-#include <dxgi.h>
+#include <dxgi1_6.h>
+#include <climits>
 #include <vector>
 
 namespace xi12::native {
@@ -36,16 +37,35 @@ inline bool display_only(const LUID &luid) {
     return only;
 }
 
-struct Card { DXGI_ADAPTER_DESC1 desc; bool display_only; };
+// `rank`: the card's place in Windows' own order, the fastest first (rank_cards).
+struct Card { DXGI_ADAPTER_DESC1 desc; bool display_only; UINT rank = UINT_MAX; };
 
-// The place in the list, or -1. `vendor` (diagnostic builds): only that maker's, whatever its memory.
+// Where Windows can say (Windows 10 1803 and later); else the cards stay as they are, all ranked alike.
+inline void rank_cards(IDXGIFactory1 *factory, std::vector<Card> &cards) {
+    IDXGIFactory6 *orders = nullptr;
+    if (FAILED(factory->QueryInterface(IID_PPV_ARGS(&orders)))) return;
+    IDXGIAdapter1 *a = nullptr;
+    for (UINT i = 0; SUCCEEDED(orders->EnumAdapterByGpuPreference(i, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, IID_PPV_ARGS(&a))); ++i) {
+        DXGI_ADAPTER_DESC1 d{};
+        a->GetDesc1(&d);
+        a->Release();
+        for (Card &c : cards)
+            if (c.desc.AdapterLuid.LowPart == d.AdapterLuid.LowPart && c.desc.AdapterLuid.HighPart == d.AdapterLuid.HighPart) c.rank = i;
+    }
+    orders->Release();
+}
+
+// The place in the list, or -1. The game is a 32-bit program, which is told of 3 GB at most (an RTX 5090's too), so cards
+// with more say the same: of those with as much, the one Windows ranks first, else the first listed.
+// `vendor` (diagnostic builds): only that maker's, whatever its memory.
 inline int choose_card(const std::vector<Card> &cards, UINT vendor = 0) {
     int chosen = -1;
     SIZE_T best = 0;
     for (size_t i = 0; i < cards.size(); ++i) {
         const DXGI_ADAPTER_DESC1 &d = cards[i].desc;
         if (cards[i].display_only || (d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) || (vendor && d.VendorId != vendor)) continue;
-        if (d.DedicatedVideoMemory > best || (vendor && chosen < 0)) {
+        if (d.DedicatedVideoMemory > best || (vendor && chosen < 0) ||
+            (chosen >= 0 && d.DedicatedVideoMemory == best && cards[i].rank < cards[chosen].rank)) {
             chosen = int(i);
             best = d.DedicatedVideoMemory;
         }

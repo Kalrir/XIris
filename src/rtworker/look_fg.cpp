@@ -33,7 +33,9 @@ bool Fg::start(Ngx &ngx) {
         fflush(log);
     }
     if (!available)
-        return fail("NGX says frame generation is not available (is nvngx_dlssg.dll beside nvngx_dlss.dll?)", unsigned(init_result));
+        return fail(needs_driver ? "NGX says frame generation needs a newer NVIDIA driver"
+                                 : "NGX says frame generation is not available (is nvngx_dlssg.dll beside nvngx_dlss.dll?)",
+                    needs_driver ? unsigned(NVSDK_NGX_Result_FAIL_OutOfDate) : unsigned(init_result));
     unsigned r = 0;
     if (!ngx_params(params_, r))
         return fail("NGX gave no parameter block", r);

@@ -55,7 +55,7 @@ bool redirect(uintptr_t from, uintptr_t to) {
 }
 
 void install_render_skip(Device *device, ClientText text, bool scene, bool models) {
-    if (!device || owner || (!scene && !models)) return;
+    if (!device || owner || !text.start || (!scene && !models)) return;   // (no game loaded yet: the PlayOnline viewer's device must not keep the game's out)
     owner = device;
     game_thread = GetCurrentThreadId();
     // A redirect covered by another tool must keep its original destination forever.

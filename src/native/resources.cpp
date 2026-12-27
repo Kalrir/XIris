@@ -334,10 +334,10 @@ namespace xi12::native
 	}
 #endif
 
-	void Image::readback(Device *d, UINT s)
+	bool Image::readback(Device *d, UINT s)
 	{
 		if (!res || s >= shadow.size())
-			return;
+			return false;
 		colour_known = 0;   // (its pixels from the card, or the visibility test's answer)
 		// The game's visibility test reading its 16 x 16 result: answered from an earlier frame's copy, no wait.
 		// Check 9's record is the answer the game goes on to use (here the earlier frame's result).
@@ -345,7 +345,7 @@ namespace xi12::native
 #ifdef XI12_SCENE_DEBUG
 			record_probe_answer(renderer_of(d), *this, s);
 #endif
-			return;
+			return true;
 		}
 		Renderer &r = renderer_of(d);
 		// Opt-in attribution only: no stack walking in ordinary rendering.
@@ -401,7 +401,7 @@ namespace xi12::native
 			bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
 			rb = nullptr;
 			if (FAILED(r.dev->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&rb))))
-				return;
+				return false;
 			rb_size = total;
 		}
 		r.ensure_open();   // (a second read in a row finds the picture in COPY_SOURCE already: no transition to open the list)
@@ -426,7 +426,8 @@ namespace xi12::native
 		++r.stats_readback_waits;
 		uint8_t *p = nullptr;
 		D3D12_RANGE range = { 0, SIZE_T(total) };
-		if (SUCCEEDED(rb->Map(0, &range, reinterpret_cast<void **>(&p))))
+		if (FAILED(rb->Map(0, &range, reinterpret_cast<void **>(&p))))
+			return false;
 		{
 			const UINT level = s % levels;
 			const UINT pitch = row_pitch(format, level_width(level));
@@ -439,6 +440,7 @@ namespace xi12::native
 			record_probe_answer(r, *this, s);
 #endif
 		}
+		return true;
 	}
 
 	D3D12_CPU_DESCRIPTOR_HANDLE Image::rtv_handle(Device *d, UINT s)

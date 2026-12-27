@@ -210,7 +210,12 @@ void MaterialMaps::begin(Renderer &r, bool active) {
                 log("native: material maps: %s missing or unreadable (textures that need it draw without)", narrow(material_path(dir_, got.key)).c_str());
         } else if (!maps_.count(got.key)) {
             if (!upload(r, mat, m)) {
-                bad_.insert(got.key);
+                // No room on the GPU now: asked again at a later sweep below, and until then not at every draw. (A file larger
+                // than the upload ring may never fit: that one is not tried again.)
+                if (got.file.size() > r.upload_most())
+                    bad_.insert(got.key);
+                else if (asked_.insert(got.key).second)
+                    later_.push_back(got.key);
                 continue;
             }
             m.used = frame_;
@@ -221,6 +226,9 @@ void MaterialMaps::begin(Renderer &r, bool active) {
     if (frame_ < swept_ + 600)
         return;
     swept_ = frame_;
+    for (const uint64_t key : later_)
+        asked_.erase(key);
+    later_.clear();
     if (known_ + unknown_ != logged_) {   // (a few times a minute at most, when something changed)
         logged_ = known_ + unknown_;
         log("native: material maps: %u of our textures with maps (%u by their names), %u without, %zu maps on the GPU, %u unreadable; "
@@ -265,7 +273,7 @@ bool MaterialMaps::prepare(Renderer &r, Image &image, D3D12_CPU_DESCRIPTOR_HANDL
     auto found = maps_.find(image.material_map);
     if (found == maps_.end()) {
         if (bad_.count(image.material_map))
-            image.material_state = 1;   // (the pack's file is broken, or the GPU had no room: drawn without)
+            image.material_state = 1;   // (the pack's file is broken, or too large: drawn without)
         else if (may_read && asked_.insert(image.material_map).second)
             reader_.ask(image.material_map, material_path(dir_, image.material_map));
         return false;
@@ -349,6 +357,7 @@ void MaterialMaps::drop(Renderer &r, Map &m) {
 void MaterialMaps::close(Renderer &r) {
     reader_.stop();
     asked_.clear();
+    later_.clear();
     bad_.clear();
     for (auto &[key, m] : maps_)
         drop(r, m);

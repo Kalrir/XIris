@@ -25,6 +25,13 @@ bool capture_actor_refraction(const ActorView &view,ActorMaterialEffects &effect
             if (!destination.reback(this,destination.width,destination.height,source->wide())) return false;
             dirty_=DIRTY_ALL; memset(last_srvs_,0,sizeof last_srvs_);
         }
+        // Direct3D 12 answers a copy between two formats by removing the device. A picture in another one (a client whose
+        // world picture has no alpha): the body is the game's to draw.
+        if (const DXGI_FORMAT from=source->res->GetDesc().Format,made=destination.res->GetDesc().Format; from!=made) {
+            static bool told=false;
+            if (!told) { told=true; log("native: an Invisible body stays on the game's drawing: the picture behind it is in format %u, its copy in %u",unsigned(from),unsigned(made)); }
+            return false;
+        }
         copy_image(*source,destination);
         r_.transition(source->res,source->state,state);
     }

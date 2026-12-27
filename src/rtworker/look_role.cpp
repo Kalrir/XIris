@@ -4367,7 +4367,7 @@ void Helper::view_job(ID3D12GraphicsCommandList2 *list, Opened &g, const Slot *s
         ID3D12DescriptorHeap *heaps[] = {g.heap.Get()};
         list->SetDescriptorHeaps(1, heaps);
         list->SetComputeRootSignature(root_.Get());
-        const uint32_t constants[6] = {mode | (sr_done || held ? kBaseDlss : sun_done ? kBaseSun : 0u), out_w, out_h, 0u, width, height};
+        const uint32_t constants[6] = {mode | (sr_done || held ? kBaseDlss : sun_done || cleaned ? kBaseSun : 0u), out_w, out_h, 0u, width, height};
         list->SetComputeRootDescriptorTable(1, g.heap->GetGPUDescriptorHandleForHeapStart());
         list->SetComputeRoot32BitConstants(0, 6, constants, 0);
         list->SetPipelineState(pso_.Get());
