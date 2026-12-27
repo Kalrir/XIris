@@ -25,6 +25,7 @@ public:
     bool start(Renderer &r);
     // Off: the thread's frames shown and the thread stopped, the swap chain back on the game's queue. Nothing when off.
     void stop();
+    void shutdown();   // with the device: off, and its view table with it
     bool running() const { return renderer_ != nullptr; }
     ID3D12CommandQueue *queue() const { return queue_; }   // the swap chain's while running
     // On vblanks even with the game's vsync off (a screen that does not refresh when a frame arrives: the made frames would

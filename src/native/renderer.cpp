@@ -61,6 +61,8 @@ namespace xi12::native
 
 	template <class T> static void safe_release(T *&p) { if (p) { p->Release(); p = nullptr; } }
 
+	static constexpr UINT64 kDynPage = 4u << 20;   // dynamic buffers' pages (dyn_alloc)
+
 	UINT DescriptorHeapCpu::alloc()
 	{
 		std::lock_guard<std::mutex> lock(g_alloc_mutex);
@@ -85,7 +87,8 @@ namespace xi12::native
 		if (i == UINT(-1))
 			return;
 		std::lock_guard<std::mutex> lock(g_alloc_mutex);
-		free_list.push_back(i);
+		if (heap)   // (none: the device is released, its tables with it)
+			free_list.push_back(i);
 	}
 
 	static bool make_cpu_heap(ID3D12Device *dev, DescriptorHeapCpu &h, D3D12_DESCRIPTOR_HEAP_TYPE type, UINT n)
@@ -532,9 +535,116 @@ namespace xi12::native
 		return look_link.hand_off(queue, slot, fence_value + 1);
 	}
 
-	void Renderer::let_go_wait()
+	void Renderer::let_go_wait(bool abandon)
 	{
+		if (abandon && !letting_go_.empty())   // (never destroyed: a future of std::async waits for its thread as it goes)
+			new std::vector<std::future<void>>(std::move(letting_go_));
 		letting_go_.clear();   // (each waits for its thread as it goes)
+	}
+
+	void Renderer::shutdown(bool keep_device)
+	{
+		if (closed_)
+			return;
+		std::vector<ID3D12Resource *> memory;   // upload memory: mapped
+		{
+			std::lock_guard<std::mutex> lock(lists_mutex_);
+			std::lock_guard<std::mutex> arena_lock(arena_mutex_);
+			closed_ = true;
+			for (auto &r : releases_)
+				r.second->Release();
+			releases_.clear();
+			// (a slice larger than a page is a buffer of its own; one a buffer of the game still has goes with that: dyn_free)
+			for (auto &[size, slices] : dyn_free_)
+				if (size > kDynPage)
+					for (auto &s : slices)
+						memory.push_back(s.second.res);
+			dyn_free_.clear();
+			for (DynPage &p : dyn_pages_)
+				memory.push_back(p.res);
+			dyn_pages_.clear();
+			arena_frees_.clear();
+			for (ArenaBlock &b : arena_)
+				safe_release(b.res);
+			arena_.clear();
+		}
+		if (ring_)
+			memory.push_back(ring_);
+		ring_ = nullptr;
+		ring_cpu_ = nullptr;
+		ring_size_ = 0;   // (upload: no room for anything)
+		for (ID3D12Resource *r : memory)
+		{
+			r->Unmap(0, nullptr);
+			r->Release();
+		}
+		frame_times.reset();
+		frame_cost = FrameCost{};
+		for (ID3D12Fence *f : signal_after_)
+			f->Release();
+		signal_after_.clear();
+		eye_refs_.clear();
+		pre_blocks_.clear();
+		eye_owned_[0] = eye_owned_[1] = nullptr;
+		safe_release(list);
+		safe_release(eye_list_);
+		safe_release(pre_list_);
+		for (auto *allocators : { &alloc_, &eye_alloc_, &pre_alloc_ })
+			for (auto &a : *allocators)
+				safe_release(a);
+		safe_release(screen_pso_);
+		safe_release(screen_root_);
+		safe_release(root);
+		safe_release(srv_gpu);
+		safe_release(sampler_gpu);
+		sampler_cache_.clear();
+		{
+			std::lock_guard<std::mutex> lock(g_alloc_mutex);
+			for (DescriptorHeapCpu *h : { &srv_cpu, &rtv_cpu, &dsv_cpu })
+			{
+				safe_release(h->heap);
+				h->free_list = {};
+			}
+		}
+		safe_release(swap);
+		safe_release(fence_);
+		if (event_)
+			CloseHandle(event_);
+		event_ = nullptr;
+		safe_release(adapter);
+		if (keep_device)   // (the driver ends threads of its own with its last device, and waits for them)
+			queue = nullptr;
+		safe_release(queue);
+		drain_debug_messages();
+		report_left();
+		safe_release(info_);
+		if (keep_device)
+			dev = nullptr;
+		safe_release(dev);
+	}
+
+	void Renderer::report_left()
+	{
+		ID3D12DebugDevice *debug = nullptr;
+		if (!info_ || !dev || FAILED(dev->QueryInterface(IID_PPV_ARGS(&debug))))
+			return;
+		debug->ReportLiveDeviceObjects(D3D12_RLDO_DETAIL | D3D12_RLDO_IGNORE_INTERNAL);
+		debug->Release();
+		unsigned left = 0;
+		for (UINT64 i = 0; i < info_->GetNumStoredMessages(); ++i)
+		{
+			SIZE_T len = 0;
+			if (FAILED(info_->GetMessage(i, nullptr, &len)) || !len)
+				continue;
+			std::vector<uint8_t> buf(len);
+			auto *m = reinterpret_cast<D3D12_MESSAGE *>(buf.data());
+			if (FAILED(info_->GetMessage(i, m, &len)) || !strstr(m->pDescription, "Live ID3D12") || strstr(m->pDescription, "Live ID3D12Device"))
+				continue;
+			if (++left <= 32)
+				log("native: left behind by the released device: %.*s", static_cast<int>(m->DescriptionByteLength), m->pDescription);
+		}
+		info_->ClearStoredMessages();
+		log("native: the released device left %u Direct3D objects", left);
 	}
 
 	void Renderer::wait_idle()
@@ -593,6 +703,8 @@ namespace xi12::native
 	UploadAlloc Renderer::dyn_alloc(UINT size, UINT &size_class)
 	{
 		std::lock_guard<std::mutex> lock(lists_mutex_);
+		if (closed_)
+			return {};
 		UINT cls = 256;
 		while (cls < size)
 			cls <<= 1;
@@ -605,19 +717,18 @@ namespace xi12::native
 			fl.pop_front();
 			return a;
 		}
-		constexpr UINT64 kPage = 4u << 20;
 		UploadAlloc a;
-		if (cls > kPage)
+		if (cls > kDynPage)
 		{
 			// Dedicated slice for very large buffers (its own buffer: the open page below stays the open page).
 			if ((a.res = mapped_upload(dev, cls, a.cpu)) != nullptr)
 				a.gpu = a.res->GetGPUVirtualAddress();
 			return a;
 		}
-		if (dyn_pages_.empty() || dyn_pages_.back().used + cls > kPage)
+		if (dyn_pages_.empty() || dyn_pages_.back().used + cls > kDynPage)
 		{
 			uint8_t *cpu = nullptr;
-			ID3D12Resource *r = mapped_upload(dev, kPage, cpu);
+			ID3D12Resource *r = mapped_upload(dev, kDynPage, cpu);
 			if (!r)
 				return a;
 			dyn_pages_.push_back({ r, cpu, 0 });
@@ -634,7 +745,12 @@ namespace xi12::native
 	void Renderer::dyn_free(const UploadAlloc &a, UINT size_class)
 	{
 		std::lock_guard<std::mutex> lock(lists_mutex_);
-		if (a.res)
+		if (closed_)   // (its page is gone; a buffer of its own goes now)
+		{
+			if (a.res && size_class > kDynPage)
+				a.res->Release();
+		}
+		else if (a.res)
 			dyn_free_[size_class].emplace_back(pending_value(), a);
 	}
 
@@ -739,7 +855,7 @@ namespace xi12::native
 		// With no memory or thread to be had (std::async then throws, and not always bad_alloc) the batch is released here. The
 		// room in the list first: a failure after the thread has started would release everything twice.
 		std::shared_ptr<std::vector<IUnknown *>> batch;
-		if (due.size() >= 32)
+		if (due.size() >= 32 && !closing_)
 			try
 			{
 				letting_go_.reserve(letting_go_.size() + 1);
@@ -771,6 +887,8 @@ namespace xi12::native
 	{
 		const UINT64 need = ((std::max)(size, UINT64(4)) + kArenaAlign - 1) & ~(kArenaAlign - 1);
 		std::lock_guard<std::mutex> lock(arena_mutex_);
+		if (closed_)
+			return {};
 		UINT best = UINT(-1);
 		std::multimap<UINT64, UINT64>::iterator best_it;
 		if (need <= kArenaDedicated)
@@ -853,7 +971,8 @@ namespace xi12::native
 		if (!range.res)
 			return;
 		std::lock_guard<std::mutex> lock(arena_mutex_);
-		arena_frees_.emplace_back(pending_value(), range);
+		if (!closed_)
+			arena_frees_.emplace_back(pending_value(), range);
 	}
 
 	// arena_mutex_ held
@@ -971,7 +1090,9 @@ namespace xi12::native
 	void Renderer::release_later(IUnknown *obj)
 	{
 		std::lock_guard<std::mutex> lock(lists_mutex_);
-		if (obj)
+		if (closed_ && obj)   // (the game let it go after its device: the card was done with it then)
+			obj->Release();
+		else if (obj)
 			releases_.emplace_back(pending_value(), obj);
 	}
 

@@ -132,6 +132,7 @@ namespace xi12::native
 	public:
 		bool init(Renderer *r);
 		bool init_stereo();
+		void shutdown();   // with the device, once the card is done: every pipeline and shader, and the cache's file
 		ID3D12PipelineState *get(const DrawKey &k, const VertexDecl &decl, ShaderObj *vs, ShaderObj *ps);
 		size_t pso_count() const { return psos_.size(); }
 		double compile_ms = 0, pso_ms = 0;          // D3DCompile time, CreateGraphicsPipelineState time

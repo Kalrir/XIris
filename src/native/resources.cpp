@@ -71,6 +71,8 @@ namespace xi12::native
 		if (pool == D3DPOOL_SYSTEMMEM || pool == D3DPOOL_SCRATCH)
 			return true;   // CPU only
 		Renderer &r = renderer_of(d);
+		if (r.closed())   // (asked of a released device)
+			return false;
 		const bool expand = (fmt == D3DFMT_A4R4G4B4 || fmt == D3DFMT_X4R4G4B4) && !supports_4444(d);
 		D3D12_HEAP_PROPERTIES hp = {};
 		hp.Type = D3D12_HEAP_TYPE_DEFAULT;
@@ -334,7 +336,7 @@ namespace xi12::native
 
 	bool Image::readback(Device *d, UINT s)
 	{
-		if (!res || s >= shadow.size())
+		if (!res || s >= shadow.size() || renderer_of(d).closed())   // (closed: its device is released)
 			return false;
 		colour_known = 0;   // (its pixels from the card, or the visibility test's answer)
 		// The game's visibility test reading its 16 x 16 result: answered from an earlier frame's copy, no wait.
@@ -814,9 +816,15 @@ namespace xi12::native
 			return D3DERR_INVALIDCALL;
 		if (sz == 0 || sz > size - offset)   // (not offset + sz: a size near 0xFFFFFFFF would wrap past the test)
 			sz = size - offset;
-		if (dynamic)
+		Renderer &r = renderer_of(d);
+		if (dynamic && r.closed())
 		{
-			Renderer &r = renderer_of(d);
+			// Its device is released, and the upload memory with it: a lock that still comes gets memory of the buffer's own.
+			try { shadow.resize(size); }
+			catch (const std::bad_alloc &) { return D3DERR_OUTOFVIDEOMEMORY; }
+		}
+		else if (dynamic)
+		{
 			if (flags & D3DLOCK_DISCARD)
 			{
 				r.dyn_free(slice, slice_class);

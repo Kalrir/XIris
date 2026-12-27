@@ -451,6 +451,7 @@ void replay_teardown() {
     if (replay_runs_ || !replay_why_.empty())
         log("native: spell distortion: %llu runs, %llu steps (%llu held again without the game's call, %llu blending nothing left out, "
             "%llu lost), %llu in the longest run",replay_runs_,replay_steps_n_,replay_repeats_,replay_still_,replay_lost_,replay_most_);
+    replay_steps_.clear(); replay_copy_held_=false;   // (a frame that never ended: nothing draws them now)
     for (const auto &[why,n]:replay_why_) log("native: spell distortion: %llu draws not a step (%s)",n,why.c_str());
     if (replay_device_==this) { game::remove(replay_particle_patch_); game::remove(replay_walk_patch_); replay_device_=nullptr; }
 }

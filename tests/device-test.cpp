@@ -1,8 +1,9 @@
 // The device test: a stand-in game. It loads our d3d8.dll (the inspection build) as the game does, makes a device on a real
 // (hidden) window, draws a few dozen frames through the ordinary Direct3D 8 calls and reads the colours back. Then what no
 // other test reaches: a Reset, a Reset that fails, a window whose swap chain cannot be made, a drawing limit below the
-// update rate, copies that cannot be made, and a second device after the first is released. There is no FFXiMain.dll here:
-// every search of the game's code finds nothing, and the renderer runs without it.
+// update rate, copies that cannot be made, a second device after the first is released, what a released device leaves in
+// memory, and textures and buffers used after their device. There is no FFXiMain.dll here: every search of the game's code
+// finds nothing, and the renderer runs without it.
 //
 // Colours are read in the middle of shapes, with a margin, and never whole pictures (drivers differ in the last digit). Time
 // is only ever checked from below (a wait that did not happen), so a slow PC fails nothing.
@@ -10,6 +11,7 @@
 // It works in device-test\ beside itself (a copy of the DLL, its xiris.ini, its xiris.log): the log stays there to be read.
 // Usage: device-tests <d3d8.dll> [--warp]   (--warp: Windows' software card, for a PC without a graphics card)
 #include "d3d8.hpp"
+#include <dxgi1_4.h>
 #include <algorithm>
 #include <cstdarg>
 #include <cstdint>
@@ -23,6 +25,8 @@
 #include <string>
 #include <thread>
 #include <vector>
+
+#pragma comment(lib, "dxgi.lib")
 
 namespace {
 int g_checks = 0, g_failures = 0;
@@ -416,21 +420,134 @@ bool copies(Game &g) {
     return draws(g, "after the copies");
 }
 
+// ---- 6. a released device, and the next one -------------------------------------------------------------------------------
+// This process' memory: its address space not free, and what it holds on the graphics cards (theirs and the shared), in MB.
+struct Memory { double space = 0, card = 0; };
+Memory memory_now() {
+    Memory m;
+    MEMORY_BASIC_INFORMATION b{};
+    for (uint64_t at = 0; at < UINT32_MAX && VirtualQuery(reinterpret_cast<void *>(uintptr_t(at)), &b, sizeof b); at = uint64_t(uintptr_t(b.BaseAddress)) + b.RegionSize)
+        if (b.State != MEM_FREE) m.space += double(b.RegionSize) / (1 << 20);
+    IDXGIFactory1 *factory = nullptr;
+    if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory)))) return m;
+    IDXGIAdapter1 *card = nullptr;
+    for (UINT i = 0; factory->EnumAdapters1(i, &card) == S_OK; ++i) {
+        IDXGIAdapter3 *ask3 = nullptr;
+        if (SUCCEEDED(card->QueryInterface(IID_PPV_ARGS(&ask3)))) {
+            for (const auto group : {DXGI_MEMORY_SEGMENT_GROUP_LOCAL, DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL}) {
+                DXGI_QUERY_VIDEO_MEMORY_INFO v{};
+                if (SUCCEEDED(ask3->QueryVideoMemoryInfo(0, group, &v))) m.card += double(v.CurrentUsage) / (1 << 20);
+            }
+            ask3->Release();
+        }
+        card->Release();
+    }
+    factory->Release();
+    return m;
+}
+// What a released device may leave, in MB: the heaps' and the drivers' own growth, far below any of the renderer's pieces
+// that matter (its upload ring is 96). The first device is not held to the address space: the graphics card's driver and
+// Direct3D's own files, which it loads, stay.
+constexpr double kSpaceMargin = 16, kCardMargin = 8;
+Memory g_before, g_released;   // before the first device, and after the last one released
+
+// `kept`: Direct3D's own device stayed (loader_lock), and with it the freed memory its driver keeps for the next one. From
+// then on that is what "before" is: the next device has to take it up, not add to it.
+void released(const char *who, bool kept = false) {
+    const Memory last = g_released;
+    const bool first = last.space == 0;
+    Memory m;
+    // (Direct3D keeps the memory of a freed upload buffer some seconds for the next one of its size, also in a program with
+    // nothing of ours in it: waited for)
+    for (int i = 0; i < 80; ++i) {
+        m = memory_now();
+        if (kept || (m.card <= g_before.card + kCardMargin && (first || m.space <= last.space + kSpaceMargin))) break;
+        Sleep(250);
+    }
+    std::printf("%s released: %.1f MB of address space in use (%+.1f), %.1f MB of graphics memory (%.1f before any device)\n", who, m.space,
+                m.space - (first ? g_before : last).space, m.card, g_before.card);
+    g_released = m;
+    if (kept) { g_before.card = m.card; return; }
+    check(m.card <= g_before.card + kCardMargin, "%s left %.1f MB of graphics memory behind (%.0f allowed)", who, m.card - g_before.card, kCardMargin);
+    if (!first) check(m.space <= last.space + kSpaceMargin, "%s left %.1f MB of address space behind (%.0f allowed)", who, m.space - last.space, kSpaceMargin);
+}
+
 void close(Game &g, const char *who) {
-    g.device->SetTexture(0, nullptr);
-    g.device->SetStreamSource(0, nullptr, 0);
-    g.device->SetIndices(nullptr, 0);
+    const size_t from = log_text().size();
+    // (what the game had bound stays bound: letting go of that is the device's part)
     g.drop_art();
     const ULONG left = g.device->Release();
     g.device = nullptr;
     check(left == 0, "%s: nothing holds the device after its Release (%lu)", who, left);
-    // Everything the game made is given back. Known and left as it is: the device keeps its own window picture and depth, and
-    // the renderer under them (review F2: some 150 MB of address space for each "Play again" from the viewer).
-    check(ask("images") <= 2 && ask("buffers") == 0, "%s: only its own two pictures are left (%llu pictures, %llu buffers)", who, ask("images"), ask("buffers"));
-    std::printf("%s released: %llu MB of graphics memory still held\n", who, ask("memory") >> 20);
+    check(ask("images") == 0 && ask("buffers") == 0, "%s: no picture or buffer is left (%llu pictures, %llu buffers)", who, ask("images"), ask("buffers"));
+    check(!logged("left behind by the released device", from), "%s: Direct3D knows of no object left behind (the log names them)", who);
+    released(who);
+}
+
+// The game may let its textures and buffers go only after the device, and lock them once more before.
+bool leftovers(Game &g) {
+    IDirect3DDevice8 &d = *g.device;
+    IDirect3DTexture8 *kept = plain(&d, kRed), *target = nullptr;
+    IDirect3DSurface8 *into = nullptr;
+    IDirect3DVertexBuffer8 *still = nullptr, *moving = nullptr, *large = nullptr;
+    constexpr UINT kLarge = 6u << 20;   // (past the renderer's 4 MB pages: one of its own)
+    OK(d.CreateTexture(64, 64, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A8R8G8B8, D3DPOOL_DEFAULT, &target));
+    OK(d.CreateVertexBuffer(4096, D3DUSAGE_WRITEONLY, kWorldVertex, D3DPOOL_MANAGED, &still));
+    OK(d.CreateVertexBuffer(4096, D3DUSAGE_WRITEONLY | D3DUSAGE_DYNAMIC, kWorldVertex, D3DPOOL_DEFAULT, &moving));
+    OK(d.CreateVertexBuffer(kLarge, D3DUSAGE_WRITEONLY | D3DUSAGE_DYNAMIC, kWorldVertex, D3DPOOL_DEFAULT, &large));
+    NEED(kept && target && still && moving && large, "textures and buffers to keep");
+    target->GetSurfaceLevel(0, &into);
+    d.SetTexture(1, kept);
+    DWORD block = 0;
+    OK(d.CreateStateBlock(D3DSBT_ALL, &block));   // (it holds what is bound)
+    d.SetTexture(1, nullptr);
+    g.frame(tint_of(2));
+    OK(g.present());
+    g.drop_art();
+    const ULONG left = d.Release();
+    g.device = nullptr;
+    check(left == 0, "the third device: nothing holds it after its Release (%lu)", left);
+    D3DLOCKED_RECT r{};
+    OK(kept->LockRect(0, &r, nullptr, 0));
+    check(near_to(pixel(r, 4, 4), kRed, 0), "a texture kept past its device still has its picture");
+    kept->UnlockRect(0);
+    check(FAILED(into->LockRect(&r, nullptr, D3DLOCK_READONLY)), "a picture only the card had is gone with the device");
+    const struct { IDirect3DVertexBuffer8 *buffer; UINT size; DWORD flags; } locks[] = {
+        {still, 4096, 0}, {moving, 4096, D3DLOCK_NOOVERWRITE}, {moving, 4096, D3DLOCK_DISCARD}, {large, kLarge, D3DLOCK_DISCARD}, {large, kLarge, 0}};
+    for (const auto &l : locks) {
+        BYTE *to = nullptr;
+        const HRESULT hr = l.buffer->Lock(0, 0, &to, l.flags);
+        check(SUCCEEDED(hr) && to, "a buffer kept past its device locks (flags 0x%lX) -> 0x%08lX", l.flags, hr);
+        if (SUCCEEDED(hr) && to) memset(to, 1, l.size);
+        l.buffer->Unlock();
+    }
+    for (IUnknown *o : {static_cast<IUnknown *>(into), static_cast<IUnknown *>(target), static_cast<IUnknown *>(kept), static_cast<IUnknown *>(still),
+                        static_cast<IUnknown *>(moving), static_cast<IUnknown *>(large)})
+        o->Release();
+    check(ask("images") == 0 && ask("buffers") == 0, "the third device: what the game let go late is gone too (%llu pictures, %llu buffers)", ask("images"), ask("buffers"));
+    released("the third device");
+    return true;
+}
+
+// A game let go of as a DLL gives its device back under Windows' loader lock: no thread can start or end until the lock is
+// free, and Direct3D's device waits for its driver's threads. So that object stays, and the rest goes without a hang.
+void loader_lock(Game &g) {
+    const HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+    const auto take = reinterpret_cast<LONG(NTAPI *)(ULONG, ULONG *, ULONG_PTR *)>(GetProcAddress(ntdll, "LdrLockLoaderLock"));
+    const auto give = reinterpret_cast<LONG(NTAPI *)(ULONG, ULONG_PTR)>(GetProcAddress(ntdll, "LdrUnlockLoaderLock"));
+    ULONG_PTR cookie = 0;
+    const bool held = take && give && take(0, nullptr, &cookie) >= 0;
+    check(held, "the loader lock is taken");
+    g.drop_art();
+    g.device->Release();
+    g.device = nullptr;
+    if (held) give(0, cookie);
+    check(ask("images") == 0 && ask("buffers") == 0, "released under the loader lock: no picture or buffer is left (%llu, %llu)", ask("images"), ask("buffers"));
+    released("the fourth device, under the loader lock,", true);
 }
 
 bool play(Game &g) {
+    g_before = memory_now();
     if (!g.open(kWide, kHigh) || !g.make_art() || !draws(g, "without the game")) return false;
     ask("clock");   // (the frame limits need the game's clock: a stand-in for it, from here)
     if (!resets(g) || !swap_chain(g) || !drawing_limit(g) || !copies(g)) return false;
@@ -438,9 +555,22 @@ bool play(Game &g) {
     // The PlayOnline viewer's "Play again": another device in the same process, on the same window.
     if (!g.open(kWide, kHigh) || !g.make_art() || !draws(g, "a second device")) return false;
     close(g, "the second device");
+    if (!g.open(kWide, kHigh) || !g.make_art() || !draws(g, "a third device") || !leftovers(g)) return false;
+    // One that cannot be made (there is no such window) leaves nothing either.
+    D3DPRESENT_PARAMETERS8 pp = g.pp;
+    pp.hDeviceWindow = reinterpret_cast<HWND>(uintptr_t(0x7FFFFFF0));
+    IDirect3DDevice8 *none = nullptr;
+    check(FAILED(g.d3d->CreateDevice(0, D3DDEVTYPE_HAL, pp.hDeviceWindow, D3DCREATE_HARDWARE_VERTEXPROCESSING, &pp, &none)) && !none, "a device without a window is refused");
+    released("a device that could not be made");
+    if (!g.open(kWide, kHigh) || !g.make_art() || !draws(g, "a fourth device")) return false;
+    loader_lock(g);
+    if (!g.open(kWide, kHigh) || !g.make_art() || !draws(g, "a fifth device")) return false;
+    g.drop_art();
+    check(g.device->Release() == 0, "the fifth device goes");
+    g.device = nullptr;
+    released("the fifth device");
     return true;
 }
-
 bool prepare(const std::filesystem::path &dll, bool warp) {
     std::error_code e;
     wchar_t self[MAX_PATH]{};
