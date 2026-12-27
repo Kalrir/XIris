@@ -125,8 +125,10 @@ std::string report_text(const std::string &version, const std::string &system, c
     for (const auto &[k, x] : start) all.push_back(k + "=" + x);
     if (!all.empty()) s += "In xiris.ini: " + list(all) + "\n";
     all.clear();
-    for (const char *k : { "look_reason", "fallback", "helper_why", "rt_why", "dlss_why", "fsr_why", "framegen_why", "dlss5_why", "timing_why", "zone_notice", "memory_notice" })
+    for (const char *k : { "look_reason", "fallback", "helper_why", "rt_why", "dlss_why", "fsr_why", "framegen_why", "dlss5_why", "timing_why", "zone_notice" })
         if (const std::string why = get(std::string("state_") + k); !why.empty()) all.push_back(std::string(k) + ": " + why);
+    // (in fixed words: the notice names the program the game runs in, and a private server's own can be named after the server)
+    if (!get("state_memory_notice").empty()) all.push_back("memory_notice: the game has 2 GB of address space");
     if (!all.empty()) s += "XIris says: " + list(all) + "\n";
 
     if (!game.launcher.empty()) s += "Plugins" + count(game.plugins) + list(game.plugins) + "\n";

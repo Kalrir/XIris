@@ -18,6 +18,7 @@ constexpr uint32_t magic = 0x4B4F4F4C, version = 63;   // 32:the effects mask; 3
 enum : LONG { Starting = 0, Ready = 1, Failed = 2, Stopped = 3 };
 constexpr DWORD exit_other_version = 4;   // the helper's exit code when this block is another XIris version's
 constexpr DWORD exit_dll_missing = 6;     // ... when one of its graphics DLLs could not be loaded (main.cpp; xiris-helper.log names it)
+constexpr DWORD exit_card_lost = 7;       // ... when the graphics card was lost (a driver reset, say; xiris-helper.log has the code)
 enum : uint32_t { ModeOff = 0, ModeCopy = 1, ModeMark = 2 };
 // The state of each of the helper's parts (Control::sr_state for DLSS, sun_state, bounce_state, lamp_state).
 // PartStalled (DLSS): made for the current pictures, but NVIDIA refused the last evaluate; the helper's copy meanwhile,
@@ -557,6 +558,10 @@ static_assert(offsetof(Control, sun_passes) == 192 && offsetof(Control, sun_body
               offsetof(Control, relay_inputs) == 448 + slot_count * sizeof(Slot) && offsetof(Control, nr_state) == 472 + slot_count * sizeof(Slot) &&
               offsetof(Control, cost_want) == 480 + slot_count * sizeof(Slot) && offsetof(Control, bounce_pictures) == 544 + slot_count * sizeof(Slot) &&
               sizeof(Control) == 560 + slot_count * sizeof(Slot), "the control block's layout is part of the ABI");
+
+// The hand-off's own lamps change the picture: their dial is up, or one of their checks is shown. (At 0 % the renderer
+// sends a dial just above 0, so the game's own lamp light stays out: far less than one step of an 8-bit colour.)
+inline bool lamps_drawn(const Slot &s) { return s.lamp_direct >= 0.001f || (s.lamp_direct > 0 && s.lamp_show != 0); }
 
 inline uint64_t read64(const volatile LONG64 &v) { return uint64_t(InterlockedCompareExchange64(const_cast<volatile LONG64 *>(&v), 0, 0)); }
 inline void write64(volatile LONG64 &v, uint64_t value) { InterlockedExchange64(&v, LONG64(value)); }

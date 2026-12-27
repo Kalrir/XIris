@@ -1022,7 +1022,7 @@ constexpr unsigned LookPresets = 4, LookPresetOff = 5;
 bool look_preset(LookOptions &o, unsigned preset);
 unsigned look_preset_of(const LookOptions &o);
 const char *look_preset_keys();   // the values' keys a preset sets, comma-separated
-// xiris.ini's look keys (native.look, native.rt_sun,...: docs/HOW-IT-WORKS.md) over `o`, each read only when it is in the
+// xiris.ini's look keys (native.look, native.rt_sun,...: kLookSettings has most; docs/SETTINGS.md those players use) over `o`, each read only when it is in the
 // file: `get(key)` gives its text ("" when absent); a text not understood keeps the value and is told to `complain`.
 void look_read_ini(LookOptions &o, const std::function<std::string(const char *key)> &get,
                    const std::function<void(const std::string &line)> &complain);

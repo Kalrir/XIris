@@ -9,6 +9,7 @@
 #include <cstring>
 #include <map>
 #include <mutex>
+#include <set>
 #include <share.h>
 #include <vector>
 
@@ -97,6 +98,12 @@ namespace xi12
 	{
 		if (!g_log)
 		{
+			// (a folder that cannot be written: tried again every five seconds, not all eighteen names at every line)
+			static ULONGLONG tried = 0;
+			const ULONGLONG now = GetTickCount64();
+			if (tried && now - tried < 5000)
+				return;
+			tried = now;
 			g_log = open_log(dll_dir() + L"\\");
 			if (!g_log)
 				return;
@@ -142,15 +149,6 @@ namespace xi12
 	static bool g_cfg_loaded = false;
 	static Backend g_backend = Backend::D3D12;
 
-	static std::string trim(const std::string &s)
-	{
-		const size_t a = s.find_first_not_of(" \t\r\n");
-		if (a == std::string::npos)
-			return {};
-		return s.substr(a, s.find_last_not_of(" \t\r\n") - a + 1);
-	}
-
-
 	// Keys that are no longer settings of the build you play. A package or document may still set them: each such line
 	// is named in the log, so none changes meaning silently. Switch gone: its fix is always on. Removed: the feature
 	// left the renderer (step 4). Inspection: a development switch only the inspection build reads. Moved: the feature
@@ -195,7 +193,8 @@ namespace xi12
 		for (const auto &k : kNotSettings) {
 			const auto it = g_cfg.find(k.key);
 			if (it == g_cfg.end()) continue;
-			const int v = atoi(it->second.c_str());
+			int v = 0;
+			layout::number_in(it->second, v);
 			const bool same = v == k.value;
 			if (!strcmp(k.what, "inspection")) {
 #ifdef XI12_SCENE_DEBUG
@@ -222,25 +221,8 @@ namespace xi12
 		if (g_cfg_loaded)
 			return;
 		g_cfg_loaded = true;
-		if (FILE *f = _wfopen((dll_dir() + L"\\xiris.ini").c_str(), L"r"))
-		{
-			char line[1024];
-			while (fgets(line, sizeof(line), f))
-			{
-				std::string s = trim(line);
-				if (s.empty() || s[0] == ';' || s[0] == '#' || s[0] == '[')
-					continue;
-				const size_t eq = s.find('=');
-				if (eq == std::string::npos)
-					continue;
-				std::string v = trim(s.substr(eq + 1));
-				const size_t c = v.find_first_of(";#");
-				if (c != std::string::npos)
-					v = trim(v.substr(0, c));
-				g_cfg[trim(s.substr(0, eq))] = v;
-			}
-			fclose(f);
-		}
+		if (!layout::read_settings(dll_dir() + L"\\xiris.ini", [](const std::string &key, const std::string &v) { g_cfg[key] = v; }))
+			log("xiris.ini is saved as UTF-16 (Unicode) and was not read: save it as UTF-8");
 		char env[64] = {};
 		if (GetEnvironmentVariableA("XI12_BACKEND", env, sizeof(env)))
 			g_cfg["backend"] = env;
@@ -266,7 +248,22 @@ namespace xi12
 		const auto it = g_cfg.find(key);
 		return it == g_cfg.end() ? std::string(def) : it->second;
 	}
-	int cfg_int(const char *key, int def) { const std::string v = cfg(key, ""); return v.empty() ? def : atoi(v.c_str()); }
+	int cfg_int(const char *key, int def)
+	{
+		const std::string v = cfg(key, "");
+		if (v.empty())
+			return def;
+		int n = 0;
+		if (!layout::number_in(v, n))
+		{
+			static std::mutex mutex;   // (some keys are asked for again and again, and not by one thread alone: said once each)
+			static std::set<std::string> said;
+			std::lock_guard<std::mutex> lock(mutex);
+			if (said.insert(key).second)
+				log("xiris.ini: %s = %.80s is no number, on or off: taken as 0", key, v.c_str());
+		}
+		return n;
+	}
 	int cfg_inspection_int(const char *key, int def)
 	{
 #ifdef XI12_SCENE_DEBUG

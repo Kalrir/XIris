@@ -44,24 +44,26 @@ list(SORT XI12_SDK_BINS ORDER DESCENDING)
 list(TRANSFORM XI12_SDK_BINS APPEND "/x64")
 find_program(XI12_DXC dxc HINTS ${XI12_SDK_BINS} NO_DEFAULT_PATH)
 if(XI12_DXC)
+  # -HV 2021 on every line: && , || and ?: stop at the first part that decides, which the shaders count on to skip rays. An
+  # older dxc's own default works out both sides, and would trace them all.
   set(XI12_SUN_HEADER "${CMAKE_CURRENT_BINARY_DIR}/look_sun_cs.h")
   add_custom_command(OUTPUT "${XI12_SUN_HEADER}"
-    COMMAND "${XI12_DXC}" -T cs_6_5 -E main -O3 -Fh "${XI12_SUN_HEADER}" -Vn kLookSunCs "${CMAKE_CURRENT_SOURCE_DIR}/look_sun.hlsl"
+    COMMAND "${XI12_DXC}" -T cs_6_5 -E main -HV 2021 -O3 -Fh "${XI12_SUN_HEADER}" -Vn kLookSunCs "${CMAKE_CURRENT_SOURCE_DIR}/look_sun.hlsl"
     DEPENDS look_sun.hlsl look_common.hlsli look_lamps.hlsli VERBATIM)
   # Lamps and torches as our own lights: the same file's second program.
   set(XI12_SUN_LAMPS_HEADER "${CMAKE_CURRENT_BINARY_DIR}/look_sun_lamps_cs.h")
   add_custom_command(OUTPUT "${XI12_SUN_LAMPS_HEADER}"
-    COMMAND "${XI12_DXC}" -T cs_6_5 -E lamps -O3 -Fh "${XI12_SUN_LAMPS_HEADER}" -Vn kLookSunLampsCs "${CMAKE_CURRENT_SOURCE_DIR}/look_sun.hlsl"
+    COMMAND "${XI12_DXC}" -T cs_6_5 -E lamps -HV 2021 -O3 -Fh "${XI12_SUN_LAMPS_HEADER}" -Vn kLookSunLampsCs "${CMAKE_CURRENT_SOURCE_DIR}/look_sun.hlsl"
     DEPENDS look_sun.hlsl look_common.hlsli look_lamps.hlsli VERBATIM)
   # Contact shading's ray pass (look_sun.hlsl's `occlusion`), the same way.
   set(XI12_SUN_AO_HEADER "${CMAKE_CURRENT_BINARY_DIR}/look_sun_occlusion_cs.h")
   add_custom_command(OUTPUT "${XI12_SUN_AO_HEADER}"
-    COMMAND "${XI12_DXC}" -T cs_6_5 -E occlusion -O3 -Fh "${XI12_SUN_AO_HEADER}" -Vn kLookSunOcclusionCs "${CMAKE_CURRENT_SOURCE_DIR}/look_sun.hlsl"
+    COMMAND "${XI12_DXC}" -T cs_6_5 -E occlusion -HV 2021 -O3 -Fh "${XI12_SUN_AO_HEADER}" -Vn kLookSunOcclusionCs "${CMAKE_CURRENT_SOURCE_DIR}/look_sun.hlsl"
     DEPENDS look_sun.hlsl look_common.hlsli look_lamps.hlsli VERBATIM)
   # Light shafts' walk through the air (look_sun.hlsl's `shafts`), the same way.
   set(XI12_SUN_SHAFTS_HEADER "${CMAKE_CURRENT_BINARY_DIR}/look_sun_shafts_cs.h")
   add_custom_command(OUTPUT "${XI12_SUN_SHAFTS_HEADER}"
-    COMMAND "${XI12_DXC}" -T cs_6_5 -E shafts -O3 -Fh "${XI12_SUN_SHAFTS_HEADER}" -Vn kLookSunShaftsCs "${CMAKE_CURRENT_SOURCE_DIR}/look_sun.hlsl"
+    COMMAND "${XI12_DXC}" -T cs_6_5 -E shafts -HV 2021 -O3 -Fh "${XI12_SUN_SHAFTS_HEADER}" -Vn kLookSunShaftsCs "${CMAKE_CURRENT_SOURCE_DIR}/look_sun.hlsl"
     DEPENDS look_sun.hlsl look_common.hlsli look_lamps.hlsli VERBATIM)
   # Without rays (look_maps.hpp): the sun pass and light shafts' walk asking the shadow maps (look_sun.hlsl built with
   # SHADOW_MAPS, shader model 6.0, so a card without ray tracing can run them), and the maps' own drawing (look_maps.hlsl).
@@ -69,7 +71,7 @@ if(XI12_DXC)
   foreach(entry main shafts)
     set(header "${CMAKE_CURRENT_BINARY_DIR}/look_sun_maps_${entry}_cs.h")
     add_custom_command(OUTPUT "${header}"
-      COMMAND "${XI12_DXC}" -T cs_6_0 -E ${entry} -O3 -D SHADOW_MAPS -Fh "${header}" -Vn kLookSunMaps_${entry} "${CMAKE_CURRENT_SOURCE_DIR}/look_sun.hlsl"
+      COMMAND "${XI12_DXC}" -T cs_6_0 -E ${entry} -HV 2021 -O3 -D SHADOW_MAPS -Fh "${header}" -Vn kLookSunMaps_${entry} "${CMAKE_CURRENT_SOURCE_DIR}/look_sun.hlsl"
       DEPENDS look_sun.hlsl look_common.hlsli look_lamps.hlsli VERBATIM)
     list(APPEND XI12_MAPS_HEADERS "${header}")
   endforeach()
@@ -79,7 +81,7 @@ if(XI12_DXC)
     list(GET pair 1 stage)
     set(header "${CMAKE_CURRENT_BINARY_DIR}/look_maps_${entry}_${stage}.h")
     add_custom_command(OUTPUT "${header}"
-      COMMAND "${XI12_DXC}" -T ${stage}_6_0 -E ${entry} -O3 -Fh "${header}" -Vn kLookMaps_${entry} "${CMAKE_CURRENT_SOURCE_DIR}/look_maps.hlsl"
+      COMMAND "${XI12_DXC}" -T ${stage}_6_0 -E ${entry} -HV 2021 -O3 -Fh "${header}" -Vn kLookMaps_${entry} "${CMAKE_CURRENT_SOURCE_DIR}/look_maps.hlsl"
       DEPENDS look_maps.hlsl look_common.hlsli VERBATIM)
     list(APPEND XI12_MAPS_HEADERS "${header}")
   endforeach()
@@ -88,7 +90,7 @@ if(XI12_DXC)
   foreach(entry tidy spread across occlude_across compose air)
     set(header "${CMAKE_CURRENT_BINARY_DIR}/look_soft_${entry}_cs.h")
     add_custom_command(OUTPUT "${header}"
-      COMMAND "${XI12_DXC}" -T cs_6_0 -E ${entry} -O3 -Fh "${header}" -Vn kLookSoft_${entry} "${CMAKE_CURRENT_SOURCE_DIR}/look_soft.hlsl"
+      COMMAND "${XI12_DXC}" -T cs_6_0 -E ${entry} -HV 2021 -O3 -Fh "${header}" -Vn kLookSoft_${entry} "${CMAKE_CURRENT_SOURCE_DIR}/look_soft.hlsl"
       DEPENDS look_soft.hlsl VERBATIM)
     list(APPEND XI12_SOFT_HEADERS "${header}")
   endforeach()
@@ -97,7 +99,7 @@ if(XI12_DXC)
   foreach(entry meters wipe view truth traced mirrors)
     set(header "${CMAKE_CURRENT_BINARY_DIR}/look_bounce_${entry}_cs.h")
     add_custom_command(OUTPUT "${header}"
-      COMMAND "${XI12_DXC}" -T cs_6_5 -E ${entry} -O3 -Fh "${header}" -Vn kLookBounce_${entry} "${CMAKE_CURRENT_SOURCE_DIR}/look_bounce.hlsl"
+      COMMAND "${XI12_DXC}" -T cs_6_5 -E ${entry} -HV 2021 -O3 -Fh "${header}" -Vn kLookBounce_${entry} "${CMAKE_CURRENT_SOURCE_DIR}/look_bounce.hlsl"
       DEPENDS look_bounce.hlsl look_common.hlsli look_bounce_read.hlsli look_lamps.hlsli VERBATIM)
     list(APPEND XI12_BOUNCE_HEADERS "${header}")
   endforeach()
@@ -106,14 +108,14 @@ if(XI12_DXC)
   foreach(entry gather spread smooth finish prepare add)
     set(header "${CMAKE_CURRENT_BINARY_DIR}/look_clean_${entry}_cs.h")
     add_custom_command(OUTPUT "${header}"
-      COMMAND "${XI12_DXC}" -T cs_6_5 -E ${entry} -O3 -Fh "${header}" -Vn kLookClean_${entry} "${CMAKE_CURRENT_SOURCE_DIR}/look_clean.hlsl"
+      COMMAND "${XI12_DXC}" -T cs_6_5 -E ${entry} -HV 2021 -O3 -Fh "${header}" -Vn kLookClean_${entry} "${CMAKE_CURRENT_SOURCE_DIR}/look_clean.hlsl"
       DEPENDS look_clean.hlsl look_common.hlsli VERBATIM)
     list(APPEND XI12_CLEAN_HEADERS "${header}")
   endforeach()
   # An HDR world's result in HDR10's form, for NVIDIA's frame generation (look_pq.hlsl).
   set(XI12_PQ_HEADER "${CMAKE_CURRENT_BINARY_DIR}/look_pq_cs.h")
   add_custom_command(OUTPUT "${XI12_PQ_HEADER}"
-    COMMAND "${XI12_DXC}" -T cs_6_0 -E main -O3 -Fh "${XI12_PQ_HEADER}" -Vn kLookPq "${CMAKE_CURRENT_SOURCE_DIR}/look_pq.hlsl"
+    COMMAND "${XI12_DXC}" -T cs_6_0 -E main -HV 2021 -O3 -Fh "${XI12_PQ_HEADER}" -Vn kLookPq "${CMAKE_CURRENT_SOURCE_DIR}/look_pq.hlsl"
     DEPENDS look_pq.hlsl VERBATIM)
   target_sources(xiris-helper PRIVATE look_scene.cpp look_scene.hpp look_bodies.cpp look_bodies.hpp look_maps.cpp look_maps.hpp look_map_axes.hpp ${XI12_MAPS_HEADERS} "${XI12_SUN_HEADER}" "${XI12_SUN_LAMPS_HEADER}" "${XI12_SUN_AO_HEADER}" "${XI12_SUN_SHAFTS_HEADER}" ${XI12_BOUNCE_HEADERS} ${XI12_SOFT_HEADERS} ${XI12_CLEAN_HEADERS} "${XI12_PQ_HEADER}")
   target_include_directories(xiris-helper PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")

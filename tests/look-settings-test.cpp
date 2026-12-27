@@ -7,6 +7,7 @@
 #include "idle_pictures.hpp"
 #include <algorithm>
 #include <windows.h>
+#include <psapi.h>
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
@@ -1423,6 +1424,45 @@ int main() {
               cached.jitter_frames == 0 && values_file().find("default_") == std::string::npos);
         CHECK(xi12_look_command("defaults") && !look_settings_poll(cached));   // already there: no new revision
         CHECK(xi12_look_command("vsync on") && look_settings_poll(cached) && cached.vsync == 1);
+        // The values are the current ones, then default_<key> for each that differs from what it goes back to, also right
+        // after a preset or "defaults" changed what that is (its text is kept between reads).
+        const LookOptions first{1, 0, 0, 0, 0};
+        LookOptions back = first;
+        const auto agrees = [&] {
+            look_settings_poll(cached);
+            const std::string now = look_values(cached), was = look_values(back);
+            std::string want = now;
+            for (size_t a = 0, b = 0; a < now.size() && b < was.size();) {
+                const size_t ea = now.find('\n', a), eb = was.find('\n', b);
+                if (now.substr(a, ea - a) != was.substr(b, eb - b)) want += "default_" + was.substr(b, eb - b + 1);
+                a = ea + 1, b = eb + 1;
+            }
+            xi12_look_values(all, sizeof all);
+            return all == "format=1\nready=1\nrevision=" + std::to_string(cached.revision) + "\n" + want;
+        };
+        CHECK(agrees() && agrees());
+        CHECK(xi12_look_command("sharpen 0.5") && agrees());
+        CHECK(xi12_look_command("preset high") && look_preset(back, 3));
+        back.sun = first.sun;   // (a preset's values, not the lighting's switch)
+        CHECK(agrees() && xi12_look_command("lamps far 1.5") && agrees());
+        CHECK(xi12_look_command("preset low") && look_preset(back, 1));
+        back.sun = first.sun;
+        CHECK(agrees());
+        back = first;
+        CHECK(xi12_look_command("defaults") && agrees() && std::string(all).find("default_") == std::string::npos);
+        CHECK(xi12_look_command("vsync on") && look_settings_poll(cached) && cached.vsync == 1);
+    }
+    {   // Looking for Windower's Hook.dll takes each module's name from its path: the same name as the module list's own.
+        HMODULE mods[512];
+        DWORD bytes = 0;
+        CHECK(K32EnumProcessModules(GetCurrentProcess(), mods, sizeof mods, &bytes) && bytes);
+        for (DWORD i = 0; i < bytes / sizeof(HMODULE) && i < 512; ++i) {
+            wchar_t name[MAX_PATH], file[MAX_PATH];
+            CHECK(K32GetModuleBaseNameW(GetCurrentProcess(), mods[i], name, MAX_PATH));
+            const DWORD n = GetModuleFileNameW(mods[i], file, MAX_PATH);
+            const wchar_t *own_name = n && n < MAX_PATH ? wcsrchr(file, L'\\') : nullptr;
+            CHECK(own_name && _wcsicmp(own_name + 1, name) == 0);
+        }
     }
     DeleteFileW((cmd + L".done").c_str()); DeleteFileW((cmd + L".result").c_str()); DeleteFileW((cmd + L".values").c_str());
     {   // aniso, sharpen and sun_tilt: their start values, their commands, the values list, and the master off.
@@ -1662,6 +1702,19 @@ int main() {
                    k == "native.hdr_sky" ? "1.25" : "";
         }, [](const std::string &) {});
         CHECK(read.hdr == 1 && read.hdr_white == 300.f && read.hdr_peak == 800.f && read.hdr_sun == 2.5f && read.hdr_sky == 1.25f);
+        // xiris.ini holds the typed commands' ranges: 0, or 80 and up for white and 200 and up for the peak; else the value stays.
+        const auto ini = [&](const char *white, const char *peak) {
+            unsigned refused = 0;
+            look_read_ini(read, [&](const char *key) -> std::string {
+                const std::string k = key;
+                return k == "native.hdr_white" ? white : k == "native.hdr_peak" ? peak : "";
+            }, [&](const std::string &) { ++refused; });
+            return refused;
+        };
+        CHECK(ini("50", "100") == 2 && read.hdr_white == 300.f && read.hdr_peak == 800.f);
+        CHECK(ini("79", "199") == 2 && ini("481", "10001") == 2 && read.hdr_white == 300.f && read.hdr_peak == 800.f);
+        CHECK(ini("80", "200") == 0 && read.hdr_white == 80.f && read.hdr_peak == 200.f);
+        CHECK(ini("0", "0") == 0 && read.hdr_white == 0.f && read.hdr_peak == 0.f);
     }
     {   // Other authors' add-ons find the command by its exported name and ask for the panel's mouse file (docs/PLUGINS.md):
         // the panel gets the words and its answer comes back; 0 without a panel.

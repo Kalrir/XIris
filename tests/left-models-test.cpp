@@ -46,6 +46,10 @@ int main() {
     CHECK(lines.size() == 2 && lines[0].find("'item11'") != std::string::npos && lines[0].find("'item04'") != std::string::npos);
     CHECK(lines[0].find("'item03'") == std::string::npos);
     CHECK(lines[1].find("= item11, item10, item09, item08, item07, item06, item05, item04") != std::string::npos);
+    // A name pushed out of those 8 is still one seen before; it comes back as the newest.
+    CHECK(many.joined("item00          ", 51.3) == false);
+    CHECK(many.loss_report(51.4)[0].find("before: 'item00'") != std::string::npos);
+    CHECK(many.joined("item12          ", 51.5));
 
     std::printf("left models: all %u checks passed\n", checks);
     return 0;

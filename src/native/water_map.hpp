@@ -253,6 +253,8 @@ inline WaterMap water_map_build(const std::vector<SceneViewWater> &faces, int li
             else b.cells[kept++] = c;
         b.cells.resize(kept), b.cells.shrink_to_fit();
     }
+    // (finished with, and the edges ask for as much again over the whole map)
+    unset.clear(), unset.shrink_to_fit(), body.clear(), body.shrink_to_fit(), front.clear(), front.shrink_to_fit();
     water_map_edges(map, 0, 0, map.width - 1, map.height - 1);
     return map;
 }

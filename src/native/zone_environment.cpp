@@ -8,6 +8,7 @@ namespace xi12::native {
 
 ZoneEnvironment *ZoneEnvironment::active_ = nullptr;
 uintptr_t ZoneEnvironment::celestial_stock_ = 0;
+uintptr_t ZoneEnvironment::projection_stock_ = 0;
 namespace {
 // The time-of-day reader and its detour: kept for the module's life, so a call that reaches the hook after the environment
 // shut down (a patch chained over ours) still runs the game's routine.
@@ -43,6 +44,7 @@ bool ZoneEnvironment::init(IDirect3DDevice8 &device, PublishLight publish, World
     const uint32_t relative = uint32_t(reinterpret_cast<uintptr_t>(&projection_hook) - hooks_.projection_call - 5);
     device_ = &device;
     publish_ = publish;
+    projection_stock_ = hooks_.set_transform;
     active_ = this;
     if (!game::write_code(hooks_.projection_call + 1, &relative, sizeof relative)) {
         active_ = nullptr;
@@ -286,6 +288,9 @@ void ZoneEnvironment::producer_hook() {
 }
 
 HRESULT __fastcall ZoneEnvironment::projection_hook(uintptr_t wrapper, void *, DWORD state, const D3DMATRIX *matrix) {
+    // As celestial_hook: reached after the environment shut down (its restore failed, or a patch is chained over ours).
+    if (!active_)
+        return reinterpret_cast<SetTransform>(projection_stock_)(wrapper, state, matrix);
     auto &env = *active_;
     const HRESULT hr = reinterpret_cast<SetTransform>(env.hooks_.set_transform)(wrapper, state, matrix);
     const auto renderer = reinterpret_cast<uintptr_t>(matrix) - env.hooks_.projection_offset;

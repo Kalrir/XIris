@@ -83,6 +83,23 @@ write(OWN .. '.mouse', '1')
 check(mouse(10) == true and mouse(1) == true and mouse(0) == nil, 'the wheel and a press over the panel are kept')
 write(OWN .. '.mouse', '0')
 check(mouse(2) == true and not mouse(2) and not mouse(1) and not mouse(10), 'its release too; nothing after')
+-- The mouse file gone (the renderer made its graphics device again): asked for again at a press or the wheel, at most every
+-- five seconds, and not once it is back.
+w = load_addon({ XIRIS_DIR = RENDERER, XIRIS_GAME = '4242' })
+check(line(w, OWN) == IMPORT and line(w, OWN) == 'panel mouse-file' and line(w, OWN) == nil, 'asked for at load')
+os.remove(OWN .. '.mouse')
+check(line(w, OWN) == nil, 'not asked for again until the mouse is used')
+check(not w.events.mouse(1) and not w.events.mouse(2) and not w.events.mouse(10), 'the file gone: nothing kept')
+check(line(w, OWN) == 'panel mouse-file' and line(w, OWN) == nil, 'asked for again, once')
+w.events.mouse(1)
+check(line(w, OWN) == nil, 'not again within five seconds')
+w.clock = w.clock + 5
+w.events.mouse(10)
+check(line(w, OWN) == 'panel mouse-file', 'again after five seconds')
+write(OWN .. '.mouse', '1')
+w.clock = w.clock + 5
+check(w.events.mouse(1) == true and line(w, OWN) == nil, 'back: presses kept, nothing asked')
+os.remove(OWN .. '.mouse')
 
 -- The command file refused for a moment: the line is written again, ahead of everything after it, so the renderer
 -- never misses a character (it would go on saving the settings in the one before).
@@ -136,6 +153,7 @@ w = load_addon({})
 check(frame(w, WINDOWER .. 'look-command.txt') == IMPORT, 'the shared file in Windower\'s folder')
 write(WINDOWER .. 'look-command.txt.mouse', '1')
 check(not w.events.mouse(1), 'no mouse file without the game\'s number')
+check(line(w, WINDOWER .. 'look-command.txt') == 'panel mouse-file' and line(w, WINDOWER .. 'look-command.txt') == nil, 'nor asked for again there')
 -- A game number that is not a number: the shared file, in d3d8.dll's folder.
 w = load_addon({ XIRIS_DIR = RENDERER, XIRIS_GAME = '42x' })
 check(frame(w, RENDERER .. 'look-command.txt') == IMPORT, 'the shared file in the renderer\'s folder')

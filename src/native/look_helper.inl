@@ -341,8 +341,9 @@ bool sky_level_colour(float out[3]) const {
 void look_sky_tint(const ZoneLight &light,uint64_t epoch,bool own,bool moon) {
     sky_tint_[0]=sky_tint_[1]=sky_tint_[2]=1.f;
     if (sky_tint_epoch_!=epoch) sky_tint_epoch_=epoch,sky_seen_ok_=false;
+    if (!look_used_.sky_living) return;   // (off: the sky's colour is read for this alone)
     if (sky_level_colour(sky_seen_)) sky_seen_ok_=true;
-    const float k=look_used_.sky_living && own ? look_used_.sky_tint*(1.f-cave_share_) : 0.f;
+    const float k=own ? look_used_.sky_tint*(1.f-cave_share_) : 0.f;
     if (k<=0.f || !sky_seen_ok_) return;
     const float game[3]{float((light.ambient>>16)&255)/255.f,float((light.ambient>>8)&255)/255.f,float(light.ambient&255)/255.f};
     look_sky_tint_factors(sky_seen_,game,k,sky_tint_);
@@ -2565,7 +2566,9 @@ void helper_idle(const LookOptions &want,uint64_t now) {
     }
     long state=look::PartOff; unsigned result=0;
     link.bounce_status(state,result);
-    if (idle_bounce_.due(link.bounce_light() && state==look::PartReady,wants_bounce(want),now)) {   // (not while the helper is opening them)
+    // (Not while the helper is opening them. One that has stopped for good opens and lights nothing: wanted or not, they go.)
+    const bool gone=helper_given_up();
+    if (idle_bounce_.due(link.bounce_light() && (gone || state==look::PartReady),wants_bounce(want) && !gone,now)) {
         log("native: look helper: bounce light's pictures let go (nothing has used them for %llu s)",
             static_cast<unsigned long long>(IdlePictures::keep_ms/1000));
         bounce_release();
@@ -3245,10 +3248,13 @@ void helper_round_trip() {
 // Frame generation's presenter on while the setting asks for it (flat, never in VR): the screen moves onto its queue. At
 // Present, before the frame is shown. One that could not start is not tried again until the setting changes.
 bool reflex_on_=false;   // NVIDIA Reflex's low latency mode, on while frame generation runs (nvidia_low_latency)
+void reflex_off() {   // (wherever frame generation stops for good: the setting off, or a failure)
+    if (reflex_on_) { reflex_on_=false; log("native: frame generation: Reflex's low latency off (%d)",nvidia_low_latency(r_.dev,false)); }
+}
 void framegen_control() {
     if (!framegen_on(look_used_)) {
         framegen_failed_=false;
-        if (reflex_on_) { reflex_on_=false; log("native: frame generation: Reflex's low latency off (%d)",nvidia_low_latency(r_.dev,false)); }
+        reflex_off();
         if (presenter_.running()) {
             log("native: frame generation off after %llu frames shown, %llu of them made, %llu made frames skipped (the screen behind), %llu withheld (NVIDIA's word),"
                 " %llu presents failed; the interface over made frames from its layers %llu times (%llu draws into them), from the difference %llu times;"
@@ -3281,6 +3287,7 @@ void framegen_control() {
         }
         else {   // (after a Reset or a change of the screen's format its pictures may still be there)
             framegen_failed_=true; log("native: frame generation could not start (%s); the real frames as usual",presenter_.why());
+            reflex_off();   // (still on from before a Reset or a change of the screen's format)
             framegen_pictures_drop();
         }
     }
@@ -3376,6 +3383,7 @@ void framegen_present(Image *bb, VrProducer *producer) {
         log("native: frame generation stopped: its pictures could not be made at %ux%u; the real frames as usual",w,h);
         presenter_.stop();
         framegen_failed_=true;
+        reflex_off();
         framegen_pictures_drop();   // (those that could be made: the card is full)
         framegen_between_wait(true);
         if (r_.hdr && hdr_world_frame_==r_.frame) r_.hdr_world=look_passes_.read(hdr_world_);   // (this frame's HDR world)
@@ -3860,8 +3868,10 @@ std::string look_values_state(const LookOptions &want) const {
     const long regen=link.regen_state();
     const char *regen_state=!(want.traced && want.traced_regen && want.upscaler==UpscalerFsr) ? "off" : regen==look::PartReady ? "on" :
         regen==look::PartFailed ? "unavailable" : "starting";
-    // A stopped helper that will not come back by itself: its file missing (back once copied there), or another version's.
-    const char *helper_why=link.state()!=LookLink::Dead ? "" : link.missing() ? "missing" : link.other_version() ? "other version" : "";
+    // A stopped helper that will not come back by itself: its file missing (back once copied there), another version's, or
+    // its three new tries used up.
+    const char *helper_why=link.state()!=LookLink::Dead ? "" : link.missing() ? "missing" : link.other_version() ? "other version" :
+        helper_given_up() ? "gave up" : "";
     // The held time of day: why it cannot run, else whether it does.
     const char *stage_why=!environment_installed_ ? "the zone environment is not running" : environment_.staged_unavailable();
     return std::string(s)+fg+nr_text+shown+cost_text_+"state_helper_why="+helper_why+"\n"+"state_regen="+regen_state+"\n"+

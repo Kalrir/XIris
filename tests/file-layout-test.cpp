@@ -148,6 +148,16 @@ int main() {
         Shaders now;
         CHECK(read_shaders((dll / "xiris" / "cache" / "shader-cache.bin").wstring(), now) && now.size() == 2 && body_of(now, 5) == "five" &&
               body_of(now, 7) == "seven");
+        // Cut off inside an entry's key: damaged too, or the next shader would be added behind the stray bytes.
+        const std::string whole = cache_of({{5, "five"}});
+        for (const size_t left : {1, 3, 7, 8, 11}) {
+            Shaders before;
+            put(dll / "cut.bin", whole + old.substr(8, left));
+            CHECK(!read_shaders((dll / "cut.bin").wstring(), before) && before.size() == 1 && body_of(before, 5) == "five");
+        }
+        Shaders all;
+        put(dll / "cut.bin", whole);
+        CHECK(read_shaders((dll / "cut.bin").wstring(), all) && all.size() == 1);
     }
 
     {   // 6. A new install: nothing beside d3d8.dll, nothing said, the folders made.
@@ -156,6 +166,32 @@ int main() {
         CHECK(start(dll).empty());
         CHECK(fs::is_directory(dll / "xiris" / "cache") && fs::is_directory(dll / "xiris" / "settings") && files_in(dll) == 0);
         CHECK(folder(dll.wstring(), L"commands") == (dll / "xiris" / "commands").wstring() + L"\\" && fs::is_directory(dll / "xiris" / "commands"));
+    }
+
+    {   // 7. xiris.ini, written by hand: a UTF-8 mark in front is no part of the first key, comments are left out, and a
+        // UTF-16 file is told from one with nothing in it.
+        const fs::path ini = root / "xiris.ini";
+        std::string got;
+        const auto read = [&] {
+            got.clear();
+            return read_settings(ini.wstring(), [&](const std::string &key, const std::string &v) { got += key + "=" + v + "|"; });
+        };
+        const std::string lines = "native.vsync = on\r\n; a note\r\n[part]\r\nno value\r\n dred=1 ; why\r\nnative.leave_models = a b, c # these\r\nlast =";
+        put(ini, lines);
+        CHECK(read() && got == "native.vsync=on|dred=1|native.leave_models=a b, c|last=|");
+        put(ini, "\xEF\xBB\xBF" + lines);
+        CHECK(read() && got == "native.vsync=on|dred=1|native.leave_models=a b, c|last=|");
+        put(ini, std::string("\xFF\xFE" "a\0=\0" "1\0\n\0", 10));
+        CHECK(!read() && got.empty());
+        put(ini, "");
+        CHECK(read() && got.empty());
+        fs::remove(ini);
+        CHECK(read() && got.empty());
+        const auto number = [](const char *v) { int n = -99; return number_in(v, n) ? n : -1000 - n; };
+        for (const char *on : {"1", "on", "On", "TRUE", "yes", "+1"}) CHECK(number(on) == 1);
+        for (const char *off : {"0", "off", "False", "no"}) CHECK(number(off) == 0);
+        CHECK(number("60") == 60 && number("-3") == -3 && number("8 MB") == 8);
+        for (const char *bad : {"maybe", "", "-", "onn", ".5"}) CHECK(number(bad) == -1000);   // (not understood, and 0)
     }
 
     fs::remove_all(root);

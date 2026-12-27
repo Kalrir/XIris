@@ -552,11 +552,12 @@ void look_frame_end() {
     if (look_fallback_) { want.world=0; if (look_dlss_upscales(want.dlss)) want.dlss=DlssDlaa; }
     // The game's own round character shadows: as the game chooses them (native.legacy_shadows, /look gameshadows), but
     // off while our own ray-traced character shadows are drawn, so nobody has two. The helper's
-    // sun able to trace is the test, not this frame's pass, so a frame without the pass does not flash the game's.
+    // sun able to trace is the test, not this frame's pass, so a frame without the pass does not flash the game's. (A
+    // helper that stopped leaves its last word standing there: ours only while it runs.)
     {
         long sun=look::PartOff; unsigned code=0,casters=0,assets=0;
         r_.look_link.sun_status(sun,code,casters,assets);
-        const bool ours=want.look && want.sun && sun==look::PartReady;
+        const bool ours=want.look && want.sun && sun==look::PartReady && r_.look_link.state()==LookLink::Ready;
         const bool game=look_.game_shadows && !ours;
         if (game!=legacy_shadows_asked_) set_legacy_shadows(game);
     }
@@ -674,6 +675,15 @@ void look_frame_end() {
     motion_view_srv_={};
     if (game_time_.draw_frame()) { proxy_stale_=true; proxy_why_=0; }
 }
+// The pictures the device made for itself, dropped at Reset and at the teardown alike: one made later is added here.
+// (Frame generation's have their own, framegen_pictures_drop.)
+void device_pictures_drop() {
+    window_image_.Reset(); names_layer_.Reset(); body_layer_.Reset(); names_depth_.destroy(this); invisible_depth_.destroy(this); proxy_depth_.destroy(this);
+    fade_targets_.clear(); glow_targets_.clear(); actor_refraction_targets_.clear();
+    for (auto &t:distortion_source_) t.Reset();
+    for (auto &t:distortion_crop_) t.Reset();
+    distortion_ready_=false; distortion_original_crop_=nullptr;
+}
 // Reset: the game recreates its pictures; ours follow the new window at the next use.
 void look_reset() {
     ui_surface_={};
@@ -681,7 +691,7 @@ void look_reset() {
     world_group_.clear(); world_picture_=world_depth_=nullptr;
     if (look_fallback_) log("native: look: Reset; the earlier fallback (%s) is lifted",look_fallback_);
     look_fallback_=nullptr; look_depth_warned_=false;
-    window_image_.Reset(); names_layer_.Reset(); body_layer_.Reset(); names_depth_.destroy(this); invisible_depth_.destroy(this); proxy_depth_.destroy(this); names_failed_=false; proxy_stale_=true; proxy_why_=0;
+    device_pictures_drop(); names_failed_=false; proxy_stale_=true; proxy_why_=0;
     final_copy_seen_=after_final_copy_=names_drawn_=body_drawn_=window_image_ready_=names_scope_=false;
     framegen_layers_live_=false; framegen_menu_=nullptr; name_anchors_.clear(); name_anchors_before_.clear(); plugin_names_.clear();
     if (independent_view_target_==&names_target_) independent_view_target_=nullptr;

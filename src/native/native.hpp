@@ -476,6 +476,8 @@ namespace xi12::native
 		// Material maps (material_maps.hpp): 0 not looked up yet, 1 none, 2 `material_map` names them in the pack.
 		uint64_t material_map = 0;
 		uint8_t material_state = 0;
+		uint8_t material_keyed = 0;   // its top level's key (material_key): 0 not worked out yet, 1 in `material_content`, 2 it has none
+		uint64_t material_content = 0;
 		int material_grid = -1;   // one-based tile; -1 until this top mip has been identified
 		int material_picture = -1;   // a character's picture: material_character's answer; -1 until identified
 		// Its average colour, plain and by alpha (texture_colour, rt_pack.hpp), kept from first use; bit 1 plain, bit 2 by
@@ -696,6 +698,7 @@ namespace xi12::native
 		VertexDecl decl;            // vertex shaders
 		uint64_t hash = 0;
 		std::string hlsl;           // translated body (vs_body / ps_body), empty if not translated (yet)
+		uint32_t hlsl_mask = 0;     // pixel shaders: the cube-texture mask `hlsl` was translated for
 		std::unordered_map<uint32_t, std::string> ps_by_mask;   // pixel shaders: translation per cube-texture mask
 		bool translate_failed = false;
 	};

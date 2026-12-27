@@ -49,6 +49,7 @@ bool Nr::create(ID3D12GraphicsCommandList *list, unsigned width, unsigned height
     NVSDK_NGX_Parameter_SetUI(p, "DLSSNR.Width", width);
     NVSDK_NGX_Parameter_SetUI(p, "DLSSNR.Height", height);
     NVSDK_NGX_Parameter_SetI(p, "DLSSNR.Hint.Render.Preset", int(preset));
+    NVSDK_NGX_Parameter_SetI(p, NVSDK_NGX_Parameter_FreeMemOnReleaseFeature, 1);   // (else NGX keeps a released one's memory)
     passes = passes < 1 ? 1 : passes > kPasses ? kPasses : passes;
     for (unsigned i = 0; i < passes; ++i) {
         NVSDK_NGX_Handle *handle = nullptr;

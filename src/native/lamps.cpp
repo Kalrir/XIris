@@ -13,6 +13,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <new>
 
 namespace xi12::native {
 namespace {
@@ -269,14 +270,14 @@ bool LampRegistry::observe_bodies() {
     return true;
 }
 void __fastcall LampRegistry::copy_body_lights(uintptr_t actor,void *,const uintptr_t *lights) {
-    if(auto self=active_) if(self->body_hook_.installed) {
+    if(auto self=active_) if(self->body_hook_.installed) try {
         auto &keys=self->body_keys_[actor];
         for(unsigned k=0;k<4;++k) {
             const auto p=lights?lights[k]:0;keys[k]=0;
             // Only a pointer into the lamp pool at an entry's light (+8) is a lamp; its key is that entry's key.
             if(p>=self->layout_.pool+8 && p<self->layout_.pool+8+256*0x70 && !((p-self->layout_.pool-8)%0x70)) keys[k]=rd<uint32_t>(p-8);
         }
-    }
+    } catch(const std::bad_alloc &) {}   // (no memory left: this body's lamps are not noted)
     using Original=void(__thiscall *)(uintptr_t,const uintptr_t *);
     reinterpret_cast<Original>(body_original_)(actor,lights);
 }
@@ -300,6 +301,7 @@ bool LampRegistry::init(Renderer &r) {
     log("native: M2 authored lamp observer enabled; original scheduler/publication retained");return true;
 }
 void LampRegistry::shutdown() {
+    write_learned();
     if(!installed_) return;
     for(auto *h:{&interpreter_hook_,&retire_hook_,&body_hook_,&generator_hook_}) game::remove(*h);   // (a trampoline is kept: a call may be inside it)
     body_keys_.clear();active_=nullptr;installed_=false;
@@ -325,7 +327,7 @@ LampSource &LampRegistry::touch(uintptr_t object,uintptr_t generator) {
                         "levels, names %08x %08x %08x, key %u): left as the game has it",read ? "read" : "not read",unsigned(setup.makes),
                         levels,tags[0],tags[1],tags[2],s.key);
             } else {
-                s.tag=tags[0];s.root=root;++setup_checked_;
+                s.tag=tags[0];s.root=root;
                 const auto link=rd<uintptr_t>(root+kNext);
                 File *file=file_of(root);
                 if(file && (file->tag!=tags[levels-1] || file->link!=link)) {   // another file where that one was
@@ -336,7 +338,7 @@ LampSource &LampRegistry::touch(uintptr_t object,uintptr_t generator) {
                     files_.push_back(std::move(f));file=&files_.back();
                     met_.clear();last_met_=0;last_flame_=-1;   // (a generator of it met before now reads anew)
                 }
-                file->stale_since=0;++file->lights;
+                file->stale_since=0;++file->lights;++setup_checked_;   // (nothing after this asks for memory: a lamp is counted once)
                 if(file->walked && !file->refused && !file->generators.count(generator)) {
                     // A light the file's list of resources does not hold: the list is not what we take it for.
                     char a[5],b[5];name(file->tag,a);name(tags[0],b);
@@ -374,8 +376,11 @@ uint32_t __fastcall LampRegistry::interpret(uintptr_t generator,void *,uintptr_t
     auto self=active_;
     uint64_t generation=0;
     int32_t flame=-1;
-    if(self && rd<uintptr_t>(element)==self->layout_.point_vtable) generation=self->touch(element,generator).generation;
-    else if(self) { self->meet(generator); flame=self->last_flame_; }
+    // No memory left for it: the lamp is not met this time. (An exception let out would go through the game's code.)
+    try {
+        if(self && rd<uintptr_t>(element)==self->layout_.point_vtable) generation=self->touch(element,generator).generation;
+        else if(self) { self->meet(generator); flame=self->last_flame_; }
+    } catch(const std::bad_alloc &) { self->sources_.erase(element); }   // (only a lamp new to us asks for memory: its half-made record)
     using Original=uint32_t(__thiscall *)(uintptr_t,uintptr_t);
     const int32_t outer=running_flame_;
     running_flame_=flame;
@@ -389,7 +394,9 @@ uint32_t __fastcall LampRegistry::interpret(uintptr_t generator,void *,uintptr_t
 }
 uint32_t __fastcall LampRegistry::run_generator(uintptr_t generator,void *,uint32_t arg) {
     const int32_t outer=running_flame_;
-    running_flame_=active_ ? active_->listed_flame(generator) : -1;   // (listed before its first element runs: the lit lantern may never have been in view)
+    int32_t flame=-1;
+    try { if(active_) flame=active_->listed_flame(generator); } catch(const std::bad_alloc &) {}   // (as in interpret)
+    running_flame_=flame;   // (listed before its first element runs: the lit lantern may never have been in view)
     using Original=uint32_t(__thiscall *)(uintptr_t,uint32_t);
     const auto result=reinterpret_cast<Original>(generator_original_)(generator,arg);
     running_flame_=outer;
@@ -408,6 +415,7 @@ void LampRegistry::drop(size_t file) {
 void LampRegistry::new_scene() {
     if(!flames_.empty()) ++flames_version_;
     flames_.clear();files_.clear();met_.clear();last_met_=0;last_flame_=-1;setup_checked_=setup_odd_=0;borne_out_=false;
+    write_learned();
     zone_key_=0;zone_root_=0;recalled_=0;
 }
 // lamp-places.txt: a line for each flame of a zone's part, "zone-key shown sheet switched x y z" (the key and what it
@@ -452,17 +460,23 @@ bool LampRegistry::remember(uint64_t key,const Learned &l) {
     for(Learned &k:known) if(k.shown==l.shown && k.sheet==l.sheet && k.at.x==l.at.x && k.at.y==l.at.y && k.at.z==l.at.z) { k=l;return false; }
     known.push_back(l);return true;
 }
-// A flame's line goes to the file (appended; a later line replaces an earlier one when the file is read), and into
-// what is known now: the file is read once a session, and the zone may be entered again in this one.
+// A flame's line goes to the file (with the frame's others, write_learned; a later line replaces an earlier one when the
+// file is read), and into what is known now: the file is read once a session, and the zone may be entered again in this one.
 void LampRegistry::keep(const LampFlame &l) {
     Learned now;now.shown=l.shown;now.sheet=l.sheet;now.switched=l.switched;now.always=l.own_always;now.at=l.at;now.range=l.own_range;now.power=l.own_power;
     memcpy(now.colour,l.own_colour,sizeof now.colour);
     remember(zone_key_,now);
-    FILE *f=_wfopen(learned_file().c_str(),L"a");
-    if(!f) return;
-    fprintf(f,"%016llx %08x %u %u %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %u\n",static_cast<unsigned long long>(zone_key_),l.shown,unsigned(l.sheet),
+    char line[256];
+    snprintf(line,sizeof line,"%016llx %08x %u %u %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %u\n",static_cast<unsigned long long>(zone_key_),l.shown,unsigned(l.sheet),
         unsigned(l.switched),l.at.x,l.at.y,l.at.z,l.own_range,l.own_power,l.own_colour[0],l.own_colour[1],l.own_colour[2],unsigned(l.own_always));
-    fclose(f);
+    learned_lines_+=line;
+}
+void LampRegistry::write_learned() {
+    if(learned_lines_.empty()) return;
+    try {
+        if(FILE *f=_wfopen(learned_file().c_str(),L"a")) { fwrite(learned_lines_.data(),1,learned_lines_.size(),f);fclose(f); }
+    } catch(const std::bad_alloc &) {}   // (asked while a scene is dropped for want of memory: the flames are learned again another time)
+    learned_lines_.clear();
 }
 // The flames of this zone's parts that the file does not hold yet go into it (and count as learned from now on).
 void LampRegistry::learn_parts() {
@@ -663,7 +677,7 @@ int32_t LampRegistry::flame_of(uintptr_t generator) {
     const auto found=self->met_.find(generator);
     return found!=self->met_.end() && found->second.listed ? found->second.flame : -1;
 }
-bool LampRegistry::zone_lamp(uintptr_t generator) {
+bool LampRegistry::zone_lamp(uintptr_t generator) try {
     auto *self=active_;
     if(!self || self->files_.empty()) return false;
     auto &m=self->met(generator);
@@ -679,7 +693,7 @@ bool LampRegistry::zone_lamp(uintptr_t generator) {
         }
     }
     return m.lamp>0;
-}
+} catch(const std::bad_alloc &) { return false; }   // (asked inside the game's call, with no memory left to note it in)
 bool LampRegistry::zone_picture(uintptr_t generator) {
     const auto *self=active_;
     if(!self || !generator) return false;
@@ -764,6 +778,7 @@ void LampRegistry::begin(uint64_t epoch,uint64_t frame,const std::array<uintptr_
         if(!files_[i].walked && !files_[i].stale_since && snapshots_>=files_[i].added+2 && (flames_confirmed() || files_[i].picture)) walk(files_[i]);
         ++i;
     }
+    write_learned();
 }
 // Op 0x2e of the lamp program (verified on the loaded client's interpreter): d is the length of the element's
 // view-space position (vt+0x44), i.e. its distance from the camera. d == 0 or d < 0: gain 0; d < near: unchanged;

@@ -580,6 +580,7 @@ Sun and moon shadows are unavailable. %s=太阳与月亮阴影不可用。%s
 Ray-traced lighting and upscaling have stopped because xiris-helper.exe is missing. Restore the xiris folder from your XIris download beside d3d8.dll, then select Restart Lighting & Upscaling. Check your antivirus quarantine if the file disappeared.=由于缺少 xiris-helper.exe，光线追踪光照和超分辨率已停止。请将 XIris 下载包中的 xiris 文件夹恢复到 d3d8.dll 旁，然后选择“重启光照与超分辨率”。如果文件自行消失，请检查杀毒软件的隔离区。
 Ray-traced lighting and upscaling have stopped because xiris-helper.exe and d3d8.dll are from different XIris versions. Close the game, reinstall both from the same release, and restart the game.=由于 xiris-helper.exe 和 d3d8.dll 来自不同的 XIris 版本，光线追踪光照和超分辨率已停止。请关闭游戏，从同一版本重新安装两者，然后重启游戏。
 Ray-traced lighting and upscaling have stopped. XIris will attempt to restart them automatically within one minute, up to three times.=光线追踪光照和超分辨率已停止。XIris 会在一分钟内尝试自动重启，最多三次。
+Ray-traced lighting and upscaling have stopped and did not come back after three tries. Select Restart Lighting & Upscaling to try again.=光线追踪光照和超分辨率已停止，尝试重启三次后仍未恢复。请选择“重启光照与超分辨率”再试一次。
 HDR (Trial)=HDR（试验）
 Enables high dynamic range on HDR displays, allowing bright highlights to stand out while menus and chat stay comfortable to read. Requires HDR to be enabled in Windows.=在 HDR 显示器上启用高动态范围，使明亮的高光更突出，同时菜单和聊天保持舒适易读。需要在 Windows 中启用 HDR。
 HDR is disabled in Windows for this display. Using SDR instead.=此显示器在 Windows 中未启用 HDR，已改用 SDR。

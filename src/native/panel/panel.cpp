@@ -533,7 +533,11 @@ void set(const std::string &key, const std::string &v, bool keep = true) {
     const Normally over(key);
     // The Lighting choice: the sun's, shadow maps' and path tracing's switches, each saved as itself.
     if (key == "lighting") {
-        for (const auto &[k, x] : lighting_keys(int(std::strtod(v.c_str(), nullptr)))) set(k, x, keep);
+        for (const auto &[k, x] : lighting_keys(int(std::strtod(v.c_str(), nullptr)))) {
+            set(k, x, false);
+            if (keep && remembered(k)) saved[k] = x;
+        }
+        if (keep) write_saved();   // (once for them all)
         live[key] = values[key] = text(lighting(values));
         values_at = 0;
         return;
@@ -585,7 +589,11 @@ void to_default(const std::string &key) {
     if (headset(key) || headset_actions(key)) return;
     auto d = values.find("default_" + key);
     const std::string start = local(key) ? local_start(key) : d == values.end() ? std::string() : d->second;
-    if (!start.empty() && start != value(key)) set(key, start);
+    // (Written once, below, where the key is saved no longer; the lighting and the preset have only set's own write.)
+    if (!start.empty() && start != value(key)) {
+        if (local(key)) live[key] = values[key] = start, stale = true;
+        else set(key, start, key == "lighting" || key == "preset");
+    }
     if (key != "preset" && saved.erase(key)) write_saved();   // (the saved preset stays under Off, as when Off is picked)
 }
 // Several settings back (a section's, a page's), the file written once.
@@ -957,6 +965,7 @@ void unfollow_game_mouse() {
 }
 
 std::wstring windows_fonts_dir() {
+    if (!fonts_folder.empty()) return fonts_folder;
     wchar_t fonts[MAX_PATH]{};
     const UINT n = GetWindowsDirectoryW(fonts, MAX_PATH);
     return std::wstring(fonts, n < MAX_PATH ? n : 0) + L"\\Fonts\\";
@@ -969,28 +978,35 @@ ImFont *load_base_font() {
                     : nullptr;
     return f ? f : io.Fonts->AddFontDefault();
 }
-ImFont *load_cjk_font(std::initializer_list<const wchar_t *> cjk_fonts) {
+ImFont *load_cjk_font(std::initializer_list<const wchar_t *> cjk_fonts) {   // (null: none of them is here)
     ImGuiIO &io = ImGui::GetIO();
-    ImFont *f = load_base_font();
+    ImFont *f = nullptr;
     const std::wstring dir = windows_fonts_dir();
     ImFontConfig merge{};
     merge.MergeMode = true;
     for (const wchar_t *name : cjk_fonts) {
         const std::wstring path = dir + name;
-        if (GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES &&
-            io.Fonts->AddFontFromFileTTF(narrow(path).c_str(), 16.0f, &merge) != nullptr)
-            break;
+        if (GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES) continue;
+        if (!f) f = load_base_font();
+        if (io.Fonts->AddFontFromFileTTF(narrow(path).c_str(), 16.0f, &merge) != nullptr) return f;
     }
-    return f;
+    return nullptr;
+}
+// A language no font here can draw would be a panel of empty boxes, its Language row too: English instead.
+void no_font_for(const char *name, Lang lang) {
+    xi12::log("native: panel: none of Windows' fonts for %s is on this PC: the panel is in English", name);
+    lang_unreadable(lang);
 }
 void select_locale_font() {
     ImGuiIO &io = ImGui::GetIO();
     const Lang lang = active_lang();
     if (lang == Lang::ZhCN) {
-        if (!font_zh) font_zh = load_cjk_font({L"msyh.ttc", L"simhei.ttf", L"Deng.ttf"});
+        if (!font_zh) font_zh = load_cjk_font({L"msyh.ttc", L"simhei.ttf", L"Deng.ttf", L"msyh.ttf", L"simsun.ttc"});
+        if (!font_zh) no_font_for("Chinese", lang);
         io.FontDefault = font_zh ? font_zh : font_en;
     } else if (lang == Lang::Ja) {
-        if (!font_ja) font_ja = load_cjk_font({L"YuGothM.ttc", L"YuGothR.ttc", L"meiryo.ttc", L"msgothic.ttc", L"msyh.ttc"});
+        if (!font_ja) font_ja = load_cjk_font({L"YuGothM.ttc", L"YuGothR.ttc", L"meiryo.ttc", L"msgothic.ttc", L"msyh.ttc", L"msyh.ttf", L"simsun.ttc"});
+        if (!font_ja) no_font_for("Japanese", lang);
         io.FontDefault = font_ja ? font_ja : font_en;
     } else {
         io.FontDefault = font_en;
@@ -1217,6 +1233,8 @@ const Shown &pages_now() {   // (once a frame, before any row is drawn: a row dr
         if (editing >= 0) rows = zone_rows(rows, here_in(editing));
         for (Row &r : rows) {
             r.zone = !r.key.empty() && owned(r.key);
+            // (a zone's own upscaling mode goes back to the normal one, and under a zone's path tracing the normal one can still be Off)
+            if (r.key == "dlss" && (r.zone || std::strtod(normal("traced").c_str(), nullptr) == 0)) r.reset = changed(values, r.key);
             if (editing < 0)   // (a reset of several is the normal settings')
                 r.resets.erase(std::remove_if(r.resets.begin(), r.resets.end(), [](const std::string &k) { return owned(k); }), r.resets.end());
         }

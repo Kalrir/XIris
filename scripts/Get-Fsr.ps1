@@ -19,5 +19,8 @@ if ($LASTEXITCODE) { throw 'git sparse-checkout failed' }
 git -C $dest checkout --quiet
 if ($LASTEXITCODE) { throw 'git checkout failed' }
 $head = git -C $dest rev-parse HEAD
-if ($head -ne $commit) { throw "$tag is commit $head, expected $commit" }
+if ($head -ne $commit) {
+    Remove-Item -LiteralPath $dest -Recurse -Force   # (left there, the next build would take it)
+    throw "$tag is commit $head, expected $commit"
+}
 Write-Host "FidelityFX SDK $tag in $dest"
