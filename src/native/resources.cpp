@@ -5,6 +5,7 @@
 #include "native.hpp"
 #include "screen_visibility.hpp"
 #include "client_discovery.hpp"
+#include "guarded_read.hpp"
 #include "xi.hpp"
 #include <cstring>
 #include <new>
@@ -295,12 +296,6 @@ namespace xi12::native
 	}
 
 #ifdef XI12_SCENE_DEBUG
-	static bool safe_copy(void *dst, uintptr_t src, size_t n)
-	{
-		__try { memcpy(dst, reinterpret_cast<const void *>(src), n); return true; }
-		__except (EXCEPTION_EXECUTE_HANDLER) { return false; }
-	}
-
 	// One row per occlusion test while probe-answers.flag asks for it: the game's own answer, decoded from the 16x16
 	// image exactly as its reader does (rows and columns 0, 2, .., 14; bit 7 of blue; 4 per passing sample, 0..256).
 	static void record_probe_answer(Renderer &r, const Image &img, UINT s)
@@ -315,12 +310,12 @@ namespace xi12::native
 		static const auto base = reinterpret_cast<uintptr_t>(GetModuleHandleW(L"FFXiMain.dll"));
 		a.frame = r.frame; a.consumer = uint32_t(p[12] - base); a.object = uint32_t(p[-5]); a.use_depth = uint32_t(p[20] & 0xFF);
 		memcpy(&a.depth, &p[2], 4);
-		safe_copy(a.rect, p[13], sizeof a.rect);
+		read_guarded(p[13], a.rect, sizeof a.rect);
 		// Name for the report: characters keep the query object at actor+0x8F0, doors and lamps at +0x88C; the
 		// actor's entity is at +0x70 with its name at +0x7C (the old local-build tracer's layout; labels only).
 		uint32_t entity = 0;
 		for (const uintptr_t offset : {0x8F0u, 0x88Cu})
-			if (safe_copy(&entity, a.object - offset + 0x70, 4) && entity && safe_copy(a.name, entity + 0x7C, 28) && a.name[0] > 32 && a.name[0] < 127)
+			if (read_guarded(a.object - offset + 0x70, &entity, 4) && entity && read_guarded(entity + 0x7C, a.name, 28) && a.name[0] > 32 && a.name[0] < 127)
 				break;
 			else
 				memset(a.name, 0, sizeof a.name);
@@ -818,20 +813,22 @@ namespace xi12::native
 		if (dynamic)
 		{
 			Renderer &r = renderer_of(d);
-			if (flags & D3DLOCK_DISCARD)
+			const bool discard = (flags & D3DLOCK_DISCARD) != 0;
+			if (discard || !(flags & (D3DLOCK_NOOVERWRITE | D3DLOCK_READONLY)))
 			{
-				r.dyn_free(slice, slice_class);
-				slice = r.dyn_alloc(size, slice_class);
-			}
-			else if (!(flags & (D3DLOCK_NOOVERWRITE | D3DLOCK_READONLY)))
-			{
-				// A plain lock may touch data the GPU still reads: rename, keeping the old contents.
-				UploadAlloc old = slice;
-				UINT old_class = slice_class;
-				slice = r.dyn_alloc(size, slice_class);
-				if (slice.cpu && old.cpu)
-					memcpy(slice.cpu, old.cpu, size);
-				r.dyn_free(old, old_class);
+				// The GPU may still read the old data: rename, a plain lock keeping the old contents. The new slice first:
+				// with no memory for one the old slice stays, at worst rewritten under a frame still being drawn (given up
+				// too, the next draw would name a buffer at address 0).
+				UINT fresh_class = slice_class;
+				const UploadAlloc fresh = r.dyn_alloc(size, fresh_class);
+				if (fresh.cpu)
+				{
+					if (!discard && slice.cpu)
+						memcpy(fresh.cpu, slice.cpu, size);
+					r.dyn_free(slice, slice_class);
+					slice = fresh;
+					slice_class = fresh_class;
+				}
 			}
 			if (!slice.cpu)
 				return D3DERR_OUTOFVIDEOMEMORY;

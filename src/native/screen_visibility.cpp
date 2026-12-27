@@ -578,16 +578,12 @@ void new_place(const Camera &at) {
 
 // Debug labels only: the asker's name (characters keep the query object at actor + 0x8F0, doors and lamps at + 0x88C;
 // the actor's entity at + 0x70 holds its name at + 0x7C).
-bool copy_guarded(void *to, uintptr_t from, size_t n) {
-    __try { std::memcpy(to, reinterpret_cast<const void *>(from), n); return true; }
-    __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
-}
 void asker_name(uintptr_t self, Kind kind, char (&name)[32]) {
     std::memset(name, 0, sizeof name);
 #ifdef XI12_SCENE_DEBUG
     uint32_t entity = 0;
     const uintptr_t offset = kind == Character ? 0x8F0 : 0x88C;
-    if (kind > Door || !copy_guarded(&entity, self - offset + 0x70, 4) || !entity || !copy_guarded(name, entity + 0x7C, 28))
+    if (kind > Door || !read_guarded(self - offset + 0x70, &entity, 4) || !entity || !read_guarded(entity + 0x7C, name, 28))
         std::memset(name, 0, sizeof name);
     name[28] = 0;
     for (char &c : name)
@@ -617,7 +613,7 @@ void asker_line(const char *what, Kind kind, uintptr_t self, const float *rect, 
     float depth;
     std::memcpy(&depth, &z, 4);
     float r[4]{};
-    copy_guarded(r, reinterpret_cast<uintptr_t>(rect), sizeof r);
+    read_guarded(reinterpret_cast<uintptr_t>(rect), r, sizeof r);
     log("native: visibility audit asker %s place=%u frame=%llu caller=%s self=%08X name=%s rect=[%.1f %.1f %.1f %.1f]"
         " depth=%.6f age=%llu earlier=%u now=%u samples_apart=%u", what, places, frame, kind_names[kind], unsigned(self), name,
         r[0], r[1], r[2], r[3], depth, age, earlier, now, apart);
@@ -702,7 +698,7 @@ void begin_frame(Renderer &r) {
         for (auto &[key, e] : entries) {
             uint8_t forced = 0;
             if (uint32_t(key >> 32) == hooks.character_call + 5 && e.asked + 1 == frame &&
-                copy_guarded(&forced, uintptr_t(uint32_t(key)) + forced_offset, 1) && forced) {
+                read_guarded(uintptr_t(uint32_t(key)) + forced_offset, &forced, 1) && forced) {
                 e.forced = frame;
                 ++forced_seen;
             }
@@ -1098,12 +1094,12 @@ __declspec(noinline) uint32_t __fastcall test(void *self, void *, const float *r
         if (entry.watched > 0) {
             asker_name(reinterpret_cast<uintptr_t>(self), kind, name);
             float r4[4]{}, e8[8]{}, depth;
-            copy_guarded(r4, reinterpret_cast<uintptr_t>(rect), sizeof r4);
+            read_guarded(reinterpret_cast<uintptr_t>(rect), r4, sizeof r4);
             std::memcpy(&depth, &z, 4);
             uint32_t entity = 0;
             const uintptr_t actor = reinterpret_cast<uintptr_t>(self) - (kind == Character ? 0x8F0 : 0x88C);
-            if (copy_guarded(&entity, actor + 0x70, 4) && entity)
-                copy_guarded(e8, entity + 4, sizeof e8);
+            if (read_guarded(actor + 0x70, &entity, 4) && entity)
+                read_guarded(entity + 4, e8, sizeof e8);
             log("native: visibility watch frame=%llu dt_us=%.0f caller=%s name=%s rect=[%.2f %.2f %.2f %.2f] depth=%.6f now=%d"
                 " used=%u earlier=%d usable=%u served=%u gate=%u ours=%u original_tests=%u phase=%u age=%llu counter=%d"
                 " slot=%d camera=[%.4f %.4f %.4f] entity=[%.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f]", frame, frame_us,
