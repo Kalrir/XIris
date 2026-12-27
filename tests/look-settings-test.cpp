@@ -1635,7 +1635,8 @@ int main() {
         CHECK(start.traced_shine == 0.f && look_apply_command(w, "traced shine 0.5") && w.traced_shine == 0.5f && !look_apply_command(w, "traced shine 2") &&
               look_apply_command(w, "traced rough 0.2") && look_apply_command(w, "traced lamps 2") && w.traced_lamps == 2 &&
               LookOptions{}.traced_preset == 2 && look_apply_command(w, "traced preset d") && w.traced_preset == 1 && look_apply_command(w, "traced view bounced") && w.traced_view == 2 &&
-              LookOptions{}.traced_characters == 1.f && look_apply_command(w, "traced characters 1.5") && look_apply_command(w, "lamps spells 0.5") && w.spell_light == 0.5f &&
+              LookOptions{}.traced_characters == 1.f && look_apply_command(w, "traced characters 1.5") &&
+              look_apply_command(w, "lamps spells 0.5") && w.spell_light == 0.5f &&
               look_apply_command(w, "lamps spellreach 12") && w.spell_reach == 12.f);
         CHECK(look_apply_command(w, "traced shine 0") && look_apply_command(w, "traced rough 0.35") && look_apply_command(w, "traced lamps 1") &&
               look_apply_command(w, "traced preset e") && look_apply_command(w, "traced view off") && look_apply_command(w, "traced characters 1") &&
@@ -1863,6 +1864,21 @@ int main() {
         look_always_on(game);
         CHECK(game.sun_own == 0 && look_effective(game).sun_cutouts == 0);   // (Lighting Off: nothing of ours)
     }
+    {   // Character Brightness in each lighting mode: a character's own draw takes it with shadow maps and ray tracing, and
+        // under path tracing until its helper lights the picture, which then applies it (never both); not with Lighting Off,
+        // XIris Graphics off or the game's own sunlight. At 100 % it is nothing anywhere.
+        const auto drawn = [](LookOptions o, bool path_traced) { look_always_on(o); return look_body_dial(look_effective(o), path_traced); };
+        LookOptions o = look_start();
+        o.sun = o.sun_own = 1, o.sun_bounce = o.lamps_own = 1, o.dlss = DlssQuality, o.traced_characters = 2.f;
+        o.sun_maps = 1; CHECK(drawn(o, false) == 2.f);
+        o.sun_maps = 0; CHECK(drawn(o, false) == 2.f);
+        { LookOptions g = o; g.sun_bounce = 0; CHECK(drawn(g, false) == 2.f); }   // (without GI too)
+        { LookOptions p = o; p.traced = 1; CHECK(look_effective(p).traced_characters == 2.f && drawn(p, false) == 2.f && drawn(p, true) == 1.f); }
+        { LookOptions g = o; g.sun_maps = 1, g.sun_own = 0; CHECK(drawn(g, false) == 1.f); }
+        { LookOptions g = o; g.sun = 0; CHECK(drawn(g, false) == 1.f); }
+        { LookOptions g = o; g.look = 0; CHECK(drawn(g, false) == 1.f); }
+        CHECK(drawn(look_start(), false) == 1.f && drawn(look_start(), true) == 1.f);
+    }
     {   // The panel's greying (panel_rows.cpp) and look_effective say the same of every row, in each lighting mode with its
         // switches on and off: a row that can be moved changes what the frame uses, and one that is greyed does not, if
         // look_effective ever sets its value aside. (Values it always passes on, and the diagnostics, which switch on what
@@ -1893,7 +1909,7 @@ int main() {
                                            s.u ? x.*s.u != y.*s.u : x.*s.f != y.*s.f});
                 }
             }
-        for (const char *key : {"halos", "lamps_all", "glow_light", "lamps_body", "min_light", "ao", "night"}) {
+        for (const char *key : {"halos", "lamps_all", "glow_light", "lamps_body", "min_light", "ao", "night", "traced_bodies"}) {
             const auto found = seen.find(key);   // (these are set aside somewhere: greyed alone, the frame would go on using them)
             const bool aside = found != seen.end() && std::any_of(found->second.begin(), found->second.end(), [](const Seen &s) { return !s.acts; });
             if (!aside) std::printf("panel row %s: never set aside by look_effective\n", key);

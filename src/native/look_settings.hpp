@@ -264,9 +264,10 @@ struct LookOptions {
     // today's light (the sun, lamp, contact shading and soft edges' passes). `traced_bounces` 1 to 3: how many bounces are
     // traced before the meters' light is read (1 the least grain).
     uint32_t traced = 0, traced_bounces = 1;
-    // ... `traced_characters` (0.5 to 3): the dial on characters' light under path tracing, the sun's or moon's share on
-    // them included; 1 keeps them as bright as today's picture has them (look_bounce.hlsl's truth_pixel). `traced_view`: a
-    // check view of its light (look_protocol.hpp's TracedView...; not remembered by the add-on).
+    // ... `traced_characters` (0.5 to 3): Character Brightness, the dial on characters' light, the sun's or moon's share on
+    // them included, in every lighting mode of ours: path tracing's light takes it in the helper (look_bounce.hlsl's
+    // truth_pixel), with ray tracing or shadow maps their own draws do (look_body_dial). `traced_view`: a check view of path
+    // tracing's light (look_protocol.hpp's TracedView...; not remembered by the add-on).
     float traced_characters = 1.f;
     uint32_t traced_view = 0;
     // ... `traced_lamps`: how many lamps and torches a pixel picks at random each frame, by how much each would give (0:
@@ -791,6 +792,7 @@ inline LookOptions look_effective(const LookOptions &o) {
         e.lamps_own = 0;    // lamps of our own are lit from our own light's surface
         e.ao = e.ao_view = 0;   // contact shading starts from our own light's exact surface
         e.sun_tilt = 0.f; e.night = 0.f;
+        e.traced_characters = 1.f;   // Character Brightness is a dial on our own light
         if (e.view == ViewSunOnly || e.view == ViewNoSun) e.view = ViewPicture;
     } else e.sun_strength = 1.f;   // with our own light, Shadow darkness sets the shade (strength would split it in two)
     if (e.sun_rock == RockFlat) e.rock_soft = 0.f;   // flat lights each face by its own facing: no cut to soften
@@ -835,6 +837,9 @@ inline LookOptions look_effective(const LookOptions &o) {
 }
 // Ambient Light's level as the light is made with it (after look_effective): 0 none.
 inline float look_ambient_level(const LookOptions &e) { return e.ambient ? e.ambient_level : 0.f; }
+// Character Brightness as a character's own draw takes it (after look_effective). `path_traced`: path tracing lights this
+// frame's picture, and its helper applies the dial.
+inline float look_body_dial(const LookOptions &e, bool path_traced) { return path_traced ? 1.f : e.traced_characters; }
 // Whether the look in use reads the motion picture (after look_effective): the helper (upscaling, the sun or moon, frame
 // generation, DLSS 5 and the headset's spacewarp all run in it and turn it on), a check view, and Cel Shading (which pixels
 // are characters, and their motion). With none of them it is not made; readers that are no setting: Device's motion_read.

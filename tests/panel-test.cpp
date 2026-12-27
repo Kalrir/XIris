@@ -293,7 +293,7 @@ int main() {
                                { "sun_maps", rt == "yes" ? "1" : "0" }, { "sun_bounce", "1" }, { "lamps_own", "1" }, { "ao", "1" }, { "traced", "1" } };
             CHECK(!shows("light", v, "sun_bounce") && !shows("brightness", v, "glow_light") && !shows("light", v, "lamps_own"));
             CHECK(has("light", v, "lamps_far") && !find(every(v), "lamps_far").off && has("light", v, "sun_own"));
-            CHECK(!shows("brightness", v, "traced_bodies") && !shows("shadows", v, "ao"));
+            CHECK(shows("brightness", v, "traced_bodies") && !find(every(v), "traced_bodies").off && !shows("shadows", v, "ao"));
             CHECK(has("shadows", v, "sun_darkness") && !find(every(v), "sun_darkness").off);
             CHECK(find(every(v), "ao_view").off && find(every(v), "view").items.size() == 9);
             CHECK(has("brightness", v, "cave_light") && !find(every(v), "cave_light").off && !find(every(v), "shaft_strength").off);
@@ -436,10 +436,11 @@ int main() {
             CHECK(section(traced, "Global Illumination").kind == Kind::Heading && !find(light(traced), "bounce_strength").key.empty());
             CHECK(find(light(v), "traced_bounces").key.empty() && find(every(v), "traced_bounces").needs == "Requires Path Tracing");
             for (const Row &r : light(v)) CHECK(r.label != "Path Tracing" && !r.off);
-            Values maps = v;   // (no ray-traced lamps there: what is left of the page is how far lamps show)
+            Values maps = v;   // (no ray-traced lamps there: what is left of the page is Character Brightness and how far lamps show)
             maps["sun_maps"] = "1";
             const std::vector<Row> lamps = usable(rows("lamps", maps));
-            CHECK(!lamps.empty() && lamps[0].kind == Kind::Heading && lamps[0].label == "Distance" && !find(lamps, "lamps_far").key.empty());
+            CHECK(lamps.size() == 4 && lamps[0].kind == Kind::Heading && lamps[0].label == "Characters" && lamps[1].key == "traced_bodies" &&
+                  lamps[2].kind == Kind::Heading && lamps[2].label == "Distance" && lamps[3].key == "lamps_far");
             Values off = v;
             off["sun"] = "0";
             // (Lighting Off leaves only Ambient Light on its page: it works with every lighting, the game's own too)
@@ -495,6 +496,13 @@ int main() {
             for (const Row &r : every(z)) if (r.kind == Kind::State && r.label.find(text) != std::string::npos) return true;
             return false;
         };
+        Values rays = cave;   // (and it works with ray tracing and shadow maps too, not with Lighting Off)
+        rays["traced"] = "0";
+        CHECK(!find(every(rays), "traced_bodies").off);
+        rays["sun_maps"] = "1";
+        CHECK(!find(every(rays), "traced_bodies").off);
+        rays["sun"] = "0";
+        CHECK(find(every(rays), "traced_bodies").off);
         CHECK(!find(every(cave), "traced_bodies").off && !find(every(cave), "cave_light").off &&
               zone_said(cave, "cave (game-defined)"));
         Values turning = cave;
@@ -784,6 +792,14 @@ int main() {
     CHECK(command("character Tora") == 1);
     frame();
     CHECK(sent == (std::vector<std::string>{ "defaults", "traced characters 1.154" }));
+    // A dial only a test build had (Character Ambient Light), saved beside it: passed over, the rest as saved.
+    sent.clear();
+    write(characters / L"Tora.txt", "format=5\ntraced_ambient=0.5\ntraced_bodies=2\n");
+    CHECK(command("character Zulu") == 1);
+    frame(), sent.clear();
+    CHECK(command("character Tora") == 1);
+    frame();
+    CHECK(sent == (std::vector<std::string>{ "defaults", command("traced_bodies", "2") }));
     // Older files: Sharpening's old start (30 %) moves to the new one (before format 2). Path tracing's own upscaling mode
     // (before format 3) becomes the Upscaling tab's where path tracing is chosen, and is read no more elsewhere.
     sent.clear();

@@ -616,6 +616,15 @@ int main() {
             fit += pool.alloc(2800 * 24) != SunBodyBlocks::kNone && pool.alloc(3000 * 12) != SunBodyBlocks::kNone;
         CHECK(fit == kSunBodyCap && pool.used() <= kSunBodyPoolBytes);
     }
+    {   // the zone light's hue at any brightness (a cave's light on a body), not a torch's
+        const float zone[3]{0.6f, 0.5f, 0.4f}, gained[3]{1.2f, 1.f, 0.8f}, torch[3]{1.f, 0.6f, 0.2f}, black[3]{};
+        CHECK(sun_body_hue(gained, zone) && !sun_body_hue(torch, zone) && !sun_body_hue(black, zone) && !sun_body_hue(zone, black));
+        // ... and what a character keeps of such a light in a cave whose light the meters carry: none; outdoors all; half
+        // way through a weather blend half; a light of another hue goes only where our own lamps light the character.
+        CHECK(sun_body_cave_keep(gained, zone, false, 0.f) == 0.f && sun_body_cave_keep(gained, zone, true, 0.f) == 0.f);
+        CHECK(sun_body_cave_keep(gained, zone, true, 1.f) == 1.f && sun_body_cave_keep(gained, zone, false, 0.5f) == 0.5f);
+        CHECK(sun_body_cave_keep(torch, zone, false, 0.f) == 1.f && sun_body_cave_keep(torch, zone, true, 0.f) == 0.f);
+    }
     ledger_tests();
     std::printf("sun bodies: %u checks passed\n", checks);
     return 0;

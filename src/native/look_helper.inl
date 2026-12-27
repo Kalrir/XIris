@@ -2326,10 +2326,20 @@ float sun_body_shade_=0.f, ff_shade_bound_=0.f;
 // ambient and directional light it keeps (Cave Brightness); 1 for any other draw. And as bound.
 float ff_fixed_bound_=1.f;
 float ff_ambient_bound_=0.f;   // Ambient Light's level the fixed-function constants were made with
-float body_fixed_light() const {
+float ff_cave_bound_=1.f,ff_dial_bound_=1.f;   // ... and what a cave leaves of a character's own lights, and Character Brightness
+// Whether this draw is a character's, in a frame of our own light.
+bool body_in_our_light() const {
     const bool eye=independent_view_target_ && (independent_view_target_->view_id==1 || independent_view_target_->view_id==2);
-    if (!sun_fixed_kept_ || sun_light_frame_!=r_.frame || (!body_scope_actor_ && !(eye && sun_body_view_))) return 1.f;
-    return look_used_.cave_light;
+    return sun_light_frame_==r_.frame && (body_scope_actor_ || (eye && sun_body_view_));
+}
+float body_fixed_light() const { return sun_fixed_kept_ && body_in_our_light() ? look_used_.cave_light : 1.f; }
+// Whether path tracing lights this frame's picture: chosen, and its part of the helper at work. Until it is, and where it
+// cannot run, the picture is ray tracing's.
+bool look_path_traced() const {
+    if (!look_used_.traced || look_used_.view==ViewClosed) return false;
+    long state=look::PartOff; unsigned result=0;
+    r_.look_link.traced_status(state,result);
+    return state==look::PartReady;
 }
 uint32_t ff_shade_sources_=0;
 bool sun_bound_=false;           // the bound targets include the sun's two pictures
