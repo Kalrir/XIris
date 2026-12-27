@@ -1,5 +1,6 @@
 cmake_minimum_required(VERSION 3.15)
 project(d3d8to9 CXX)
+include(../warnings.cmake)
 
 # XIris: static CRT so the DLL needs nothing beside it
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
@@ -212,6 +213,13 @@ if(XI12_SCENE_DEBUG)
   target_include_directories(look-helper-tests PRIVATE ../native)
   target_compile_definitions(look-helper-tests PRIVATE _CRT_SECURE_NO_WARNINGS)
   target_link_libraries(look-helper-tests d3d12 dxgi dxguid)
+  #: a stand-in game on the whole renderer: frames, Reset, a lost swap chain, a drawing limit, reads (run with d3d8.dll's path).
+  add_executable(device-tests ../../tests/device-test.cpp)
+  target_include_directories(device-tests PRIVATE source)
+  target_compile_definitions(device-tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+  if(MSVC)
+    target_compile_options(device-tests PRIVATE /utf-8)
+  endif()
   #: a model packed for the sun's helper (offsets, poses, records, textures, refusals), offline.
   add_executable(rt-pack-tests ../../tests/rt-pack-test.cpp ../native/rt_pack.cpp)
   target_include_directories(rt-pack-tests PRIVATE source ../front ../native)
@@ -228,6 +236,7 @@ if(XI12_SCENE_DEBUG)
   #: the game's memory routine found and its numbers changed (Expanded Texture Memory), offline.
   add_executable(texture-memory-tests ../../tests/texture-memory-test.cpp ../front/game.cpp)
   target_include_directories(texture-memory-tests PRIVATE ../front)
+  target_link_options(texture-memory-tests PRIVATE /LARGEADDRESSAWARE)   # 4 GB to work with, as the game has where the numbers are changed
   #: which of a character draw's lights are its copies of the sun (the angle, the share, lamps), offline.
   add_executable(sun-bodies-tests ../../tests/sun-bodies-test.cpp)
   target_include_directories(sun-bodies-tests PRIVATE ../native)

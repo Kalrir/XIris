@@ -111,6 +111,39 @@ static ImDrawData *frame(unsigned width = 1920, unsigned height = 1080) {
     return d;
 }
 
+// How many times a character's file is saved while `act` runs (each save is written aside, then renamed over it); -1: not known.
+template <class Act> static int saves_of(const std::filesystem::path &file, Act act) {
+    const auto mark = file.parent_path() / L"saves.end";
+    const HANDLE dir = CreateFileW(file.parent_path().c_str(), FILE_LIST_DIRECTORY, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                                   OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OVERLAPPED, nullptr);
+    if (dir == INVALID_HANDLE_VALUE) return -1;
+    alignas(DWORD) static char told[32768];
+    static OVERLAPPED o;
+    o = {};
+    o.hEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    const auto ask = [&] { return ReadDirectoryChangesW(dir, told, sizeof told, FALSE, FILE_NOTIFY_CHANGE_FILE_NAME, nullptr, &o, nullptr) != 0; };
+    int saves = 0;
+    bool asked = ask(), ended = false;
+    if (asked) act(), write(mark, "x");   // (the mark's own line ends the count)
+    while (asked && !ended) {
+        DWORD bytes = 0;
+        if (WaitForSingleObject(o.hEvent, 5000) != WAIT_OBJECT_0) { CancelIo(dir), GetOverlappedResult(dir, &o, &bytes, TRUE); break; }
+        if (!GetOverlappedResult(dir, &o, &bytes, FALSE) || !bytes) break;
+        for (const char *p = told;;) {
+            const auto *n = reinterpret_cast<const FILE_NOTIFY_INFORMATION *>(p);
+            const std::wstring name(n->FileName, n->FileNameLength / sizeof(wchar_t));
+            saves += n->Action == FILE_ACTION_RENAMED_NEW_NAME && name == file.filename().wstring();
+            ended |= name == mark.filename().wstring();
+            if (!n->NextEntryOffset) break;
+            p += n->NextEntryOffset;
+        }
+        if (!ended) asked = ask();
+    }
+    CloseHandle(dir), CloseHandle(o.hEvent);
+    std::filesystem::remove(mark);
+    return ended ? saves : -1;
+}
+
 int main() {
     using namespace xi12::panel;
     unsigned checks = 0;
@@ -192,13 +225,19 @@ int main() {
         CHECK(start_lines_in("native.fsr_framegen=3.1 ; older\nnative.leave_models = a b, c\nnative.smooth_text = 0") ==
               (Lines{ { "native.fsr_framegen", "3.1" }, { "native.leave_models", "a b, c" }, { "native.smooth_text", "0" } }));
         CHECK(start_lines_in("dred = 0\ndred = 1\n") == (Lines{ { "dred", "1" } }) && start_lines_in("dred = 1\ndred = maybe").empty());
-        for (const char *no : { "", "\n", "dred", "dred =", "; dred = 1", "#dred = 1", "[dred = 1", "dred = 2", "add dred = 1", "backend = native",
+        for (const char *v : { "on", "Off", "true", "NO", "yes", "0" })   // (the words the renderer takes, kept as they were typed)
+            CHECK(start_lines_in(std::string("dred = ") + v) == (Lines{ { "dred", v } }));
+        for (const char *no : { "", "\n", "dred", "dred =", "dred = onn", "; dred = 1", "#dred = 1", "[dred = 1", "dred = 2", "add dred = 1", "backend = native",
                                 "native.nvidia_dir = C:\\x", "native.fsr_framegen = new", "native.leave_models =", "native.bogus = 1" })
             CHECK(start_lines_in(no).empty());
         CHECK(start_lines_in("native.leave_models = " + std::string(2000, 'a')).empty());
         const std::string ini = "; mine\r\ndred = 0\r\nnative.vsync = 1\n#dred = 1\ndred=0 ; off\nlast = 2";
         CHECK(with_start_line(ini, "dred", "1") == "; mine\r\nnative.vsync = 1\n#dred = 1\nlast = 2\r\ndred = 1\r\n");
         CHECK(with_start_line(ini, "dred", "") == "; mine\r\nnative.vsync = 1\n#dred = 1\nlast = 2");
+        // A UTF-8 mark in front of the file is no part of its first line, and stays the file's.
+        CHECK(start_lines_in("\xEF\xBB\xBF" "dred = 1\n") == (Lines{ { "dred", "1" } }) && start_lines_in("last = 2\n\xEF\xBB\xBF" "dred = 1\n").empty());
+        CHECK(with_start_line("\xEF\xBB\xBF" "dred = 0\nlast = 2\n", "dred", "1") == "\xEF\xBB\xBF" "last = 2\ndred = 1\r\n");
+        CHECK(with_start_line("\xEF\xBB\xBF" "dred = 0\n", "dred", "1") == "\xEF\xBB\xBF" "dred = 1\r\n");
         CHECK(with_start_line("", "dred", "1") == "dred = 1\r\n" && with_start_line("", "dred", "").empty());
     }
     // Expanded Texture Memory: the line under it says what came of it at this start, and the switch is greyed where it cannot.
@@ -274,6 +313,17 @@ int main() {
         const Values v = { { "ready", "1" }, { "sun", "1" }, { "sun_own", "1" }, { "sun_cutouts", "1" }, { "state_rt", "yes" },
                            { "sun_bounce", "1" }, { "lamps_own", "1" } };
         CHECK(!find(every(v), "sun_bounce").off && !find(every(v), "sun_soft").off);
+        {   // Path tracing never runs without upscaling: no mark leads back to Off under it, one leads back to another mode.
+            Values pt = v;
+            pt["traced"] = "1", pt["dlss"] = "2", pt["default_dlss"] = "0";
+            CHECK(!find(every(pt), "dlss").key.empty() && !find(every(pt), "dlss").reset);
+            pt["default_dlss"] = "3";
+            CHECK(find(every(pt), "dlss").reset);
+            pt["default_dlss"] = "0", pt["state_rt"] = "maps";   // (path tracing cannot run there, so Off is Off)
+            CHECK(find(every(pt), "dlss").reset);
+            pt["state_rt"] = "yes", pt["traced"] = "0";
+            CHECK(find(every(pt), "dlss").reset);
+        }
         CHECK(has("shadows", v, "ao") && !shows("quality", v, "traced_dlss") && has("surfaces", v, "material_maps"));
         // Reflections run with ray tracing too: their rows there, greyed without bounce light, and none
         // under Shadow Maps. Roughness greyed while nothing mirrors.
@@ -1062,10 +1112,11 @@ int main() {
     renderer.erase("state_memory_notice");
     renderer["state_helper"] = "stopped";
     bool restart = false;
-    for (const char *why : { "", "missing", "other version" }) {
+    for (const char *why : { "", "missing", "other version", "gave up" }) {
         renderer["state_helper_why"] = why;
         const std::string said = helper_stopped({ { "state_helper_why", why } }, restart);
         CHECK(restart == (std::strcmp(why, "other version") != 0) && (said.find("xiris-helper.exe is missing") != std::string::npos) == !std::strcmp(why, "missing"));
+        CHECK((said.find("attempt to restart them automatically") != std::string::npos) == !*why);   // (not once its tries are used)
         CHECK(opened() >= plain + quads(said) + (restart ? quads("Restart Lighting & Upscaling") : 0));
     }
     renderer.erase("state_helper");
@@ -1113,6 +1164,16 @@ int main() {
             press("/display.vsync", "##reset_fps_background");
             CHECK(sent == (std::vector<std::string>{ "fps renderbg 1" }));
             CHECK(read(file).find("background=") == std::string::npos && read(file).find("render_fps=20\n") != std::string::npos);
+            // One change is one save: a lighting mode is three switches, and a reset mark takes its line out.
+            CHECK(saves_of(file, [&] { command("pt on"), frame(); }) == 1);
+            for (const char *kept : { "sun=1\n", "sun_maps=0\n", "traced=1\n" }) CHECK(read(file).find(kept) != std::string::npos);
+            CHECK(saves_of(file, [&] { command("fps 60"), frame(); }) == 1 && read(file).find("fps_limit=60\n") != std::string::npos);
+            renderer["fps_limit"] = "60", renderer["default_fps_limit"] = "0";
+            command("display"), frame(), frame(), frame();
+            sent.clear();
+            CHECK(saves_of(file, [&] { press("/display.vsync", "##reset_fps_limit"); }) == 1);
+            CHECK(sent == (std::vector<std::string>{ command("fps_limit", "0") }) && read(file).find("fps_limit=") == std::string::npos);
+            renderer.erase("fps_limit"), renderer.erase("default_fps_limit");
             command("character Yuki"), frame();
         }
         CHECK(command("diagnostics") == 1);
@@ -1545,6 +1606,24 @@ int main() {
     CHECK(ImGui::GetIO().Fonts->Fonts.Size == 3);
     CHECK(pages()[0].title == "表示");
     shutdown();
+    // None of the fonts for it on the PC: English, not a panel of empty boxes; the choice stays saved and works once one is there.
+    std::filesystem::create_directories(root / L"no fonts");
+    fonts_folder = (root / L"no fonts").wstring() + L"\\";
+    log_lines.clear();
+    init(nullptr, root.wstring());
+    CHECK(command("display") == 1 && active_lang() == Lang::Ja);
+    const unsigned japanese = lang_generation();
+    frame(), frame();
+    CHECK(active_lang() == Lang::En && lang_generation() != japanese && pages()[0].title == "Display" && ImGui::GetIO().Fonts->Fonts.Size == 1);
+    CHECK(panel_lang_setting() == 3 && read(settings / L"language.txt") == "3\n");
+    CHECK(std::count_if(log_lines.begin(), log_lines.end(), [](const std::string &l) { return l.find("fonts for Japanese") != std::string::npos; }) == 1);
+    shutdown();
+    fonts_folder.clear();
+    init(nullptr, root.wstring());
+    CHECK(command("display") == 1);
+    frame(), frame();
+    CHECK(active_lang() == Lang::Ja && pages()[0].title == "表示" && ImGui::GetIO().Fonts->Fonts.Size == 2);
+    shutdown();
 
     // Remove test override so full coverage check tests the real shipped zh-CN.txt and ja.txt verbatim.
     std::filesystem::remove(settings / L"lang" / L"zh-CN.txt");
@@ -1699,8 +1778,8 @@ int main() {
                 "Active: 12 textures with maps (3 matched by name), 4 without (" + pack + "); using XIris roughness values because the pack has none" } };
             CHECK(said(maps, "12") && !said(maps, "Active") && !said(maps, pack) && !said(maps, "roughness"));
         }
-        // Check all three helper_stopped() messages translate in zh-CN and ja.
-        for (const char *why : { "", "missing", "other version" }) {
+        // Check all four helper_stopped() messages translate in zh-CN and ja.
+        for (const char *why : { "", "missing", "other version", "gave up" }) {
             bool r1 = false, r2 = false;
             set_panel_lang(1, false);
             const std::string en_msg = helper_stopped({ { "state_helper_why", why } }, r1);
@@ -1775,6 +1854,10 @@ int main() {
             CHECK(has(a, part));
         }
         CHECK(has(report_text("1", "", ashita, "", {}, v), "Add-ons: not known (type /addon list"));
+        Values two_gb = v;   // (the notice names the game's program: a private server's own can carry the server's name)
+        two_gb["state_memory_notice"] = "The game is limited to 2 GB of address space: loader.exe is not Large Address Aware.";
+        const std::string of_small = report_text("1", "", ashita, "", {}, two_gb);
+        CHECK(has(of_small, "memory_notice: the game has 2 GB of address space") && !has(of_small, "loader") && !has(a, "memory_notice"));
         const std::string w = report_text("1", "", windower, "", {}, v);
         CHECK(has(w, "Plugins (1): LuaCore\n") && has(w, "Add-ons: not known (type //lua list"));
         const std::string none = report_text("1", "", {}, "", {}, {});   // (before anything is known)

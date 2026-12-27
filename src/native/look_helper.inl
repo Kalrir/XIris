@@ -341,8 +341,9 @@ bool sky_level_colour(float out[3]) const {
 void look_sky_tint(const ZoneLight &light,uint64_t epoch,bool own,bool moon) {
     sky_tint_[0]=sky_tint_[1]=sky_tint_[2]=1.f;
     if (sky_tint_epoch_!=epoch) sky_tint_epoch_=epoch,sky_seen_ok_=false;
+    if (!look_used_.sky_living) return;   // (off: the sky's colour is read for this alone)
     if (sky_level_colour(sky_seen_)) sky_seen_ok_=true;
-    const float k=look_used_.sky_living && own ? look_used_.sky_tint*(1.f-cave_share_) : 0.f;
+    const float k=own ? look_used_.sky_tint*(1.f-cave_share_) : 0.f;
     if (k<=0.f || !sky_seen_ok_) return;
     const float game[3]{float((light.ambient>>16)&255)/255.f,float((light.ambient>>8)&255)/255.f,float(light.ambient&255)/255.f};
     look_sky_tint_factors(sky_seen_,game,k,sky_tint_);
@@ -716,6 +717,7 @@ float light_centre_eye_far_=-1;                              // the eye's distan
 uint32_t light_centre_switches_=0,bounce_cells_moved_=0;     // since the last 600-frame line: the centre changed kind; the finest grid's steps
 float bounce_spacing_=0;                          // its spacing, zone and frame (frame 0: none on this link)
 uint64_t bounce_epoch_=UINT64_MAX,bounce_frame_=0;
+uint64_t bounce_back_=0;    // the frame (plus 1) its pictures, let go for want of use, were made again; 0: the meters have been read since
 uint32_t bounce_since_=0;   // the first hand-off (Slot::n, low 32 bits) of the meters' zone and spacing: read once the helper says all are lit from it on
 const char *bounce_why_="off";                    // what bounce light is doing (one log line at each change)
 // For the game's own lit draws that read the meters (pipeline.cpp's FFBounce, b4): the main view's space to the world's,
@@ -756,6 +758,12 @@ void look_bounce_frame(const SceneRegistry &scene,const ZoneLight &light,bool ow
     if (!look_used_.sun_bounce) { bounce_state("off"); return; }
     if (!own) { bounce_state("waiting for Enhanced Sun & Moon Lighting"); return; }
     if (!celestial && !look_used_.bounce_caves) { bounce_state("not in this zone (its light is not the sun or moon)"); return; }
+    // Its pictures, let go for want of use, are back, and the helper lights the meters in its next hand-off: ray tracing's
+    // scenery is far too dark until it reads them, so the last picture is shown again for those one or two frames. (Path
+    // tracing reads the meters in the hand-off that lights them.)
+    const uint64_t pic=picture_frame()+1;
+    const bool wait=bounce_back_ && pic-bounce_back_<=8 && !look_used_.traced;
+    if (wait) window_repeat_frame_=r_.frame;
     long state; unsigned result;
     link.bounce_status(state,result);
     if (state!=look::PartReady || !link.bounce_light() || !link.bounce_reach()) {   // (made at its first use: helper_light_key)
@@ -800,12 +808,14 @@ void look_bounce_frame(const SceneRegistry &scene,const ZoneLight &light,bool ow
     // A cave's fixed light is no sun for the meters (sun_fade_ took it out) and there is no sky over it: the game's light
     // (Cave Brightness) and lamps light them there.
     for (float &c:bounce_sky_) c*=1.f-cave_share_;
-    // (On arriving the helper measures every meter over sixteen jobs: read them once it says all are lit, in this zone.)
+    // (On arriving the helper measures every meter over sixteen jobs, or in pictures just made in one: read them once it
+    // says all are lit, in this zone; not while that job is a first run, which our queue does not wait for.)
     const uint32_t ready=link.bounce_ready();
-    const uint64_t pic=picture_frame()+1;
-    const bool lit=bounce_frame_ && pic-bounce_frame_<=30 && bounce_epoch_==scene.epoch && bounce_spacing_==spacing &&
+    const bool lit=!link.in_first_run() && bounce_frame_ && pic-bounce_frame_<=30 && bounce_epoch_==scene.epoch && bounce_spacing_==spacing &&
                    ready && int32_t(ready-bounce_since_)>=0;
     if (lit) {
+        bounce_back_=0;
+        if (wait) window_repeat_frame_=UINT64_MAX;
         // The two pictures are read from here to the cut (our scenery's pixels, the game's own lit draws' vertices).
         r_.ensure_open();
         for (unsigned i=0;i<2;++i)
@@ -1534,7 +1544,7 @@ void look_lamps_frame(bool own,bool surface) {
                     }
                 }
                 constexpr float kNear=20.f,kInside=0.85f,kSeenFrom=0.5f,kMissed=1.f;
-                const bool camera=glow_view_frame_!=UINT64_MAX && glow_view_frame_+2>r_.frame;
+                const bool camera=glow_view_frame_!=UINT64_MAX && glow_view_frame_+2>r_.frame;   // allow(frame-number): the view is noted earlier in the same picture
                 const DirectX::XMMATRIX view=DirectX::XMLoadFloat4x4(reinterpret_cast<const DirectX::XMFLOAT4X4 *>(&glow_view_));
                 if (camera) for (const FlameLamp &l:flame_lamps_) for (const uint32_t i:l.flames) {   // (the kinds' readings: see flame_kinds_)
                     const LampFlame &f=flames[i];
@@ -1554,7 +1564,7 @@ void look_lamps_frame(bool own,bool surface) {
                     }
                     // (Before the camera by the projection's own sign: the game looks along the view's -z.)
                     const float ahead=v.z*glow_projection_._34;
-                    const bool inside=!f.switched && f.seen_frame+2>r_.frame && ahead>1.f && fabsf(v.x*glow_projection_._11)<kInside*ahead &&
+                    const bool inside=!f.switched && f.seen_frame+2>r_.frame && ahead>1.f && fabsf(v.x*glow_projection_._11)<kInside*ahead &&   // allow(frame-number): the game runs its flames in every update
                         fabsf(v.y*glow_projection_._22)<kInside*ahead && away<=drawn.seen_from+kSeenFrom;
                     drawn.missed=inside ? drawn.missed+float((std::min)((std::max)(passed,0.0),0.1)) : 0.f;   // (seconds)
                     if (drawn.missed>=kMissed) { ++flame_off; read(); (away<=kNear ? kind.off_near : kind.off_far)=true; }
@@ -2514,7 +2524,10 @@ uint32_t helper_light_key(const LookOptions &want,uint32_t &sun) {
     link.bounce_status(state,result);
     if (state==look::PartFailed && link.bounce_light()) link.drop_bounce();
     else if (const unsigned f=link.sun_features(); (helper_light_used_&look::EarlyBounce) && (!f || (f&look::SunRays)) &&
-             (wants_bounce(want) || !link.bounce_resting())) link.make_bounce();   // (let go for want of use: only once wanted again)
+             (wants_bounce(want) || !link.bounce_resting())) {   // (let go for want of use: only once wanted again)
+        const bool rested=link.bounce_resting();
+        if (link.make_bounce() && rested) bounce_back_=picture_frame()+1;
+    }
     sun=helper_light_used_&look::EarlySun ? 1u : 0u;
     // (Let go, the bit stays: nothing about the other pictures changed, so no new ones, and no flash of the plain picture.)
     return link.bounce_light() || link.bounce_resting() ? look::GenerationBounce | (helper_views_used_ ? look::GenerationViews : 0u) : 0u;
@@ -2565,7 +2578,9 @@ void helper_idle(const LookOptions &want,uint64_t now) {
     }
     long state=look::PartOff; unsigned result=0;
     link.bounce_status(state,result);
-    if (idle_bounce_.due(link.bounce_light() && state==look::PartReady,wants_bounce(want),now)) {   // (not while the helper is opening them)
+    // (Not while the helper is opening them. One that has stopped for good opens and lights nothing: wanted or not, they go.)
+    const bool gone=helper_given_up();
+    if (idle_bounce_.due(link.bounce_light() && (gone || state==look::PartReady),wants_bounce(want) && !gone,now)) {
         log("native: look helper: bounce light's pictures let go (nothing has used them for %llu s)",
             static_cast<unsigned long long>(IdlePictures::keep_ms/1000));
         bounce_release();
@@ -2655,7 +2670,7 @@ void helper_frame_end(const LookOptions &want) {
     if (!background_look_.paused && alone && (want.helper || panel::character_applied())) {
         uint32_t light=helper_light_parts(want);
         if (const unsigned f=link.sun_features(); f && !(f&look::SunRays)) light&=look::EarlySun;   // (a card without rays: the maps alone)
-        const HelperStartNote now{want.helper,want.helper && helper_nvidia_wanted(want),light};
+        const HelperStartNote now{want.helper!=0,want.helper && helper_nvidia_wanted(want),light};
         if (!helper_note_since_ || !(now==helper_note_next_)) { helper_note_next_=now; helper_note_since_=tick; }
         else if (tick-helper_note_since_>=1000 && !(now==helper_note_)) {
             if (!write_helper_start_note(helper_note_file(),now)) log("native: look helper: xiris\\settings\\helper-start.txt could not be written; the next game starts the helper when a look asks");
@@ -2920,17 +2935,22 @@ void helper_slot_fill(look::Slot &slot,UINT w,UINT h,const float (&jitter)[2],bo
         if (bounce_pictures_[i]) r_.transition(bounce_pictures_[i].Get(),bounce_states_[i],D3D12_RESOURCE_STATE_COMMON);
 }
 
-// Right after a hand-off went (the flat view's, or both eyes'): what the next frames' scenery reads the meters by, and
+// Once a hand-off is the helper's to do (also a first run, which the game goes on without): what the next frames' scenery
+// reads the meters by.
+void helper_meters_asked(const look::Slot &slot) {
+    if (!slot.bounce) return;
+    for (unsigned k=0;k<3;++k) bounce_cells_moved_+=uint32_t(abs(slot.bounce_first[0][k]-bounce_first_[0][k]));
+    if (!bounce_frame_ || bounce_epoch_!=sun_epoch_ || bounce_spacing_!=slot.bounce_spacing) bounce_since_=uint32_t(slot.n);
+    memcpy(bounce_first_,slot.bounce_first,sizeof bounce_first_);
+    memcpy(bounce_middle_,slot.bounce_middle,sizeof bounce_middle_);
+    bounce_spacing_=slot.bounce_spacing; bounce_epoch_=sun_epoch_; bounce_frame_=picture_frame()+1;
+}
+
+// Right after a hand-off went (the flat view's, or both eyes'): the meters' part, and
 // the frame's round-trip mark (without HandoffEnd the frame's round-trip column stays blank) and its n (the row's key to
 // the helper's look-times.csv).
 void helper_after_hand_off(const look::Slot &slot) {
-    if (slot.bounce) {
-        for (unsigned k=0;k<3;++k) bounce_cells_moved_+=uint32_t(abs(slot.bounce_first[0][k]-bounce_first_[0][k]));
-        if (!bounce_frame_ || bounce_epoch_!=sun_epoch_ || bounce_spacing_!=slot.bounce_spacing) bounce_since_=uint32_t(slot.n);
-        memcpy(bounce_first_,slot.bounce_first,sizeof bounce_first_);
-        memcpy(bounce_middle_,slot.bounce_middle,sizeof bounce_middle_);
-        bounce_spacing_=slot.bounce_spacing; bounce_epoch_=sun_epoch_; bounce_frame_=picture_frame()+1;
-    }
+    helper_meters_asked(slot);
     helper_last_frame_=r_.frame;
     // (the helper's own rule: a check view stops it, and without its parts or the light meters it keeps today's light)
     long traced=look::PartOff; unsigned traced_code=0;
@@ -3221,6 +3241,7 @@ void helper_round_trip() {
         helper_handed_=r_.hand_off(slot);
         r_.ensure_open();
         if (helper_handed_) helper_after_hand_off(slot);
+        else if (link.in_first_run()) helper_meters_asked(slot);
         long between_state; unsigned between_result;
         link.between_status(between_state,between_result);
         helper_between_made_=helper_handed_ && slot.between && between_state==look::PartReady;
@@ -3245,10 +3266,13 @@ void helper_round_trip() {
 // Frame generation's presenter on while the setting asks for it (flat, never in VR): the screen moves onto its queue. At
 // Present, before the frame is shown. One that could not start is not tried again until the setting changes.
 bool reflex_on_=false;   // NVIDIA Reflex's low latency mode, on while frame generation runs (nvidia_low_latency)
+void reflex_off() {   // (wherever frame generation stops for good: the setting off, or a failure)
+    if (reflex_on_) { reflex_on_=false; log("native: frame generation: Reflex's low latency off (%d)",nvidia_low_latency(r_.dev,false)); }
+}
 void framegen_control() {
     if (!framegen_on(look_used_)) {
         framegen_failed_=false;
-        if (reflex_on_) { reflex_on_=false; log("native: frame generation: Reflex's low latency off (%d)",nvidia_low_latency(r_.dev,false)); }
+        reflex_off();
         if (presenter_.running()) {
             log("native: frame generation off after %llu frames shown, %llu of them made, %llu made frames skipped (the screen behind), %llu withheld (NVIDIA's word),"
                 " %llu presents failed; the interface over made frames from its layers %llu times (%llu draws into them), from the difference %llu times;"
@@ -3281,6 +3305,7 @@ void framegen_control() {
         }
         else {   // (after a Reset or a change of the screen's format its pictures may still be there)
             framegen_failed_=true; log("native: frame generation could not start (%s); the real frames as usual",presenter_.why());
+            reflex_off();   // (still on from before a Reset or a change of the screen's format)
             framegen_pictures_drop();
         }
     }
@@ -3319,7 +3344,7 @@ uint64_t framegen_names_moved_=0;
 bool framegen_name_steps(LookPasses::MovedNames &steps, UINT w, UINT h) const {
     steps.count=0;
     // (a frame with the game's screen flash in the names layer: a name's box would cut its hole in the flash, so none move)
-    if (flash_frame_==r_.frame || name_anchors_.empty() || framegen_cut_ || motion_now_.frame!=r_.frame || motion_before_.frame+1!=r_.frame) return false;
+    if (flash_frame_==r_.frame || name_anchors_.empty() || framegen_cut_ || motion_now_.frame!=r_.frame || motion_before_.frame+1!=r_.frame) return false;   // allow(frame-number): frame generation only, which runs with no drawing limit
     const auto project=[&](const DirectX::XMFLOAT4X4 &m, const float *p, float &x, float &y) {   // (row vectors)
         const float cx=p[0]*m._11+p[1]*m._21+p[2]*m._31+m._41, cy=p[0]*m._12+p[1]*m._22+p[2]*m._32+m._42;
         const float cw=p[0]*m._14+p[1]*m._24+p[2]*m._34+m._44;
@@ -3376,6 +3401,7 @@ void framegen_present(Image *bb, VrProducer *producer) {
         log("native: frame generation stopped: its pictures could not be made at %ux%u; the real frames as usual",w,h);
         presenter_.stop();
         framegen_failed_=true;
+        reflex_off();
         framegen_pictures_drop();   // (those that could be made: the card is full)
         framegen_between_wait(true);
         if (r_.hdr && hdr_world_frame_==r_.frame) r_.hdr_world=look_passes_.read(hdr_world_);   // (this frame's HDR world)
@@ -3860,8 +3886,10 @@ std::string look_values_state(const LookOptions &want) const {
     const long regen=link.regen_state();
     const char *regen_state=!(want.traced && want.traced_regen && want.upscaler==UpscalerFsr) ? "off" : regen==look::PartReady ? "on" :
         regen==look::PartFailed ? "unavailable" : "starting";
-    // A stopped helper that will not come back by itself: its file missing (back once copied there), or another version's.
-    const char *helper_why=link.state()!=LookLink::Dead ? "" : link.missing() ? "missing" : link.other_version() ? "other version" : "";
+    // A stopped helper that will not come back by itself: its file missing (back once copied there), another version's, or
+    // its three new tries used up.
+    const char *helper_why=link.state()!=LookLink::Dead ? "" : link.missing() ? "missing" : link.other_version() ? "other version" :
+        helper_given_up() ? "gave up" : "";
     // The held time of day: why it cannot run, else whether it does.
     const char *stage_why=!environment_installed_ ? "the zone environment is not running" : environment_.staged_unavailable();
     return std::string(s)+fg+nr_text+shown+cost_text_+"state_helper_why="+helper_why+"\n"+"state_regen="+regen_state+"\n"+

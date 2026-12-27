@@ -177,11 +177,13 @@ const char *discover_scene_entity_layout(ClientText t, const PlayerPresence &p, 
     if (!zeros || !appearance || rd<uint8_t>(zeros + 32) != p.entity_id || rd<uint32_t>(zeros + 38) != p.actor) return "reset / logical input layout relationship unresolved";
     out.position = rd<uint8_t>(zeros + 17); out.appearance = rd<uint32_t>(appearance + 2);
     if (rd<uint8_t>(zeros + 14) != out.position + 4 || rd<uint8_t>(zeros + 11) != out.position + 8) return "position input fields unresolved";
+#ifdef XI12_SCENE_DEBUG
     const auto selector = t.find("A1 ?? ?? ?? ?? 53 56 57 33 FF 50 89 3D ?? ?? ?? ?? E8 ?? ?? ?? ?? A3 ?? ?? ?? ?? A1 ?? ?? ?? ?? 83 CB FF 83 C4 04 3B C3 74 ??");
     const auto getter = t.find("A0 ?? ?? ?? ?? 84 C0 74 ?? B8 82 00 00 00 C3 A1 ?? ?? ?? ?? 83 F8 01 7D ?? B8 01 00 00 00 C3 90");
     if (selector && getter && t.branch(selector + 17) == getter && rd<uint32_t>(selector + 1) == rd<uint32_t>(selector + 23)) {
         out.budget_count = t.data_operand(selector + 13); out.budget_limit = t.data_operand(selector + 23);
     }
+#endif
     return nullptr;
 }
 uintptr_t discover_scene_actor_update(ClientText t) {
@@ -328,16 +330,16 @@ void SceneRegistry::find_stand_ins(uint32_t list, size_t pieces) const {
     const size_t found_before = size_t(std::count(stand_in_.begin(), stand_in_.end(), uint8_t(1)));
     const auto &lists = view_grid.lists;
     const size_t places = lists.empty() ? 0 : lists[0].members.size();
-    // Which lists hold each placement: once a zone, and again should the lists be copied anew at another size.
-    if (lists_epoch_ != epoch || list_words_ != (lists.size() + 63) / 64 || lists_of_.size() != places * list_words_) {
-        lists_epoch_ = epoch;
+    // Which lists hold each placement: once a zone, and again each time the lists are copied anew.
+    if (lists_epoch_ != epoch || lists_snapshot_ != view_snapshots || list_words_ != (lists.size() + 63) / 64 || lists_of_.size() != places * list_words_) {
+        lists_epoch_ = epoch; lists_snapshot_ = view_snapshots;
         list_words_ = (lists.size() + 63) / 64;
         lists_of_.assign(places * list_words_, 0);
         for (size_t k = 0; k < lists.size(); ++k)
             for (size_t p = 0; p < places && p < lists[k].members.size(); ++p)
                 if (lists[k].members[p]) lists_of_[p * list_words_ + k / 64] |= 1ull << (k % 64);
     }
-    stand_in_epoch_ = epoch, stand_in_list_ = list, stand_in_pieces_ = pieces;
+    stand_in_epoch_ = epoch, stand_in_snapshot_ = view_snapshots, stand_in_list_ = list, stand_in_pieces_ = pieces;
     stand_in_.assign(places, 0);
     if (!list || list > lists.size() || lists[list - 1].members.size() != places) return;
     const auto &here = lists[list - 1].members;
@@ -378,15 +380,22 @@ void SceneRegistry::find_stand_ins(uint32_t list, size_t pieces) const {
             hidden.size(), list, 1000.0 * double(now.QuadPart - started.QuadPart) / double(frequency.QuadPart));
     }
 }
-const std::vector<uint8_t> &SceneRegistry::stand_ins(uint32_t list) const {
+const std::vector<uint8_t> &SceneRegistry::stand_ins(uint32_t list) const try {
     static const std::vector<uint8_t> none;
     if(!list || view_grid.lists.empty()) return none;
-    if(stand_in_frame_!=frame || stand_in_epoch_!=epoch || stand_in_list_!=list) {
+    if(stand_in_frame_!=frame || stand_in_epoch_!=epoch || stand_in_snapshot_!=view_snapshots || stand_in_list_!=list) {
         stand_in_frame_=frame;
         size_t pieces=0;
         for(const auto &p:scenery_pieces()) pieces+=listed_solid(p,view_grid.lists[0].members.size());
-        if(stand_in_epoch_!=epoch || stand_in_list_!=list || stand_in_pieces_!=pieces) find_stand_ins(list,pieces);
+        if(stand_in_epoch_!=epoch || stand_in_snapshot_!=view_snapshots || stand_in_list_!=list || stand_in_pieces_!=pieces) find_stand_ins(list,pieces);
     }
+    return stand_in_;
+} catch(const std::exception &) {
+    // No memory left, inside one of the game's draws: none known this frame (not asked again for each of its pieces), and
+    // found anew the next.
+    stand_in_.clear(); lists_epoch_=UINT64_MAX;
+    stand_in_epoch_=epoch; stand_in_snapshot_=view_snapshots; stand_in_list_=list; stand_in_pieces_=SIZE_MAX;
+    memory_short=true;
     return stand_in_;
 }
 const std::vector<ScenePiece> &SceneRegistry::scenery_pieces() const {
@@ -440,10 +449,15 @@ uint32_t SceneRegistry::picture_list(const XMFLOAT3 &eye,unsigned view) const {
     if(view<3 && !memcmp(&eye,view?&view_eye[view-1]:&view_main_eye,sizeof eye)) return view?view_eye_list[view-1]:view_main_list;
     return camera_list(eye,false);
 }
+void SceneRegistry::drop_water_making() {
+    // (with one put aside still being made this waits for that one: two at most hold memory)
+    if(water_making.valid() && water_making.wait_for(std::chrono::seconds(0))!=std::future_status::ready) water_spare=std::move(water_making);
+    water_making={};
+}
 void SceneRegistry::clear() {
     empty_zone_since = 0;
     retirements += objects.size(); objects.clear(); actor_objects.clear(); assets.clear(); surface_assets.clear(); area_inputs.clear(); local_inputs.clear(); ++local_generation;
-    local_light_tables={}; view_grid={}; water_making={}; water_map={}; water_read=false; ++water_generation; water_sheet_list.clear(); water_sheet_keys.clear(); water_sheets={}; ++water_sheets_generation; view_ready=false; view_distance_only=false; view_has_lists=false; view_error_logged=false; view_native_list=0; view_list_found=0;
+    local_light_tables={}; view_grid={}; ++view_snapshots; drop_water_making(); water_map={}; water_key=0; water_read=false; ++water_generation; water_sheet_list.clear(); water_sheet_keys.clear(); water_sheets={}; ++water_sheets_generation; view_ready=view_held=false; view_distance_only=false; view_has_lists=false; view_error_logged=false; view_native_list=0; view_list_found=0;
     view_audit_frame=UINT64_MAX;view_eye_ready[0]=view_eye_ready[1]=false;
 #ifdef XI12_SCENE_DEBUG
     view_compare_frame=UINT64_MAX;view_compare_list=UINTPTR_MAX;
@@ -663,13 +677,17 @@ void SceneRegistry::lamp_places_fresh() const {
     for(const auto &f:flames) for(const float v:{f.at.x,f.at.y,f.at.z}) { uint32_t bits; memcpy(&bits,&v,4); hash=(hash^bits)*1099511628211ull; }
     if(hash==lamp_places_hash && lamp_places_size==flames.size()) return;
     lamp_places_hash=hash; lamp_places_size=flames.size(); ++lamp_places_stamp; lamp_places.clear();
-    for(uint32_t i=0;i<flames.size();++i) lamp_places.emplace(lamp_key(lamp_cell(flames[i].at.x),lamp_cell(flames[i].at.y),lamp_cell(flames[i].at.z)),i);
+    try {
+        for(uint32_t i=0;i<flames.size();++i) lamp_places.emplace(lamp_key(lamp_cell(flames[i].at.x),lamp_cell(flames[i].at.y),lamp_cell(flames[i].at.z)),i);
+    } catch(const std::exception &) {   // (no memory left: none, until the list's next version, which the scene dropped for it brings)
+        lamp_places.clear(); lamp_places_hash=0; memory_short=true;
+    }
 }
 void SceneRegistry::set_model_lamp_places(const std::vector<XMFLOAT3> &places) {
     if(places.size()==model_lamp_places.size() && (places.empty() || !memcmp(places.data(),model_lamp_places.data(),places.size()*sizeof(XMFLOAT3)))) return;
     model_lamp_places=places; ++lamp_places_stamp;
 }
-uint64_t SceneRegistry::lamp_glass(const SceneObject &o,const SceneryAsset &asset) const {
+uint64_t SceneRegistry::lamp_glass(const SceneObject &o,const SceneryAsset &asset) const try {
     if(!lamp_glass_on || !lamps || o.moving) return 0;
     lamp_places_fresh();
     const float lx=o.world._41-glass_log_at.x,ly=o.world._42-glass_log_at.y,lz=o.world._43-glass_log_at.z;
@@ -717,6 +735,9 @@ uint64_t SceneRegistry::lamp_glass(const SceneObject &o,const SceneryAsset &asse
         }
     }
     return o.glass_mask;
+} catch(const std::exception &) {   // (no memory left, inside one of the game's draws: no glass, and found anew when next asked)
+    o.glass_version=UINT32_MAX; o.glass_mask=0; memory_short=true;
+    return 0;
 }
 bool SceneRegistry::lamp_piece_live(const SceneObject &o) const {
     if(!lamps) return false;
@@ -734,7 +755,7 @@ bool SceneRegistry::lamp_piece_live(const SceneObject &o) const {
             }
         }
     }
-    return o.lamp_flame>=0 && size_t(o.lamp_flame)<flames.size() && flames[size_t(o.lamp_flame)].seen_frame+2>=frame;
+    return o.lamp_flame>=0 && size_t(o.lamp_flame)<flames.size() && flames[size_t(o.lamp_flame)].seen_frame+2>=frame;   // allow(frame-number): the game runs its flames in every update
 }
 bool SceneRegistry::view_admits_distance(const SceneObject &o,const XMFLOAT3 &eye,float &limit) const { return admits_distance(o,eye,limit); }
 bool SceneRegistry::view_admits_distance(const ScenePiece &p,const XMFLOAT3 &eye,float &limit) const { return admits_distance(p,eye,limit); }
@@ -855,7 +876,7 @@ void SceneRegistry::compare_view() {
 // So does a read the 32-bit game has no memory left for (its copies of the models' vertices).
 static bool scene_read_whole(SceneRegistry &registry, const ZoneLight *light, uint64_t frame) {
     try { registry.begin(light, frame); return true; }
-    catch (const std::bad_alloc &) { return false; }
+    catch (const std::exception &) { return false; }   // (a count no memory holds, from a pool being rewritten, is a length_error)
 }
 static const char *scene_read(SceneRegistry &registry, const ZoneLight *light, uint64_t frame) {
     __try { return scene_read_whole(registry, light, frame) ? nullptr : "had no memory left"; }
@@ -863,7 +884,7 @@ static const char *scene_read(SceneRegistry &registry, const ZoneLight *light, u
 }
 bool SceneRegistry::begin_guarded(const ZoneLight *light, uint64_t current_frame) {
     if (current_frame < read_retry) return false;
-    const char *fault = std::exchange(memory_short, false) ? "had no memory left for a character" : scene_read(*this, light, current_frame);
+    const char *fault = std::exchange(memory_short, false) ? "had no memory left for a character or a draw" : scene_read(*this, light, current_frame);
     if (!fault) { read_run = 0; return true; }
     ++read_faults;
     // One fault is read anew the next frame. Faults in a row wait longer each time (2, 4 ... 32 frames): the piece the
@@ -876,6 +897,7 @@ bool SceneRegistry::begin_guarded(const ZoneLight *light, uint64_t current_frame
 }
 void SceneRegistry::begin(const ZoneLight *light, uint64_t current_frame) {
     frame = current_frame; ++snapshot;
+    if(water_spare.valid() && water_spare.wait_for(std::chrono::seconds(0))==std::future_status::ready) water_spare={};
     if (!light || !light->player || !layout.placement_step) { if (in_world) clear(); return; }
     auto current = world_caster_pools(light->renderer, layout);
     // A mode-3 pool is drawn by the game through the moving-zone transform (ride zones: the world outside the vessel).
@@ -935,10 +957,10 @@ void SceneRegistry::begin(const ZoneLight *light, uint64_t current_frame) {
     if(view_requested && view_layout.collision_owner) {
         const auto owner=renderer+view_layout.collision_owner;
         const char *refresh_reason=nullptr, *view_failure="unknown";
-        if(!water_wanted && water_read) { water_making={}; water_map={}; water_read=false; ++water_generation; }
+        if(!water_wanted && water_read) { drop_water_making(); water_map={}; water_key=0; water_read=false; ++water_generation; }
         if(water_making.valid() && water_making.wait_for(std::chrono::seconds(0))==std::future_status::ready) {   // the map, made meanwhile
             bool made=true;
-            try { water_map=water_making.get(); } catch(const std::bad_alloc &) { made=false; water_map={}; }   // (none this zone: the scene stays)
+            try { water_map=water_making.get(); } catch(const std::exception &) { made=false; water_map={}; water_key=0; }   // (none this zone: the scene stays)
             ++water_generation;
             if(!made) log("native: water: no memory left for the zone's water map (%zu water faces)",water_faces);
             else if(water_map.empty()) log("native: water: %zu water faces in this zone, no map (they span too far)",water_faces);
@@ -947,39 +969,48 @@ void SceneRegistry::begin(const ZoneLight *light, uint64_t current_frame) {
                      water_map.faces,water_map.levels,water_first,water_map.width,water_map.height,water_map.origin_x,
                      water_map.origin_z,water_map.taken,water_map.stacked);
         }
-        const bool water_due=view_ready && water_wanted && !water_read;
+        const bool water_due=view_held && water_wanted && !water_read;
         if(water_due) refresh_reason="XIris's lighting switched on: the zone's water is read";
-        if(!view_distance_only && (!view_ready || water_due || !scene_view_refresh(owner,view_layout,view_grid,&refresh_reason))) {
-            if(view_ready && refresh_reason) log("native: M1 view snapshot refresh epoch=%llu reason=%s",epoch,refresh_reason);
+        if(!view_distance_only && (!view_held || water_due || !scene_view_refresh(owner,view_layout,view_grid,&refresh_reason))) {
+            if(view_held && refresh_reason) log("native: M1 view snapshot refresh epoch=%llu reason=%s",epoch,refresh_reason);
             LARGE_INTEGER view_started; QueryPerformanceCounter(&view_started);
             // Ride zones (airship, ship): the zone's world pool is the moving one (mode 3) and the vessel's own pieces
             // are in pool 1. The game selects both by distance only (the moving pieces from their transformed origin);
             // there is no camera-list grid to snapshot, so our view selects by distance too: empty grid, no lists.
             if(rd<uint32_t>(renderer+layout.pool_mode)==3) {
-                view_grid={}; view_ready=true; view_distance_only=true;
+                view_grid={}; view_held=true; view_distance_only=true;
                 log("native: M1 view epoch=%llu distance-only selection (moving-zone ride: pool 0 mode 3 %s, pool 1 %u pieces)",epoch,
                     pool_moving[0]?"registered":"left to the game",pools[1].count);
-            } else view_ready=scene_view_snapshot(owner,view_layout,pools[0].placements,pools[0].count,layout.placement_step,view_grid,&view_failure);
+            } else view_held=scene_view_snapshot(owner,view_layout,pools[0].placements,pools[0].count,layout.placement_step,view_grid,&view_failure);
+            ++view_snapshots;
             // The zone's water map, from the snapshot's water faces (kept only as the map), while it is wanted: made on a
             // thread of its own (water_making), so the frame that reads a zone with a sea is not 100 ms long.
-            water_read=view_ready && water_wanted;
-            water_making={}; water_map={}; ++water_generation;
+            water_read=view_held && water_wanted;
             water_faces=view_grid.water.size(); water_first=water_faces ? view_grid.water.front().level : 0.f;
-            if(water_read && water_faces) try {
+            const uint64_t water_from=water_read && water_faces ? scene_hash(view_grid.water.data(),water_faces*sizeof view_grid.water[0]) : 0;
+            const bool water_same=water_from && water_from==water_key;   // (the same water, snapshot again: its map stays, or goes on being made)
+            if(!water_same) { drop_water_making(); water_map={}; ++water_generation; water_key=water_from; }
+            if(water_from && !water_same) try {
                 water_making=std::async(std::launch::async,[faces=std::move(view_grid.water)]{ return water_map_build(faces); });
-            } catch(const std::exception &) { log("native: water: no thread to make the zone's water map on: none this zone"); }   // (std::async throws a runtime_error too)
-            if(view_ready && !view_distance_only) {
+            } catch(const std::exception &) { water_key=0; log("native: water: no thread to make the zone's water map on: none this zone"); }   // (std::async throws a runtime_error too)
+            if(view_held && !view_distance_only) {
                 if(!view_grid.water_known) log("native: water: the zone's water is not read (the collision objects are not laid out as the zone file's); the game's own stays");
                 else if(!water_read && water_faces) log("native: water: %zu water faces in this zone; their map is made with XIris's lighting on",water_faces);
                 else if(!water_faces) log("native: water: 0 water faces in this zone, no map");
             }
             view_grid.water.clear(); view_grid.water.shrink_to_fit();
-            if(view_ready) log("native: M1 view snapshot epoch=%llu cells=%zu objects=%zu geometries=%zu collision_pairs=%zu lists=%zu ms=%.2f",epoch,size_t(view_grid.width)*view_grid.height,view_grid.objects.size(),view_grid.geometries.size(),view_grid.collisions.size(),view_grid.lists.size(),qpc_ms_since(view_started));
+            if(view_held) log("native: M1 view snapshot epoch=%llu cells=%zu objects=%zu geometries=%zu collision_pairs=%zu lists=%zu ms=%.2f",epoch,size_t(view_grid.width)*view_grid.height,view_grid.objects.size(),view_grid.geometries.size(),view_grid.collisions.size(),view_grid.lists.size(),qpc_ms_since(view_started));
+            // A zone without camera lists: every query answers "no list" without them, so the collision copy goes.
+            if(view_grid.lists.empty()) {
+                const auto let_go=[](auto &all) { all.clear(); all.shrink_to_fit(); };
+                let_go(view_grid.entries); let_go(view_grid.objects); let_go(view_grid.geometries); let_go(view_grid.collisions); let_go(view_grid.cell_start);
+            }
             // (once per scene: the snapshot is retried every frame, and its success is logged as usual)
-            if(!view_ready && !view_error_logged) {log("native: M1 view selection unavailable for epoch=%llu: %s (zone pools %u and %u pieces); original path retained",
+            if(!view_held && !view_error_logged) {log("native: M1 view selection unavailable for epoch=%llu: %s (zone pools %u and %u pieces); original path retained",
                 epoch,view_failure,pools[0].count,pools[1].count);view_error_logged=true;}
         }
-        if(view_ready) {
+        view_ready=view_held;
+        if(view_held) {
             view_has_lists=!view_distance_only && rd<uint32_t>(renderer+layout.pool_data-view_layout.pool_data_field+view_layout.pool_list_count_field)!=0;
             view_distance_scale=rd<float>(renderer+view_layout.distance_scale);
             view_general_distance=rd<float>(renderer+view_layout.general_distance);
@@ -1536,6 +1567,7 @@ SceneObject &SceneRegistry::read_placement(SceneFamily family, uintptr_t p) {
     if (memcmp(&world, &o.world, sizeof world)) { o.world = world; o.world_bounds_ready = false; }
     if (!finite(o.world)) {
         o.world = identity(); o.origin = {}; o.transform_frame = 0; o.geometry.reset(); o.geometry_inputs_ready = o.world_bounds_ready = false;
+        o.area_input = nullptr; o.lods = {};   // (a full pass has emptied the areas' lights that pointed into: not ours until read again)
         o.status = SceneStatus::Unsupported; o.reason = "placement transform invalid or not initialized"; return o;
     }
     o.origin = {o.world._41, o.world._42, o.world._43}; o.transform_frame = frame;
@@ -1556,7 +1588,8 @@ SceneObject &SceneRegistry::read_placement(SceneFamily family, uintptr_t p) {
     if (wind && asset && rd<uint32_t>(asset + layout.cutout.asset_kind) == 2) {
         const double value = double(rd<float>(asset + layout.cutout.asset_pose_count)) * rd<float>(p + layout.cutout.placement_phase);
         const auto limit = (layout.cutout.mesh_attributes - layout.cutout.mesh_pose_buffers) / 4;
-        if (!(value >= 0 && value < limit)) { o.status = SceneStatus::Unsupported; o.reason = "wind pose outside verified range"; o.geometry.reset(); o.geometry_inputs_ready = false; return o; }
+        if (!(value >= 0 && value < limit)) { o.status = SceneStatus::Unsupported; o.reason = "wind pose outside verified range"; o.geometry.reset(); o.geometry_inputs_ready = o.world_bounds_ready = false;
+            o.area_input = nullptr; o.lods = {}; return o; }   // (as above)
         pose = unsigned(value);
     }
     if (scenery_layout.instance) {
@@ -2223,7 +2256,7 @@ void SceneRegistry::actor_draw_probe(uintptr_t actor) {
         return;
     }
     if (actor_consumers) {
-        if (o->consumer_visit_frame != UINT64_MAX && o->consumer_visit_frame + 1 < frame) o->consumer_gap_frame = frame;
+        if (o->consumer_visit_frame != UINT64_MAX && o->consumer_visit_frame + 1 < frame) o->consumer_gap_frame = frame;   // allow(frame-number): a gap in the updates is meant (inspection builds' log)
         o->consumer_visit_frame = frame;
     }
     if (o->entity_id >= 0x1000000u) return;

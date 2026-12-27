@@ -263,7 +263,7 @@ void SunBodyPool::frame(Renderer &r, LookLink &link, OwnedActorRenderer &actors,
     stats_.ms += ms;
     stats_.most_ms = ms > stats_.most_ms ? ms : stats_.most_ms;
 } catch (const std::bad_alloc &) {   // no memory left, inside the game's own copy to the window: no body casts this frame
-    slot.bodies = slot.bodies_pool = 0;
+    slot.bodies = 0; slot.bodies_pool = 0;
     ledger_.forget();   // (it counts positions as copied before their copy is recorded: all are copied anew)
     sources_.clear(); ins_.clear(); copies_.clear(); cast_.clear();
     if (!serial_ && !failed_) link_ = 0;   // (the pool itself was only half made: made anew)

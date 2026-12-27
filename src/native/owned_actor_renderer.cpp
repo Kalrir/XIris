@@ -251,7 +251,7 @@ void OwnedActorRenderer::record_motion(MotionSink &sink,const SceneRegistry &sce
     ++sink.bodies;
     ID3D12Resource *current=deformation_ && deformation_->gpu_pose ? gpu_output_.buffer.Get() : nullptr;
     if(!current) { ++sink.bodies_cpu; shown_buffer_=nullptr; shown_frame_=UINT64_MAX; return; }
-    if(shown_picture_+1!=sink.frame || !shown_buffer_) ++sink.bodies_unseen;
+    if(shown_picture_+1!=sink.frame || !shown_buffer_) ++sink.bodies_unseen;   // allow(frame-number): MotionSink::frame counts pictures
     else if(shown_buffer_!=current && gpu_spare_.buffer.Get()==shown_buffer_ && gpu_spare_.mesh==gpu_output_.mesh) {
         ++sink.bodies_moved;
         const auto base=current->GetGPUVirtualAddress(),before=gpu_spare_.buffer->GetGPUVirtualAddress();

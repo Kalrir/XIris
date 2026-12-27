@@ -8,6 +8,7 @@
 #include "actor_view_fade.hpp"
 #include <atomic>
 #include <cmath>
+#include <exception>
 #include <memory>
 #include <new>
 #include <string>
@@ -227,7 +228,10 @@ struct SceneGrid {
 struct SceneEntityLayout {
     uint32_t exclusion = 0, selection = 0, invisible = 0;
     uint32_t position = 0, appearance = 0;
-    uintptr_t reset = 0, budget_count = 0, budget_limit = 0;
+    uintptr_t reset = 0;
+#ifdef XI12_SCENE_DEBUG
+    uintptr_t budget_count = 0, budget_limit = 0;   // (the dump's alone)
+#endif
 };
 const char *discover_scene_entity_layout(ClientText text, const PlayerPresence &presence, SceneEntityLayout &out);
 uintptr_t discover_empty_interaction_vtable(ClientText text);
@@ -320,6 +324,13 @@ struct SceneRegistry {
     // the game's thread a long frame at each zone change); until then there is no map, as with no water read.
     std::future<WaterMap> water_making; size_t water_faces=0; float water_first=0;
     bool water_wanted=false, water_read=false;   // (water_read: this snapshot's faces were made into the map)
+    // The faces the map, or the one being made, is made from (their hash; 0: none): a snapshot taken again inside the
+    // zone with the same faces keeps it, so the zone's water does not drop out while the same map is made again.
+    uint64_t water_key=0;
+    // A map no longer wanted while it is still being made: letting go of its future would wait for its thread, so it is
+    // put aside here and goes once it is ready (begin).
+    std::future<WaterMap> water_spare;
+    void drop_water_making();
     // ... and the sea the game draws past it (water_map.hpp's WaterSheets), from the sheets' draws as Device notes them;
     // its generation tells a new one. Each sheet once (its box rounded to a tenth). A sheet over water the zone's file
     // gives no height gives it its own (water_body_sheet): the water map changes, and its generation.
@@ -327,18 +338,32 @@ struct SceneRegistry {
     std::unordered_set<uint64_t> water_sheet_keys;
     static uint64_t water_sheet_key(const WaterSheet &sheet) {
         const auto r=[](float v) { return uint64_t(int64_t(std::lround(v*10))&0xFFFF); };
-        return r(sheet.height)|r(sheet.x0)<<16|r(sheet.z0)<<32|r(sheet.x1)<<48^r(sheet.z1)*0x9E3779B97F4A7C15ull;
+        return (r(sheet.height)|r(sheet.x0)<<16|r(sheet.z0)<<32|r(sheet.x1)<<48)^r(sheet.z1)*0x9E3779B97F4A7C15ull;
     }
     bool note_water_sheet(const WaterSheet &sheet) {
-        if(water_sheet_list.size()>=4096 || !water_sheet_keys.insert(water_sheet_key(sheet)).second) return false;
-        water_sheet_list.push_back(sheet); water_sheets=water_sheets_build(water_sheet_list); ++water_sheets_generation;
+        const uint64_t key=water_sheet_key(sheet);
+        if(water_sheet_list.size()>=4096 || water_sheet_keys.count(key)) return false;
+        const size_t before=water_sheet_list.size();
+        try {
+            water_sheet_list.push_back(sheet);
+            auto sheets=water_sheets_build(water_sheet_list);
+            water_sheet_keys.insert(key);
+            water_sheets=std::move(sheets);
+        } catch(const std::exception &) {   // (no memory left, inside the game's draw: as if it had not been drawn)
+            if(water_sheet_list.size()>before) water_sheet_list.pop_back();
+            memory_short=true; return false;
+        }
+        ++water_sheets_generation;
         return true;
     }
     WaterBodySheet note_water_body(const WaterSheet &sheet,bool shown) {
         const auto said=water_body_sheet(water_map,sheet,shown);
         water_generation+=said.changed; return said;
     }
-    bool view_requested=false, view_ready=false;
+    // view_held: a snapshot is in hand. view_ready: it is, and the game's distances and camera read this frame are good
+    // numbers; a bad one costs that frame, not the snapshot (a ride's is never taken again).
+    bool view_requested=false, view_ready=false, view_held=false;
+    uint64_t view_snapshots=0;   // +1 at each new view_grid: its lists may be others, or in another order
 #ifdef XI12_SCENE_DEBUG
     // outside-keep.flag beside the DLL (inspection build): a piece wholly outside a view is not counted as decided, so
     // the game draws it itself; toggled at a fixed camera, two pictures show whether that rule ever hides pixels.
@@ -571,9 +596,9 @@ struct SceneRegistry {
     // Our own work inside one of the game's calls: with no memory left for it, it ends there and the scene is dropped at the
     // next begin_guarded. An exception let out would go through the game's code, which ends the game.
     template<class F> void within_game(F &&work) {
-        try { work(); } catch (const std::bad_alloc &) { memory_short = true; }
+        try { work(); } catch (const std::exception &) { memory_short = true; }   // (a size no memory holds is a length_error)
     }
-    bool memory_short = false;
+    mutable bool memory_short = false;   // (also set by the helpers the game's draws ask, find_stand_ins and lamp_glass among them)
     unsigned read_faults = 0;
     unsigned read_run = 0;        // faults in a row (begin_guarded waits longer after each)
     uint64_t read_retry = 0;      // the frame the scene is next read at
@@ -648,6 +673,7 @@ struct SceneRegistry {
     mutable std::vector<uint64_t> lists_of_;
     mutable size_t list_words_ = 0, stand_in_pieces_ = 0;
     mutable uint64_t lists_epoch_ = UINT64_MAX, stand_in_epoch_ = UINT64_MAX, stand_in_frame_ = UINT64_MAX;
+    mutable uint64_t lists_snapshot_ = 0, stand_in_snapshot_ = 0;   // (view_snapshots at each)
     mutable uint32_t stand_in_list_ = 0;
     // scenery_pieces: the list, the places in it of the pieces re-read every frame, the snapshot those were copied at, and
     // what the list was made from.

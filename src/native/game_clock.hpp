@@ -77,10 +77,12 @@ struct GameStep {
     double recent[4] = {}, carry = 0, smooth = 0;   // smooth: this frame's step in 60ths, fractions kept
     double carry_before = 0;                        // the carry owed before this frame's whole 60ths
     double real = 0;                                // the step before a cutscene's speed-up
-    unsigned count = 0;
+    unsigned at = 0, count = 0;                     // the next place in `recent`, and how many are filled (at most 4)
     // `speed`: a cutscene played faster (1 normal): the step times it, the wall clock's account kept without it.
     double next(double seconds, double speed = 1) {
-        recent[count++ % 4] = (std::min)((std::max)(0.0, seconds * 60), 20.0);
+        recent[at] = (std::min)((std::max)(0.0, seconds * 60), 20.0);
+        at = (at + 1) % 4;
+        if (count < 4) ++count;   // (never counted on: past 2^32 frames it came round to 0, and the mean was 0 / 0 for good)
         const unsigned n = (std::min)(count, 4u);
         real = 0;
         for (unsigned i = 0; i < n; ++i) real += recent[i];

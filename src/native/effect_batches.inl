@@ -78,6 +78,7 @@ bool prepare_effect_batch(D3DPRIMITIVETYPE type,UINT primitive_count) {
     const size_t base=effect_batch_draw_start_-1,total=base+count;
     if(total*streams_[0].stride>streams_[0].vb->buf.size) { ++effect_batch_rejects_;return false; }
     const auto bytes=UINT(total*sizeof(DirectX::XMFLOAT3));auto a=r_.upload(bytes,16);
+    if(!a.cpu) { ++effect_batch_rejects_;return false; }   // (no room for it: the original path)
     memcpy(a.cpu+base*sizeof(DirectX::XMFLOAT3),effect_batch_centres_.data(),count*sizeof(DirectX::XMFLOAT3));
     effect_batch_view_={a.gpu,bytes,sizeof(DirectX::XMFLOAT3)};++effect_batch_draws_;
 #ifdef XI12_SCENE_DEBUG

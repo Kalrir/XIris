@@ -292,6 +292,63 @@ namespace xi12::native
 		{
 			d3d_->AddRef();
 		}
+		// Everything made on the graphics card that no part above has let go already: what the game had bound, its state blocks
+		// and shaders, every picture, buffer and pipeline of ours, then the renderer's own (its 96 MB of upload memory in the
+		// game's address space first of all). A game started again in the same process (the PlayOnline viewer) makes a new
+		// device, and starts from nothing. A picture added to Device is added here, or, when a Reset drops it too, to
+		// device_pictures_drop (look_frame.inl), which the teardown has called by now.
+		void release_everything(bool keep_device)
+		{
+			// The Direct3D 8 ones: their destruction hands the card's part to release_later.
+			ui_count_ = 0;   // (an interface piece of a frame that never ended)
+			eyes_label_drop();
+			delete recording_;
+			recording_ = nullptr;
+			for (auto &b : blocks_) delete b.second;
+			blocks_.clear();
+			release_bindings();
+			safe_release(backbuffer_);
+			safe_release(auto_ds_);
+			for (auto &s : shaders_) delete s.second;
+			shaders_.clear();
+			const auto drop = [](auto &textures) { for (auto &t : textures) t.Reset(); };
+			drop(full_distortion_source_); drop(full_distortion_crop_);
+			drop(crossfade_images_); drop(screen_copy_scratch_); drop(history_images_); drop(screen_copy_source_); drop(eye_plain_);
+#ifdef XI12_SCENE_DEBUG
+			drop(full_distortion_post_);
+#endif
+			eyes_drop_depth();
+			eyes_drop_names();
+			eye_sun_.release();
+			for (LookMotion &m : eye_motion_) m.shutdown();
+
+			// The card past all of it (the pictures above were let go after the last wait), and past the last Present.
+			r_.wait_idle();
+
+			// The Direct3D 12 ones, at once.
+			hdr_world_ = {}; effect_screen_picture_ = {};
+			effect_screen_pending_.clear(); effect_screen_spare_.clear();
+			look_passes_ = {};
+			glow_pass_ = {};
+			recast_.Reset();
+			replay_root_.Reset(); replay_fan_pso_.Reset(); replay_copy_pso_.Reset();
+			flare_tint_buffer_.Reset(); flare_tint_root_.Reset(); flare_tint_pipeline_.Reset();
+			last_pso_ = bound_pso_ = stereo_pso_ = panel_pso_ = framegen_layer_pso_ = nullptr;   // (the pipeline cache's)
+			pipe_.shutdown();
+			r_.shutdown(keep_device);
+		}
+		// Whether this thread holds Windows' loader lock (a DLL being loaded or let go, further up this thread's calls): no
+		// thread can start or end until it is given back, so none may be waited for.
+		static bool holds_loader_lock()
+		{
+			const auto *lock = *reinterpret_cast<const RTL_CRITICAL_SECTION *const *>(__readfsdword(0x30) + 0xA0);   // (PEB::LoaderLock)
+			return lock && lock->OwningThread == reinterpret_cast<HANDLE>(uintptr_t(GetCurrentThreadId()));
+		}
+		static bool process_ending()   // (ExitProcess: every other thread is gone, whatever it held)
+		{
+			const auto ask = reinterpret_cast<BOOLEAN(NTAPI *)()>(GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "RtlDllShutdownInProgress"));
+			return ask && ask();
+		}
 		// The one teardown, run by the final Release (the Device shell itself stays alive on purpose: resources the game
 		// still holds call back into it). Idempotent. Order matters: the zone-light hook publishes
 		// into scenery_, so the environment is stopped before the scenery goes; a device whose start failed has no
@@ -300,6 +357,8 @@ namespace xi12::native
 		{
 			if (torn_down_) return;
 			torn_down_ = true;
+			const bool ending = process_ending(), locked = holds_loader_lock();
+			r_.closing();
 			remove_render_skip(this);
 			shutdown_diagnostics::checkpoint("release-entry");
 			scene_wind_.stop();
@@ -323,7 +382,7 @@ namespace xi12::native
 			log("native: device released after %llu frames", static_cast<unsigned long long>(r_.frame));
 			log_pipeline_stats();
 			r_.wait_idle();
-			r_.let_go_wait();
+			r_.let_go_wait(ending || locked);
 			helper_teardown();   // after wait_idle: nothing is queued behind the look helper
 			shutdown_diagnostics::checkpoint("gpu-idle");
 			pointer_image_.destroy(this);
@@ -343,7 +402,7 @@ namespace xi12::native
 			pad_search_.shutdown();
 			remove_zone_gap_guard();
 			game_time_.shutdown();
-			window_image_.Reset(); names_layer_.Reset(); body_layer_.Reset(); names_depth_.destroy(this); invisible_depth_.destroy(this); proxy_depth_.destroy(this);
+			device_pictures_drop();
 			replay_teardown();   // (spells' haze steps: distort_replay.inl)
 			motion_teardown();
 			vr_ui_target_.Reset();
@@ -351,10 +410,18 @@ namespace xi12::native
 			stereo_scene_.Reset();
 			stereo_scene_depth_.Reset();
 			shutdown_diagnostics::checkpoint("vr-closed");
-			presenter_.stop();   // (its thread presents on the swap chain)
+			presenter_.shutdown();   // (its thread presents on the swap chain)
 			framegen_pictures_drop();
 			if (r_.swap) { r_.swap->Release(); r_.swap = nullptr; }
 			shutdown_diagnostics::checkpoint("swap-released");
+			// A process that is ending gives all the rest back at once, and must not be held up: a thread that ended with it may
+			// have held a lock of the driver's.
+			if (ending) return;
+			// Under the loader lock the device and its queue stay: the driver ends threads of its own with them, and would wait
+			// for ever. All the rest goes; the driver keeps the freed memory with its device, and the next device takes it up.
+			release_everything(locked);
+			if (!locked) safe_release(d3d_);
+			shutdown_diagnostics::checkpoint("renderer-released");
 		}
 
 		bool init(D3DPRESENT_PARAMETERS8 *pp)
@@ -579,7 +646,7 @@ namespace xi12::native
 			const LONG n = InterlockedDecrement(&refs_);
 			if (n == 0) {
 				crash_record::frames_stop();
-				teardown();   // the Device shell stays; the swapchain goes so a new device can present to the window
+				teardown();   // the Device shell stays; all it made on the graphics card goes, so the next device starts from nothing
 			}
 			return static_cast<ULONG>(n);
 		}
@@ -592,13 +659,13 @@ namespace xi12::native
 		HRESULT STDMETHODCALLTYPE ResourceManagerDiscardBytes(DWORD) override { return D3D_OK; }
 		HRESULT STDMETHODCALLTYPE GetDirect3D(IDirect3D8 **pp) override
 		{
-			if (!pp) return D3DERR_INVALIDCALL;
+			if (!pp || !d3d_) return D3DERR_INVALIDCALL;   // (none: a released device, reached through a texture kept past it)
 			d3d_->AddRef();
 			*pp = d3d_;
 			return D3D_OK;
 		}
-		HRESULT STDMETHODCALLTYPE GetDeviceCaps(D3DCAPS8 *caps) override { return d3d_->GetDeviceCaps(adapter_, type_, caps); }
-		HRESULT STDMETHODCALLTYPE GetDisplayMode(D3DDISPLAYMODE *m) override { return d3d_->GetAdapterDisplayMode(adapter_, m); }
+		HRESULT STDMETHODCALLTYPE GetDeviceCaps(D3DCAPS8 *caps) override { return d3d_ ? d3d_->GetDeviceCaps(adapter_, type_, caps) : D3DERR_INVALIDCALL; }
+		HRESULT STDMETHODCALLTYPE GetDisplayMode(D3DDISPLAYMODE *m) override { return d3d_ ? d3d_->GetAdapterDisplayMode(adapter_, m) : D3DERR_INVALIDCALL; }
 		HRESULT STDMETHODCALLTYPE GetCreationParameters(D3DDEVICE_CREATION_PARAMETERS *p) override
 		{
 			if (!p) return D3DERR_INVALIDCALL;
@@ -671,6 +738,9 @@ namespace xi12::native
 		// ---- swap chain, present, reset ------------------------------------------------------------------------
 		bool make_swap_images()
 		{
+#ifdef XI12_SCENE_DEBUG
+			if (test_fail_images_) { --test_fail_images_; return false; }
+#endif
 			auto *bb = new Image();
 			if (!bb->create(this, pp_.BackBufferWidth, pp_.BackBufferHeight, 1, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A8R8G8B8, D3DPOOL_DEFAULT, false))
 			{
@@ -699,7 +769,7 @@ namespace xi12::native
 			shutdown_diagnostics::checkpoint("reset-entry");
 			replay_flush();   // (spells' haze steps held: distort_replay.inl)
 			flush_ui();
-			if (!pp)
+			if (!pp || r_.closed())
 				return D3DERR_INVALIDCALL;
 			presenter_.stop();   // the swap chain back on our own queue (Reset resizes it); frame generation starts again at Present
 			r_.wait_idle();
@@ -711,10 +781,6 @@ namespace xi12::native
 #ifdef XI12_SCENE_DEBUG
 			if(scenery_) { scenery_->comparison.destroy(this); scenery_->comparison_depth.destroy(this); scenery_->pair_frame=UINT64_MAX; }
 #endif
-			fade_targets_.clear(); glow_targets_.clear(); actor_refraction_targets_.clear();
-			for(auto &t:distortion_source_) t.Reset();
-			for(auto &t:distortion_crop_) t.Reset();
-			distortion_ready_=false; distortion_original_crop_=nullptr;
 			stereo_scene_.Reset();
 			stereo_scene_depth_.Reset();
 			vr_ui_target_.Reset();
@@ -885,12 +951,14 @@ namespace xi12::native
 			stereo_eye_start_ = stereo_.eye_commands;
             vr_ui_backbuffer_ready_=false;
             ui_windows_.hide(vr_hud_hidden());
+#ifdef XI12_SCENE_DEBUG
             if(const auto skip=vr_debug_skip();skip!=vr_skip_){
                 log("native: VR measurement switches=%u class=%u at frame %llu; eye draws since last change over %llu frames: all=%llu blended=%llu shader=%llu nodepthwrite=%llu labels=%llu characters=%llu sky=%llu",
                     skip&0xffff,skip>>16,static_cast<unsigned long long>(r_.frame),static_cast<unsigned long long>(r_.frame-vr_class_frame_),vr_class_draws_[6],
                     vr_class_draws_[0],vr_class_draws_[1],vr_class_draws_[2],vr_class_draws_[3],vr_class_draws_[4],vr_class_draws_[5]);
                 vr_skip_=skip;vr_class_frame_=r_.frame;memset(vr_class_draws_,0,sizeof vr_class_draws_);
             }
+#endif
             const auto recenter=vr_options_.recenter,restart=vr_options_.restart;
             if(stereo_.producer.configured() && vr_settings_poll(vr_options_)) {
                 vr_camera_.options(vr_options_.level!=0,vr_options_.follow!=0);stereo_.level(vr_options_.level!=0);
@@ -924,9 +992,9 @@ namespace xi12::native
 			if (vr_labels_installed_)
 				vr_labels_.frame(stereo_.mode != 0);
             if (vr_cursor_installed_) vr_cursor_.frame(stereo_.mode != 0);
+#ifdef XI12_SCENE_DEBUG
 			if (dump_)
 			{
-#ifdef XI12_SCENE_DEBUG
 				// Which patched call sites still point at our hooks, and how many calls each brought this frame.
 				if (scenery_ && scenery_->enabled) {
 					const auto base = uintptr_t(GetModuleHandleW(L"FFXiMain.dll"));
@@ -943,12 +1011,10 @@ namespace xi12::native
 					fprintf(dump_, "census frame %llu (dumped frame %llu): %zu hooked calls\n", static_cast<unsigned long long>(census.original_frame),
 						static_cast<unsigned long long>(r_.frame - 1), census.original_instances.size());
 				}
-#endif
 				fclose(dump_);
 				dump_ = nullptr;
 				log("native: draw dump done (%u draws)", dump_draws_);
 			}
-#ifdef XI12_SCENE_DEBUG
 			if (dump_frames_left_ || (r_.frame % 30) == 0)
 			{
 				// dump.flag beside the DLL, holding a frame count (default 1, at most 8): that many consecutive frames of
@@ -1073,6 +1139,32 @@ namespace xi12::native
 			return D3D_OK;
 		}
 
+#ifdef XI12_SCENE_DEBUG
+		// The device test (tests/device-test.cpp): what it counts, and the failures it asks for.
+		unsigned test_fail_images_ = 0;   // this many times the window's pictures cannot be made (make_swap_images)
+		uint64_t device_test(const char *what, unsigned value) {
+			const auto is = [what](const char *name) { return !strcmp(what, name); };
+			if (is("frame")) return r_.frame;
+			if (is("pictures")) return pictures_;
+			if (is("skipped")) return skipped_pictures_;
+			if (is("previous_picture")) return previous_picture_;
+			if (is("draws")) return game_time_.draw_frame();   // whether the update being made is drawn
+			if (is("submits")) return r_.stats_submits;
+			if (is("images")) return uint64_t(r_.live_images);
+			if (is("buffers")) return uint64_t(r_.live_buffers);
+			if (is("memory")) return r_.gpu_bytes();
+			if (is("swap")) return r_.swap != nullptr;
+			if (is("swap_width")) { DXGI_SWAP_CHAIN_DESC1 d{}; return r_.swap && SUCCEEDED(r_.swap->GetDesc1(&d)) ? d.Width : 0; }
+			if (is("shown")) { UINT n = 0; return r_.swap && SUCCEEDED(r_.swap->GetLastPresentCount(&n)) ? n : 0; }
+			if (is("fail_images")) { test_fail_images_ = value; return 1; }
+			if (is("fail_swaps")) { r_.test_fail_swaps = value; return 1; }
+			if (is("fail_swaps_left")) return r_.test_fail_swaps;
+			if (is("remake_swap")) { presenter_.stop(); return r_.swap_onto(r_.queue); }
+			if (is("clock")) { game_time_.stand_in(); return 1; }
+			log("native: the device test asked for \"%s\", which is not known", what);
+			return UINT64_MAX;
+		}
+#endif
 		bool draw_frame() const { return game_time_.draw_frame(); }
 		const D3DMATRIX &view_transform() const { return xf_[0]; }
 		// A whole-image GPU copy: the body refraction pass and the same-frame inspection pair.
@@ -3045,7 +3137,8 @@ namespace xi12::native
 		// four bytes each (B G R A), rows top down. (A render target keeps no CPU copy to copy from.)
 		bool read_pixels(Image &source, std::vector<uint8_t> &pixels, UINT &w, UINT &h)
 		{
-			if (!source.res || (source.format != D3DFMT_A8R8G8B8 && source.format != D3DFMT_X8R8G8B8))
+			// (an HDR world's world picture is in floats behind its 8-bit format: its bytes would read as noise)
+			if (!source.res || r_.closed() || source.wide() || (source.format != D3DFMT_A8R8G8B8 && source.format != D3DFMT_X8R8G8B8))
 				return false;
 			Image copy; copy.res = source.res; copy.state = source.state; copy.format = source.format;
 			copy.width = w = source.real_width(); copy.height = h = source.real_height();
@@ -3082,6 +3175,20 @@ namespace xi12::native
 					continue;
 				const uint8_t *row = pixels.data() + size_t(UINT64(y) * h / sh) * w * 4;
 				uint8_t *out = di->shadow[ds].data() + size_t(dy) * pitch;
+				if (w == sw && h == sh)   // (as nearly always: the row's run in one copy, not a divide a pixel)
+				{
+					const INT64 shift = INT64(to.x) - from.left;   // from the picture's x to the surface's
+					const INT64 x0 = (std::max)((std::max)(INT64(from.left), INT64(0)), -shift);
+					const INT64 x1 = (std::min)((std::min)(INT64(from.right), INT64(sw)), INT64(dw) - shift);
+					if (x0 >= x1)
+						continue;
+					uint8_t *run = out + size_t(x0 + shift) * 4;
+					const size_t count = size_t(x1 - x0);
+					memcpy(run, row + size_t(x0) * 4, count * 4);
+					for (size_t i = 0; i < count; ++i)
+						run[i * 4 + 3] = 0xff;
+					continue;
+				}
 				for (LONG x = (std::max)(from.left, 0L); x < (std::min)(from.right, LONG(sw)); ++x)
 				{
 					const LONG dx = to.x + (x - from.left);
@@ -4813,8 +4920,10 @@ namespace xi12::native
 			}
 			if (!stereo_pso_ || (vr_skip_&2))
 				return;
+#ifdef XI12_SCENE_DEBUG
 			++vr_class_draws_[6];
 			for(unsigned bit=0;bit<6;++bit) vr_class_draws_[bit]+=(eye_class_>>bit)&1;
+#endif
 			if (eye_class_ & (vr_skip_>>16))
 				return;
 			if (r_.eye_enabled && stereo_.mode == 1 && bind_eye_list())
@@ -5138,6 +5247,8 @@ namespace xi12::native
 				o->hlsl = res.hlsl;
 				return true;
 			}
+			if (o->hlsl_mask == cube_mask && !o->hlsl.empty())   // (as nearly every draw: the text is this mask's already)
+				return true;
 			auto it = o->ps_by_mask.find(cube_mask);
 			if (it == o->ps_by_mask.end())
 			{
@@ -5151,6 +5262,7 @@ namespace xi12::native
 				it = o->ps_by_mask.emplace(cube_mask, res.hlsl).first;
 			}
 			o->hlsl = it->second;
+			o->hlsl_mask = cube_mask;
 			return true;
 		}
 
@@ -6283,9 +6395,11 @@ namespace xi12::native
 		}
 
 		// ---- draw dump (dump.flag beside the DLL: one frame of per-draw state into drawdump-<frame>.txt) -----------
-		FILE *dump_ = nullptr;
 		UINT dump_draws_ = 0;
-#ifdef XI12_SCENE_DEBUG
+#ifndef XI12_SCENE_DEBUG
+		static constexpr FILE *dump_ = nullptr;   // (never open in the build you play: the compiler leaves every dump path out)
+#else
+		FILE *dump_ = nullptr;
 		unsigned dump_frames_left_ = 0;   // further consecutive frames still to dump (dump.flag's count)
 		// Frame-map lines: a render target or depth surface by its image (the identity that survives re-binding), and
 		// the textures a draw reads that are themselves render targets (the game sampling its own pictures).
@@ -6559,6 +6673,8 @@ namespace xi12::native
 		}
 		void sun_glow_note(UINT prims)
 		{
+			if (sky_cube_drawing_ && independent_view_target_)
+				return;   // (a face of the sky round the eye, in the face's view: the game's own draw of it was read just now)
 			moon_card_note(prims);
 			if (!(look_used_.sky_living || look_used_.water) || prims < 64 || (vs_ & 0x80000000) || (vs_ & D3DFVF_POSITION_MASK) != D3DFVF_XYZ ||
 				!rs_[D3DRS_ALPHABLENDENABLE] || rs_[D3DRS_DESTBLEND] != D3DBLEND_ONE || rs_[D3DRS_ZWRITEENABLE] ||
@@ -6872,20 +6988,23 @@ namespace xi12::native
 			}
 			const uint64_t shown = previous_picture_;   // (the last picture: an update without one draws no body)
 			const bool drawn = w.drawn_frame == shown, ours = w.ours_frame == shown;
-			char state[256];
-			snprintf(state, sizeof state, "status=%08X colour=%08X refraction=%u waits=%08X arrival=%.3f near=%.3f hide=%04X "
-				"tested=%u drawn=%s draw_colour=%08X", s.status, s.colour, (s.bits >> 1) & 1, s.waits, s.arrival, s.near_camera,
-				s.hide, s.tested, ours ? "by XIris" : drawn ? "by the game" : "no", w.draw_colour);
+			char text[256];
+			const auto state = [&]() -> const char * {   // (written only for a line that is logged)
+				snprintf(text, sizeof text, "status=%08X colour=%08X refraction=%u waits=%08X arrival=%.3f near=%.3f hide=%04X "
+					"tested=%u drawn=%s draw_colour=%08X", s.status, s.colour, (s.bits >> 1) & 1, s.waits, s.arrival, s.near_camera,
+					s.hide, s.tested, ours ? "by XIris" : drawn ? "by the game" : "no", w.draw_colour);
+				return text;
+			};
 			if (on != w.on) {
 				log("native: your character's Invisible %s (frame %llu): %s", on ? "began" : "ended",
-					static_cast<unsigned long long>(shown), state);
+					static_cast<unsigned long long>(shown), state());
 				w.on = on; w.colour = s.colour; w.missed_frame = UINT64_MAX; w.missed_logged = false;
 				return;
 			}
 			if (!on) return;
 			if (s.colour != w.colour) {
 				log("native: your character's Invisible: the game changed its colour from %08X (frame %llu): %s", w.colour,
-					static_cast<unsigned long long>(shown), state);
+					static_cast<unsigned long long>(shown), state());
 				w.colour = s.colour;
 			}
 			const auto now = GetTickCount64();
@@ -6893,13 +7012,13 @@ namespace xi12::native
 				if (w.missed_frame == UINT64_MAX) { w.missed_frame = shown; w.missed_ms = now; }
 				else if (!w.missed_logged && now - w.missed_ms >= 1000) {
 					log("native: your character's Invisible: its body has not been drawn for 1 s (since frame %llu): %s",
-						static_cast<unsigned long long>(w.missed_frame), state);
+						static_cast<unsigned long long>(w.missed_frame), state());
 					w.missed_logged = true;
 				}
 			} else if (w.missed_frame != UINT64_MAX) {
 				if (w.missed_logged)
 					log("native: your character's Invisible: its body is drawn again after %.1f s (frame %llu): %s",
-						double(now - w.missed_ms) / 1000, static_cast<unsigned long long>(shown), state);
+						double(now - w.missed_ms) / 1000, static_cast<unsigned long long>(shown), state());
 				w.missed_frame = UINT64_MAX; w.missed_logged = false;
 			}
 		}
@@ -6910,7 +7029,7 @@ namespace xi12::native
         float vr_zoom_said_=1;ULONGLONG vr_zoom_said_ms_=0;   // the zoom last logged, and when
         bool vr_ui_backbuffer_ready_=false;
         bool mouse_confined_=false;
-        uint32_t vr_skip_=0,eye_class_=0;
+        uint32_t vr_skip_=0,eye_class_=0;   // (vr_skip_: the measurement switches, set in the inspection build only)
         // What prepare() last bound on the main list, so an eye draw can bind the same on the eye list.
         D3D12_GPU_DESCRIPTOR_HANDLE cur_srv_table_{},cur_sampler_table_{};
         D3D12_VERTEX_BUFFER_VIEW cur_vb_[16]{};
@@ -6926,7 +7045,9 @@ namespace xi12::native
             UINT64 srv=0,sampler=0; D3D12_VERTEX_BUFFER_VIEW vb[16]{}; D3D12_INDEX_BUFFER_VIEW ib{};
             D3D12_PRIMITIVE_TOPOLOGY topo=D3D_PRIMITIVE_TOPOLOGY_UNDEFINED; UINT stencil=~0u; float min_z=-1,max_z=-1;
         } eye_bound_;
+#ifdef XI12_SCENE_DEBUG
         uint64_t vr_class_draws_[7]{},vr_class_frame_=0;
+#endif
         uint64_t vr_ui_overlay_draws_=0,vr_ui_outside_draws_=0;
         Image pointer_image_;
         std::vector<uint8_t> pointer_pixels_;
@@ -7095,6 +7216,10 @@ namespace xi12::native
     extern "C" __declspec(dllexport) void __cdecl xi12_scene_overlay() {
         if(play_device) play_device->scene_overlay();
     }
+    static Device *tested_device = nullptr;   // the last one made, also once released (its shell stays: teardown)
+    extern "C" __declspec(dllexport) uint64_t __cdecl xi12_device_test(const char *what, unsigned value) {
+        return tested_device ? tested_device->device_test(what, value) : UINT64_MAX;
+    }
 #endif
 	bool supports_4444(Device *d) { return d->has4444(); }
 
@@ -7118,7 +7243,7 @@ namespace xi12::native
 			!fpu_d3d8 ? "left as it is: native.game_fpu = 0" : (behavior & d3dcreate_fpu_preserve) ? "kept: FPU_PRESERVE" : "as Direct3D 8 sets it");
 		*out = d;
 #ifdef XI12_SCENE_DEBUG
-        play_device = d;
+        play_device = tested_device = d;
 #endif
 		active_actor_device = d;
         if(cfg_int("native.m1_actor_entity",0) || d->bodies_on()) {

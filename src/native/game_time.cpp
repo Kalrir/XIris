@@ -166,6 +166,19 @@ void GameTime::init() {
     routines_ = present;
 }
 
+#ifdef XI12_SCENE_DEBUG
+bool GameTime::stand_in_ = false;
+void GameTime::stand_in() {
+    if (module_ || installed_) return;
+    static const uint8_t app[kAppDivisor + 4]{};   // (its own limit already off)
+    static const uintptr_t slot = reinterpret_cast<uintptr_t>(app);
+    sites_.app_slot = reinterpret_cast<uintptr_t>(&slot);
+    installed_ = stand_in_ = true;
+    why_ = nullptr;
+    log("native: frame rate: a stand-in for the game's clock (the device test)");
+}
+#endif
+
 void GameTime::shutdown() {
     // (the patches stay until the game ends: the next device carries on with them)
     started_ = false;
@@ -270,6 +283,9 @@ void GameTime::frame(FrameLimit limit, HWND window, long player, uintptr_t entit
         log("native: frame rate: the game's code is no longer loaded: XIris's timing rests until a game starts again");
     }
     if (!installed_) return;
+#ifdef XI12_SCENE_DEBUG
+    if (stand_in_) limit.in_world = true;
+#endif
     const ULONGLONG ms = GetTickCount64();
     if (ms - tools_checked_ >= 1000) {
         tools_checked_ = ms;

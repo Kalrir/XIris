@@ -52,6 +52,10 @@ public:
         return !ranges_.players_end || (index >= ranges_.players && index < ranges_.players_end);
     }
     static const EntityRanges &entity_ranges() { return ranges_; }   // (all 0: not found)
+#ifdef XI12_SCENE_DEBUG
+    // The device test, where no game is loaded: a clock that patches nothing, so the frame limits hold, always in the world.
+    static void stand_in();
+#endif
 private:
     static void forget();   // nothing of the copy of the game found last is read any more
     void wait(double per_second, bool precise);
@@ -72,6 +76,9 @@ private:
     std::string paused_menu_;
     GameWaits waits_{};
     static bool installed_, other_tool_;
+#ifdef XI12_SCENE_DEBUG
+    static bool stand_in_;
+#endif
     static HMODULE module_;   // the copy of the game the rest was found in (null: none)
     static const char *why_;
     static unsigned routines_;

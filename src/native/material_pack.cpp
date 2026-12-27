@@ -135,6 +135,23 @@ bool MaterialFile::read(const std::vector<uint8_t> &b) {
     return true;
 }
 
+std::wstring material_folder(const std::string &set) {
+    UINT page = CP_UTF8;
+    DWORD flags = MB_ERR_INVALID_CHARS;
+    int n = MultiByteToWideChar(page, flags, set.c_str(), -1, nullptr, 0);
+    if (!n) {
+        page = CP_ACP, flags = 0;
+        n = MultiByteToWideChar(page, flags, set.c_str(), -1, nullptr, 0);
+    }
+    std::wstring w(size_t(n), L'\0');
+    if (n)
+        MultiByteToWideChar(page, flags, set.c_str(), -1, w.data(), n);
+    w.resize(wcslen(w.c_str()));
+    while (!w.empty() && (w.back() == L'\\' || w.back() == L'/'))
+        w.pop_back();
+    return w;
+}
+
 std::wstring material_path(const std::wstring &dir, uint64_t key) {
     wchar_t k[17];
     swprintf(k, 17, L"%016llx", static_cast<unsigned long long>(key));
@@ -249,12 +266,16 @@ void MaterialReader::run() {
 
 int material_publish(uint64_t frame, bool active, uint64_t &published, uint64_t &last_active) {
     if (!active)
-        return last_active + 1 < frame ? -1 : 0;
+        return last_active + 1 < frame ? -1 : 0;   // allow(frame-number): maps switched off: what was read goes at the next picture or the one after
     last_active = frame;
     if (published == frame)
         return 0;
     published = frame;
     return 1;
+}
+
+bool material_unused(uint64_t used_ms, uint64_t now_ms, uint64_t used_pass, uint64_t pass) {
+    return now_ms >= used_ms + 60000 && pass >= used_pass + 60;
 }
 
 void MaterialReader::stop() {

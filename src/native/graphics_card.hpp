@@ -37,8 +37,9 @@ inline bool display_only(const LUID &luid) {
     return only;
 }
 
-// `rank`: the card's place in Windows' own order, the fastest first (rank_cards).
-struct Card { DXGI_ADAPTER_DESC1 desc; bool display_only; UINT rank = UINT_MAX; };
+// `rank`: the card's place in Windows' own order, the fastest first (rank_cards). `failed`: Direct3D 12 did not start on
+// it, so it is left out of the next choice.
+struct Card { DXGI_ADAPTER_DESC1 desc; bool display_only; UINT rank = UINT_MAX; bool failed = false; };
 
 // Where Windows can say (Windows 10 1803 and later); else the cards stay as they are, all ranked alike.
 inline void rank_cards(IDXGIFactory1 *factory, std::vector<Card> &cards) {
@@ -63,7 +64,7 @@ inline int choose_card(const std::vector<Card> &cards, UINT vendor = 0) {
     SIZE_T best = 0;
     for (size_t i = 0; i < cards.size(); ++i) {
         const DXGI_ADAPTER_DESC1 &d = cards[i].desc;
-        if (cards[i].display_only || (d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) || (vendor && d.VendorId != vendor)) continue;
+        if (cards[i].display_only || cards[i].failed || (d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) || (vendor && d.VendorId != vendor)) continue;
         if (d.DedicatedVideoMemory > best || (vendor && chosen < 0) ||
             (chosen >= 0 && d.DedicatedVideoMemory == best && cards[i].rank < cards[chosen].rank)) {
             chosen = int(i);

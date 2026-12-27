@@ -45,6 +45,7 @@ bool FramePresenter::start(Renderer &r) {
     for (auto &v : slot_value_) v = 0;
     next_slot_ = current_ = 0;
     spacing_ = 0;
+    coarse_ = false;
     last_real_.QuadPart = last_show_.QuadPart = 0;
     shown_ = made_shown_ = skipped_ = withheld_ = failed_ = 0;
     try {
@@ -89,6 +90,12 @@ void FramePresenter::release() {
     if (queue_) queue_->Release();
     list_ = nullptr, fence_ = nullptr, queue_ = nullptr;
     for (HANDLE *h : {&fence_event_, &slot_event_, &game_event_, &timer_}) { if (*h) CloseHandle(*h); *h = nullptr; }
+}
+
+void FramePresenter::shutdown() {
+    stop();
+    if (views_) views_->Release();
+    views_ = nullptr;
 }
 
 bool FramePresenter::vsync() const { return renderer_ && (renderer_->sync_interval != 0 || vblank_); }
@@ -163,6 +170,14 @@ void FramePresenter::until(LARGE_INTEGER when) {
         LARGE_INTEGER due;
         due.QuadPart = -LONGLONG(double(left - spin) * 1e7 / double(frequency_.QuadPart));   // relative, 100 ns units
         if (SetWaitableTimerEx(timer_, &due, 0, nullptr, nullptr, nullptr, 0)) WaitForSingleObject(timer_, 1000);
+    }
+    // Windows before 10 1803, or a Wine that refuses the timer: short sleeps while more than 2 ms are left, so a core is not
+    // kept busy all the time. Where one takes over 8 ms (Windows' coarse clock) the frames would come late: spun from then on.
+    while (!timer_ && !coarse_ && when.QuadPart - now.QuadPart > 4 * spin) {
+        const LONGLONG before = now.QuadPart;
+        Sleep(1);
+        QueryPerformanceCounter(&now);
+        coarse_ = now.QuadPart - before > 16 * spin;
     }
     do { YieldProcessor(); QueryPerformanceCounter(&now); } while (now.QuadPart < when.QuadPart);
 }

@@ -214,6 +214,10 @@ void effect_screen_measure() {
     if(!before) return;
     const D3D12_RESOURCE_DESC d=world_picture_->res->GetDesc();
     const float w=float(d.Width),h=float(d.Height);
+    // (the nearest the camera first: the pass has room for 64)
+    std::sort(effect_lights_.begin(),effect_lights_.end(),[this](const EffectLight &a,const EffectLight &b) {
+        return effect_light_distance2(a,effect_lights_eye_)<effect_light_distance2(b,effect_lights_eye_);
+    });
     LookPasses::MovedNames circles{};
     std::vector<EffectScreenColour> at;
     const auto &m=motion_now_.vp;
@@ -473,7 +477,7 @@ uintptr_t effect_sea_enter(uintptr_t element) {
     const uintptr_t g=effect_generator(element);
     if(!g) return prior;
     const auto found=effect_sea_seen_.find(g);
-    effect_sea_hidden_=found!=effect_sea_seen_.end() && found->second.peek+1>=r_.frame && found->second.peek<=r_.frame;
+    effect_sea_hidden_=found!=effect_sea_seen_.end() && found->second.peek+1>=r_.frame && found->second.peek<=r_.frame;   // allow(frame-number): the peek is made as the game runs its effects, in every update
     if(found!=effect_sea_seen_.end() && found->second.frames>=3 && found->second.frame!=r_.frame) return prior;
     if(found!=effect_sea_seen_.end() && r_.frame<found->second.again) return prior;
     if(LampRegistry::zone_picture(g)) effect_sea_=g;
@@ -484,7 +488,7 @@ uintptr_t effect_sea_enter(uintptr_t element) {
 // one height), at least 32 units each way, within a unit of a level the zone's water gives, is the sea there. One of any
 // size over water the zone's file gives no height gives it its own (SceneRegistry::note_water_body), level to half a unit:
 // the steam and rings on a spring lie over it.
-void effect_sea_note(D3DPRIMITIVETYPE type,UINT primitives) {
+void effect_sea_note(D3DPRIMITIVETYPE type,UINT primitives) try {
     SeaSeen &seen=effect_sea_seen_[effect_sea_];
     if(seen.frame!=r_.frame) { seen.frame=r_.frame; ++seen.frames; }
     if(glow_view_frame_!=r_.frame || !effect_light_vertices_ || effect_light_vertex_count_<3 || (vs_&0x80000000) ||
@@ -551,6 +555,10 @@ void effect_sea_note(D3DPRIMITIVETYPE type,UINT primitives) {
     if(!scene.note_water_sheet(s)) return;
     if(effect_sea_said_<16) log("native: water: the game's sea sheet at %.2f over %.0f %.0f to %.0f %.0f taken as water (%zu sheets, the map %d x %d squares of %.0f units)%s",
         s.height,s.x0,s.z0,s.x1,s.z1,scene.water_sheet_list.size(),scene.water_sheets.width,scene.water_sheets.height,WaterSheets::kCell,++effect_sea_said_==16 ? "; no more said this zone" : "");
+} catch(const std::exception &) {
+    // No memory left, inside the game's draw: this sheet is not taken, and as the water map may be half changed by it the
+    // scene is read anew (SceneRegistry::begin_guarded).
+    scenery_->registry.memory_short=true;
 }
 struct FlameDrawn { uint64_t frame=0; float colour[3]{},now=0,size=0,seen_from=0,missed=0,off[3]{}; bool placed=false; uint32_t elsewhere=0; };
 std::unordered_map<uint32_t,FlameDrawn> flame_drawn_;

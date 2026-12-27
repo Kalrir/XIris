@@ -6,6 +6,7 @@
 #include <d3d12.h>
 #include <dxgi1_5.h>
 #include <algorithm>
+#include <atomic>
 #include <cstdint>
 #include <deque>
 #include <map>
@@ -153,7 +154,15 @@ namespace xi12::native
 		double stats_wait_worst_us = 0, frame_wait_us_before = 0;
 		uint64_t stats_readback_bytes = 0;
 		void wait_idle();
-		void let_go_wait();   // teardown: every release thread done before the device goes
+		// The device's end, in this order. closing(): from here on what the card is past is released on the caller's thread, never
+		// on one of its own. let_go_wait(): every release thread done; `abandon`: not waited for (none can run now, see
+		// Device::teardown). shutdown(), last, the queue idle and everything else let go: every object the renderer holds; with
+		// `keep_device` all but the Direct3D device and its queue. After it a texture or buffer the game still has lets go of
+		// its own at once, and nothing new is made.
+		void closing() { closing_ = true; }
+		void let_go_wait(bool abandon = false);
+		void shutdown(bool keep_device);
+		bool closed() const { return closed_; }
 		uint64_t completed();
 		bool lost() const { return lost_; }   // the graphics card stopped this game's drawing (check_removed)
 		uint64_t pending_value() const { return fence_value + 1; }   // value the current (open) list will signal
@@ -265,6 +274,7 @@ namespace xi12::native
 		struct ProbeAnswer { uint64_t frame; uint32_t consumer, object, answer, use_depth; float rect[4], depth; char name[29]; };
 		std::vector<ProbeAnswer> probe_answers;
 		uint64_t probe_answers_until = 0;
+		unsigned test_fail_swaps = 0;   // the device test: this many swap chains cannot be made
 #endif
 		int64_t live_images = 0, live_buffers = 0;   // D3D12 resources behind D3D8 textures/surfaces and VB/IB
 		IDXGIAdapter3 *adapter = nullptr;
@@ -330,6 +340,9 @@ namespace xi12::native
 		UINT64 ring_size_ = 0, ring_head_ = 0, ring_tail_ = 0;   // monotonic positions
 		std::deque<std::pair<uint64_t, UINT64>> ring_marks_;    // (fence, head at submit)
 		void retire();
+		bool closing_ = false;
+		std::atomic<bool> closed_{ false };   // (set under both lists' mutexes: textures and buffers can go on other threads)
+		void report_left();   // the debug layer on: what still lives of this device (shutdown)
 
 		// descriptor rings (shader visible)
 		UINT srv_inc_ = 0, smp_inc_ = 0, srv_cap_ = 0;
@@ -476,6 +489,8 @@ namespace xi12::native
 		// Material maps (material_maps.hpp): 0 not looked up yet, 1 none, 2 `material_map` names them in the pack.
 		uint64_t material_map = 0;
 		uint8_t material_state = 0;
+		uint8_t material_keyed = 0;   // its top level's key (material_key): 0 not worked out yet, 1 in `material_content`, 2 it has none
+		uint64_t material_content = 0;
 		int material_grid = -1;   // one-based tile; -1 until this top mip has been identified
 		int material_picture = -1;   // a character's picture: material_character's answer; -1 until identified
 		// Its average colour, plain and by alpha (texture_colour, rt_pack.hpp), kept from first use; bit 1 plain, bit 2 by
@@ -696,6 +711,7 @@ namespace xi12::native
 		VertexDecl decl;            // vertex shaders
 		uint64_t hash = 0;
 		std::string hlsl;           // translated body (vs_body / ps_body), empty if not translated (yet)
+		uint32_t hlsl_mask = 0;     // pixel shaders: the cube-texture mask `hlsl` was translated for
 		std::unordered_map<uint32_t, std::string> ps_by_mask;   // pixel shaders: translation per cube-texture mask
 		bool translate_failed = false;
 	};

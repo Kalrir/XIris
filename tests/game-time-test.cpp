@@ -232,6 +232,13 @@ int main() {
         for (int frame = 0; frame < 600; ++frame) total += s.next(1 / 60.0, frame < 300 ? 3 : 1);
         CHECK(std::fabs(total - (900 + 300)) <= 1 && std::fabs(s.real - 1) < 1e-9);
     }
+    // More frames than the count can hold (2^32: weeks without a limit): the ticks go on as before.
+    {
+        GameStep s;
+        s.count = 0xFFFFFFFEu;
+        for (int frame = 0; frame < 4; ++frame) CHECK(std::isfinite(s.next(1 / 60.0)) && std::isfinite(s.carry));
+        for (int frame = 0; frame < 8; ++frame) CHECK(s.next(1 / 60.0) == 1);
+    }
     // The limit's rate.
     FrameLimit l;
     l.in_world = true;

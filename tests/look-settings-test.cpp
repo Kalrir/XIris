@@ -7,6 +7,7 @@
 #include "idle_pictures.hpp"
 #include <algorithm>
 #include <windows.h>
+#include <psapi.h>
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
@@ -448,11 +449,18 @@ int main() {
         // The values fit their buffer with room to spare (look_values' own; the add-on reads them with the state after).
         CHECK(look_values(look_start()).size() < 3000);
         ini = {{"native.rt_sun", "maybe"}, {"native.rt_lamps_strength", "9"}, {"native.dlss", "sideways"}, {"native.world_size", "500"},
-               {"native.vsync", "yes"}, {"native.look_helper", "toggle"}, {"native.rt_sun_rock", "on"}, {"native.upscaler", "xess"}};
+               {"native.vsync", "onn"}, {"native.look_helper", "toggle"}, {"native.rt_sun_rock", "on"}, {"native.upscaler", "xess"}};
         r = look_start();
         look_read_ini(r, get, complain);
         CHECK(r == look_start() && told.size() == 8);
-        CHECK(told[0].find("native.rt_sun = maybe not understood (off or on)") == 0);
+        CHECK(told[0].find("native.rt_sun = maybe not understood (off or on, 0 or 1)") == 0);
+        told.clear();
+        // The words for on and off, wherever a choice has them (every switch: the settings' table below).
+        ini = {{"native.look_helper", "No"}, {"native.dlss", "false"}, {"native.fps_limit", "OFF"}, {"native.framegen", "no"}, {"native.cutscene_speed", "Off"}};
+        r = look_start();
+        r.fps_limit = 60, r.framegen = 1, r.cutscene_speed = 3, r.dlss = DlssDlaa;
+        look_read_ini(r, get, complain);
+        CHECK(r.helper == HelperOff && r.dlss == DlssOff && r.fps_limit == 0 && r.framegen == 0 && r.cutscene_speed == 1 && told.empty());
     }
     {   // The motion picture is made only for what reads it: with Lighting Off, no upscaling and no Cel Shading, nothing does.
         LookOptions p{}; p.look = 1; p.motion = 1; p.dlss = DlssOff; p.sun = p.framegen = p.dlss5 = p.cel = 0; p.helper = HelperOff; p.view = ViewPicture;
@@ -1423,6 +1431,45 @@ int main() {
               cached.jitter_frames == 0 && values_file().find("default_") == std::string::npos);
         CHECK(xi12_look_command("defaults") && !look_settings_poll(cached));   // already there: no new revision
         CHECK(xi12_look_command("vsync on") && look_settings_poll(cached) && cached.vsync == 1);
+        // The values are the current ones, then default_<key> for each that differs from what it goes back to, also right
+        // after a preset or "defaults" changed what that is (its text is kept between reads).
+        const LookOptions first{1, 0, 0, 0, 0};
+        LookOptions back = first;
+        const auto agrees = [&] {
+            look_settings_poll(cached);
+            const std::string now = look_values(cached), was = look_values(back);
+            std::string want = now;
+            for (size_t a = 0, b = 0; a < now.size() && b < was.size();) {
+                const size_t ea = now.find('\n', a), eb = was.find('\n', b);
+                if (now.substr(a, ea - a) != was.substr(b, eb - b)) want += "default_" + was.substr(b, eb - b + 1);
+                a = ea + 1, b = eb + 1;
+            }
+            xi12_look_values(all, sizeof all);
+            return all == "format=1\nready=1\nrevision=" + std::to_string(cached.revision) + "\n" + want;
+        };
+        CHECK(agrees() && agrees());
+        CHECK(xi12_look_command("sharpen 0.5") && agrees());
+        CHECK(xi12_look_command("preset high") && look_preset(back, 3));
+        back.sun = first.sun;   // (a preset's values, not the lighting's switch)
+        CHECK(agrees() && xi12_look_command("lamps far 1.5") && agrees());
+        CHECK(xi12_look_command("preset low") && look_preset(back, 1));
+        back.sun = first.sun;
+        CHECK(agrees());
+        back = first;
+        CHECK(xi12_look_command("defaults") && agrees() && std::string(all).find("default_") == std::string::npos);
+        CHECK(xi12_look_command("vsync on") && look_settings_poll(cached) && cached.vsync == 1);
+    }
+    {   // Looking for Windower's Hook.dll takes each module's name from its path: the same name as the module list's own.
+        HMODULE mods[512];
+        DWORD bytes = 0;
+        CHECK(K32EnumProcessModules(GetCurrentProcess(), mods, sizeof mods, &bytes) && bytes);
+        for (DWORD i = 0; i < bytes / sizeof(HMODULE) && i < 512; ++i) {
+            wchar_t name[MAX_PATH], file[MAX_PATH];
+            CHECK(K32GetModuleBaseNameW(GetCurrentProcess(), mods[i], name, MAX_PATH));
+            const DWORD n = GetModuleFileNameW(mods[i], file, MAX_PATH);
+            const wchar_t *own_name = n && n < MAX_PATH ? wcsrchr(file, L'\\') : nullptr;
+            CHECK(own_name && _wcsicmp(own_name + 1, name) == 0);
+        }
     }
     DeleteFileW((cmd + L".done").c_str()); DeleteFileW((cmd + L".result").c_str()); DeleteFileW((cmd + L".values").c_str());
     {   // aniso, sharpen and sun_tilt: their start values, their commands, the values list, and the master off.
@@ -1662,6 +1709,19 @@ int main() {
                    k == "native.hdr_sky" ? "1.25" : "";
         }, [](const std::string &) {});
         CHECK(read.hdr == 1 && read.hdr_white == 300.f && read.hdr_peak == 800.f && read.hdr_sun == 2.5f && read.hdr_sky == 1.25f);
+        // xiris.ini holds the typed commands' ranges: 0, or 80 and up for white and 200 and up for the peak; else the value stays.
+        const auto ini = [&](const char *white, const char *peak) {
+            unsigned refused = 0;
+            look_read_ini(read, [&](const char *key) -> std::string {
+                const std::string k = key;
+                return k == "native.hdr_white" ? white : k == "native.hdr_peak" ? peak : "";
+            }, [&](const std::string &) { ++refused; });
+            return refused;
+        };
+        CHECK(ini("50", "100") == 2 && read.hdr_white == 300.f && read.hdr_peak == 800.f);
+        CHECK(ini("79", "199") == 2 && ini("481", "10001") == 2 && read.hdr_white == 300.f && read.hdr_peak == 800.f);
+        CHECK(ini("80", "200") == 0 && read.hdr_white == 80.f && read.hdr_peak == 200.f);
+        CHECK(ini("0", "0") == 0 && read.hdr_white == 0.f && read.hdr_peak == 0.f);
     }
     {   // Other authors' add-ons find the command by its exported name and ask for the panel's mouse file (docs/PLUGINS.md):
         // the panel gets the words and its answer comes back; 0 without a panel.
@@ -1849,7 +1909,7 @@ int main() {
             if (k.ini) CHECK(inis.insert(k.ini).second);
             if (k.u || k.f) CHECK(members.insert(at_of(k)).second);
             CHECK(!(k.u && k.f) && (k.key || k.u || k.f));
-            CHECK(!k.off == !k.on && (!k.off || k.u) && (!k.whole_ini || k.off) && (!k.command || k.off || k.lo < k.hi));
+            CHECK(!k.off == !k.on && (!k.off || k.u) && (!k.command || k.off || k.lo < k.hi));
             std::vector<std::string> good, bad;   // values typed, and their own refused
             if (k.off) good = {k.on, k.off, "toggle"}, bad = {"maybe"};
             else if (k.lo < k.hi) {
@@ -1873,14 +1933,21 @@ int main() {
                 }
             }
             if (k.ini) {
-                for (const std::string &v : good) {
+                const auto read = [&](const std::string &text, uint32_t was, uint32_t is) {   // (a switch from `was`, so that a line passed over shows)
                     LookOptions o = start;
                     std::string said;
-                    if (v == "toggle") continue;   // (typed only)
-                    const std::string text = !k.whole_ini ? v : v == k.on ? "1" : "0";
+                    if (k.off) o.*k.u = was;
                     look_read_ini(o, [&](const char *key) { return key == std::string(k.ini) ? text : std::string(); },
                                   [&](const std::string &line) { said += line; });
-                    CHECK(said.empty() && (k.off ? o.*k.u == (v == k.on ? 1u : 0u) : o.*k.f == std::strtof(v.c_str(), nullptr)));
+                    const bool set = said.empty() && (k.off ? o.*k.u == is : o.*k.f == std::strtof(text.c_str(), nullptr));
+                    if (!set) std::printf("setting %s: \"%s = %s\" does not set it\n", name.c_str(), k.ini, text.c_str());
+                    return set;
+                };
+                for (const std::string &v : good)
+                    if (v != "toggle") CHECK(read(v, k.off && v == k.off, k.on && v == k.on));   // (toggle: typed only)
+                if (k.off && !std::strcmp(k.off, "off")) {   // on and off in every way the renderer's own reader takes them
+                    for (const char *on : {"on", "On", "TRUE", "yes", "1"}) CHECK(read(on, 0, 1));
+                    for (const char *off : {"off", "Off", "false", "NO", "0"}) CHECK(read(off, 1, 0));
                 }
                 LookOptions o = start;
                 std::string said;

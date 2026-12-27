@@ -11,6 +11,7 @@ $repo = Split-Path $PSScriptRoot -Parent
 $bin = Join-Path $repo 'build\renderer-tests\RelWithDebInfo'
 if (-not $ClientImages -and $env:XIRIS_CLIENT_IMAGES) { $ClientImages = @($env:XIRIS_CLIENT_IMAGES -split ';' | Where-Object { $_ }) }
 $tests = @(
+    @{ Name = 'known mistakes in the source'; Run = (Join-Path $PSScriptRoot 'Check-Source.ps1') },
     @{ Name = 'look settings'; Run = "$bin\look-settings-tests.exe" },
     @{ Name = 'VR settings'; Run = "$bin\vr-settings-tests.exe" },
     @{ Name = 'VR camera'; Run = "$bin\vr-camera-tests.exe" },
@@ -65,6 +66,7 @@ else { Skip-Test 'shader translator' 'd3dx9_43.dll' }
 if (Get-Command luajit -ErrorAction SilentlyContinue) { $tests += @{ Name = 'Windower add-on'; Run = 'luajit'; With = , (Join-Path $repo 'tests\xiris-windower-addon-test.lua') } }
 else { Skip-Test 'Windower add-on' 'luajit' }
 if (-not $NoHelper) {
+    $tests += @{ Name = 'device'; Run = "$bin\device-tests.exe"; With = , "$bin\d3d8.dll" }   # (on the graphics card too)
     $tests += @{ Name = 'helper'; Run = "$bin\look-helper-tests.exe"; With = "$bin\xiris-helper.exe", '--debug' }
 }
 Push-Location $repo

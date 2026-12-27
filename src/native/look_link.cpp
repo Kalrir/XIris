@@ -24,9 +24,10 @@ struct Part {
     bool used;
 };
 constexpr unsigned kParts = 13;
+constexpr uint32_t kBouncePart = 1u << 6;   // bounce light's place in parts_of
 void parts_of(const look::Slot &s, Part (&parts)[kParts]) {
     const Part all[kParts] = {{"upscaling", s.sr != 0}, {"shadow maps", s.sun && s.sun_maps}, {"traced shadows", s.sun && !s.sun_maps},
-                              {"our sunlight", s.sun_own != 0}, {"lamps", s.lamp_direct > 0}, {"light shafts", s.shaft_strength > 0},
+                              {"our sunlight", s.sun_own != 0}, {"lamps", look::lamps_drawn(s)}, {"light shafts", s.shaft_strength > 0},
                               {"bounce light", s.bounce != 0}, {"path tracing", s.traced != 0}, {"water", s.water > 0},
                               {"frame generation", s.between != 0}, {"DLSS 5", s.nr != 0}, {"bodies", s.bodies != 0}, {"ground mist", s.mist > 0}};
     std::memcpy(parts, all, sizeof all);
@@ -264,6 +265,7 @@ bool LookLink::make_bounce() {
         return false;
     }
     bounce_resting_ = false;
+    used_parts_ &= ~kBouncePart;   // (every meter is measured in the next hand-off with it: a first run, on a slow card a long one)
     look::write64(control_->bounce_pictures, bounce_number_);
     SetEvent(wake_);
     return true;
@@ -423,7 +425,9 @@ void LookLink::check(uint64_t own_done) {
     // The stall clock counts only work the helper owes: inputs given, no answer yet. It resets whenever done moves.
     if (inputs_->GetCompletedValue() > done) {
         const ULONGLONG now = awake_ms();
-        const ULONGLONG limit = first_run_ ? kSetupTimeoutMs : done + 1 < settled_ ? kSettleMs : kStallMs;   // (nothing waits for a first run)
+        // (Nothing waits for a first run; but an answer owed before it is one our queue does wait for, under the ordinary limit.)
+        const bool in_first = first_run_ && done + 1 >= first_run_;
+        const ULONGLONG limit = in_first ? kSetupTimeoutMs : done + 1 < settled_ ? kSettleMs : kStallMs;
         if (!stall_since_ || done != stall_done_) {
             stall_since_ = now;
             stall_done_ = done;
@@ -431,7 +435,7 @@ void LookLink::check(uint64_t own_done) {
             if (limit == kStallMs)
                 fail("no answer from the helper for a second (hand-off %llu)", static_cast<unsigned long long>(done + 1));
             else
-                fail("no answer from the helper for %llu seconds %s (hand-off %llu)", limit / 1000, first_run_ ? "in a first run" : "soon after a first run",
+                fail("no answer from the helper for %llu seconds %s (hand-off %llu)", limit / 1000, in_first ? "in a first run" : "soon after a first run",
                      static_cast<unsigned long long>(done + 1));
         }
     } else {

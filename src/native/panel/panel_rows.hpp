@@ -95,7 +95,7 @@ std::string local_start(const std::string &key);   // such a setting's start val
 // The lines of xiris.ini the Diagnostics page takes, typed or pasted: what we ask for in a reply to a
 // report, and choices too rare for a row. Each with what it does, in a player's words. Never `backend` (the game's own
 // renderer has no panel to undo it in) nor `native.nvidia_dir` (a folder to load DLLs from).
-enum class Takes { Switch, Version, Names };   // 0 or 1; "auto" or a number such as 3.1; names separated by commas
+enum class Takes { Switch, Version, Names };   // 0 or 1 (or on, off); "auto" or a number such as 3.1; names separated by commas
 struct StartLine { const char *key, *says; Takes takes; };
 const std::vector<StartLine> &start_lines();
 // Those lines in a text (xiris.ini's, or one copied from a post), read as the renderer reads the file: the last of a key

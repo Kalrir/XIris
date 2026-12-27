@@ -19,12 +19,13 @@ namespace xi12::native {
 class Renderer;
 class FramePresenter {
 public:
-    ~FramePresenter() { stop(); }
+    ~FramePresenter() { shutdown(); }   // (stop() in it leaves our queue idle)
     // On: the swap chain made again on the presenter's queue (a swap chain presents on the queue it was made on), the thread
     // started. False: off (the swap chain stays, or is back, on the game's queue); why() says what failed.
     bool start(Renderer &r);
     // Off: the thread's frames shown and the thread stopped, the swap chain back on the game's queue. Nothing when off.
     void stop();
+    void shutdown();   // with the device: off, and its view table with it
     bool running() const { return renderer_ != nullptr; }
     ID3D12CommandQueue *queue() const { return queue_; }   // the swap chain's while running
     // On vblanks even with the game's vsync off (a screen that does not refresh when a frame arrives: the made frames would
@@ -69,7 +70,7 @@ private:
     // The thread: copy into the swap chain's buffer (HDR: draw it in through Renderer::to_screen with its view `view`, one
     // of views_, and its world's beside it when `world`), then Present, all with the job's settings.
     bool present(const Job &j, ID3D12Resource *picture, unsigned view, bool world);
-    void until(LARGE_INTEGER when);          // the thread: a high-resolution timer, then a short spin
+    void until(LARGE_INTEGER when);          // the thread: a high-resolution timer (without one, short sleeps), then a short spin
     void release();
     Renderer *renderer_ = nullptr;
     ID3D12CommandQueue *queue_ = nullptr;
@@ -100,6 +101,7 @@ private:
     bool stop_ = false;
     std::atomic<bool> vblank_{false};
     LARGE_INTEGER frequency_{}, last_real_{}, last_show_{}, last_made_{};
+    bool coarse_ = false;                    // Sleep(1) was seen to take far longer: until() spins instead (the thread's)
     double spacing_ = 0;                     // the game's real frames' spacing, smoothed (seconds; the game's thread)
     std::atomic<uint64_t> shown_{0}, made_shown_{0}, skipped_{0}, withheld_{0}, failed_{0};
     const char *why_ = "off";
