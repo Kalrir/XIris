@@ -6,7 +6,8 @@
 - **Light Unlit Lanterns**, under Lamps, turns off the lanterns the game itself leaves dark. It is on at first,
   and a zone can have its own setting.
 - **Candles with no flame no longer give light,** in the Sacrarium, the Eldieme Necropolis [S] and six other zones.
-- In the Sacrarium and the Phomiuna Aqueducts, dark lanterns now give light in the color of the zone's own lights.
+- **The lamps in Promyvion and Apollyon stay dark,** as the game has them.
+- In the Sacrarium, the Phomiuna Aqueducts and on the Ashu Talif, dark lanterns now give light in the color of the zone's own lights.
 - **Lamps off now turns off lamps alone.** Spells and the lights that fill rooms and caves stay ray-traced.
 - **The lamp settings change lamps alone.** The lights the game places with no lamp, to fill a room or a cave, keep the
   game's own strength and range whatever Lamp Intensity, Lamp Range and Indirect Lamp Lighting say. With the usual settings

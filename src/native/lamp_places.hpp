@@ -9,7 +9,7 @@
 #include <iterator>
 #include <vector>
 namespace xi12::native {
-// A place in tenths of a unit, the strength in tenths (0: never lit: a spare on a shelf, or a candle, whose bare wick shows), and what stands there: 0 a lamp
+// A place in tenths of a unit, the strength in tenths (0: never lit: a spare on a shelf, a candle, whose bare wick shows, or a lamp in the ruins of Promyvion and Apollyon), and what stands there: 0 a lamp
 // the zone places a picture of (LampFlame), kInHearth such a fire in a fireplace (strength 0 there: its kind's), else
 // kLampModels[model - 1], a model alone.
 inline constexpr uint8_t kInHearth = 255;
@@ -52,9 +52,10 @@ inline LampPlaces lamp_places_in(int zone) {
     return {};
 }
 // Lanterns the game leaves dark where its own lights are of another colour than ours for them: the Phomiuna Aqueducts (27) and the
-// Sacrarium (28), abandoned, their lanterns dark and the zone's lights a cold blue. There such a lantern's light is in the
+// Sacrarium (28), abandoned, their lanterns dark and the zone's lights a cold blue; the Ashu Talif (60), whose lanterns' glass
+// is painted a glowing blue. There such a lantern's light is in the
 // colour of the zone's lights round it (unlit_tint).
-inline bool unlit_tinted(int zone) { return zone == 27 || zone == 28; }
+inline bool unlit_tinted(int zone) { return zone == 27 || zone == 28 || zone == 60; }
 struct UnlitNear { float at[3], colour[3]; };
 // The colour of the lights round a place, its brightest channel 1: their mean, the nearer the more. Untouched where there is none.
 inline void unlit_tint(const float at[3], const std::vector<UnlitNear> &lights, float (&tint)[3]) {
