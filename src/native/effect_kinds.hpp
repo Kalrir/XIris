@@ -75,6 +75,14 @@ constexpr EffectGroup effect_group(uint32_t action, const uint32_t *chain, size_
     return pet ? EffectPets : EffectNone;
 }
 
+// Whether a piece of a weapon's glow gives light: only a living glow's own. The game ends a glow when its wearer leaves
+// the view, and its last pieces fade where they were for about a second: lit, they left a bright pool on the ground with
+// nobody in it. It then gives the ended glow's memory to the next one that starts, so an old piece can name another
+// character's script as its own: lit with that one's pieces, the two made one light, somewhere between the two characters.
+// Such a piece still rides its own wearer. `ended`: its script has finished; `rides`: the actor it is fixed to; `caster`:
+// its script's.
+constexpr bool effect_glow_lights(bool ended, uintptr_t rides, uintptr_t caster) { return !ended && rides == caster; }
+
 // Whether an effect is a glow that a creature or a thing always wears (EffectBodies: an elemental's fire, a portal's swirl),
 // by the actor it rides: no script runs it (`script`, or one that has `ended`), or one without an action runs it from
 // the body's own data file (a cluster's fuses, an effigy's glow; so no cure's sparkles). Never a player's: `index` the

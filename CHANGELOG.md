@@ -17,6 +17,8 @@
   game's own strength and range whatever Lamp Intensity, Lamp Range and Indirect Lamp Lighting say. With the usual settings
   those lights were 175 % as strong and reached three times as far, so some rooms and caves are a little darker.
 - Lamp Intensity no longer changes the light of spells and other effects, which have their own settings.
+- **A glowing weapon's light no longer stays behind** on the ground when its wearer leaves the view, or jumps between two
+  characters.
 
 ## 1.0.20
 

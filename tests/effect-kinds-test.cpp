@@ -49,6 +49,12 @@ int main() {
     CHECK(effect_group(0, war, 3, false, false) == EffectEmotes && effect_group(0, bow, 3, false, false) == EffectNone);
     CHECK(effect_group(4, war, 3, false, false) == EffectSpells);   // (an action decides first)
 
+    // A weapon glow's piece lights while its script runs and it rides that script's caster. The wearer out of view, its last
+    // pieces do not: their script finished, or its memory another character's glow by now.
+    CHECK(effect_glow_lights(false, 0x500, 0x500));
+    CHECK(!effect_glow_lights(true, 0x500, 0) && !effect_glow_lights(true, 0x500, 0x500));
+    CHECK(!effect_glow_lights(false, 0x500, 0x600) && !effect_glow_lights(false, 0, 0x600));
+
     // A glow a body always wears: an elemental's (file 1736, model 436), a snoll of the later files (model 2244), a
     // cluster's fuse run by a script of its own file; not a cure's sparkles on it, an ended script's pieces, a player's.
     const auto body = [](bool script, bool status, bool ended, uint32_t index, uint32_t file, uint32_t model) {
