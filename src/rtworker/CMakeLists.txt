@@ -3,6 +3,14 @@ project(xiris-helper LANGUAGES CXX RC)
 if(NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
   message(FATAL_ERROR "Build xiris-helper for x64")
 endif()
+# RelWithDebInfo is what is shipped, and CMake's own flags for it hold inlining back (/Ob1) and link incrementally, so our
+# small functions stay calls through a jump table. Full inlining and a full link, with the crash symbols made as before.
+# (/OPT:NOICF written out: the linker folds identical functions once it drops unused ones, and two hooks must never share
+# an address.)
+if(MSVC)
+  set(CMAKE_CXX_FLAGS_RELWITHDEBINFO "/Zi /O2 /Ob2 /DNDEBUG")
+  set(CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO "/debug /INCREMENTAL:NO /OPT:REF /OPT:NOICF")
+endif()
 # The helper's version details (company, product, version), the same as d3d8.dll's and read from its resource file.
 set(XI12_VERSION_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/../d3d8/res/d3d8to9.rc")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${XI12_VERSION_SOURCE}")

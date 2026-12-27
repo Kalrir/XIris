@@ -42,4 +42,44 @@ template <class Caster> size_t keep_sun_casters(std::vector<Caster> &casters, si
     casters.erase(casters.begin() + ptrdiff_t(kept), casters.end());
     return left;
 }
+// Which records of a frame of casters must be written again into the shared slot it goes in. A slot keeps what was last
+// written into it (the helper only reads it), so a record whose every input is as it was then is there already. Those
+// inputs: the piece itself (its world matrix, which stands while the list of pieces does, and is taken as changed every
+// frame for one the game re-reads every frame), its shape's number, its flags (turned faces, what the water does not
+// mirror), its pose, and its area's light. A record's place in the frame counts too: records are compared place by place.
+class SunRecords {
+  public:
+    struct Fed {
+        const void *piece = nullptr;
+        uint32_t serial = 0, flags = 0, pose = 0, fill = 0, fill_light = 0;
+        bool operator==(const Fed &o) const {
+            return piece == o.piece && serial == o.serial && flags == o.flags && pose == o.pose && fill == o.fill && fill_light == o.fill_light;
+        }
+    };
+    // Other slots, or another reader of them: nothing in them is known.
+    void forget() { records_.clear(); written_.clear(); }
+    // Room for a frame's records, before its slot is taken: nothing between begin and end asks for memory.
+    void reserve(size_t count, size_t slots) {
+        records_.reserve(count);
+        if (written_.size() < slots) written_.resize(slots);
+    }
+    // A frame into `slot`; `pieces`: the version of the list its pieces are of.
+    void begin(size_t slot, uint64_t pieces) { ++frame_; slot_ = slot; same_ = pieces == pieces_; pieces_ = pieces; }
+    // Its next record in order (`n`: 0, 1 ...), made from `now`; `moves`: the game re-reads the piece every frame. True: write it.
+    bool write(size_t n, const Fed &now, bool moves) {
+        if (n >= records_.size()) records_.push_back({now, frame_});
+        else if (moves || !same_ || !(records_[n].fed == now)) records_[n] = {now, frame_};
+        return records_[n].changed > written_[slot_];
+    }
+    // All of them given: the slot holds this frame.
+    void end(size_t count) { records_.resize(count); written_[slot_] = frame_; }
+
+  private:
+    struct Record { Fed fed; uint64_t changed = 0; };   // changed: the last frame its inputs were others than the frame before
+    std::vector<Record> records_;
+    std::vector<uint64_t> written_;   // per slot: the frame it holds (0: unknown)
+    uint64_t frame_ = 0, pieces_ = 0;
+    size_t slot_ = 0;
+    bool same_ = false;
+};
 } // namespace xi12::native

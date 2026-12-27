@@ -453,6 +453,18 @@ int main() {
         CHECK(r == look_start() && told.size() == 8);
         CHECK(told[0].find("native.rt_sun = maybe not understood (off or on)") == 0);
     }
+    {   // The motion picture is made only for what reads it: with Lighting Off, no upscaling and no Cel Shading, nothing does.
+        LookOptions p{}; p.look = 1; p.motion = 1; p.dlss = DlssOff; p.sun = p.framegen = p.dlss5 = p.cel = 0; p.helper = HelperOff; p.view = ViewPicture;
+        CHECK(look_effective(p).motion == 1 && !look_reads_motion(look_effective(p)));
+        const auto read = [&](auto &&change) { LookOptions q = p; change(q); return look_reads_motion(look_effective(q)); };
+        CHECK(read([](LookOptions &q) { q.dlss = DlssDlaa; }) && read([](LookOptions &q) { q.dlss = DlssQuality; q.upscaler = UpscalerFsr; }));
+        CHECK(read([](LookOptions &q) { q.sun = 1; }) && read([](LookOptions &q) { q.sun = 1; q.sun_maps = 1; }));   // (the sun's pass needs its camera and depth)
+        CHECK(read([](LookOptions &q) { q.framegen = 1; }) && read([](LookOptions &q) { q.dlss5 = 1; }) && read([](LookOptions &q) { q.helper = HelperOn; }));
+        CHECK(read([](LookOptions &q) { q.cel = 1; q.cel_outline = 1.f; q.cel_shade = 0.f; }) && read([](LookOptions &q) { q.cel = 1; q.cel_outline = 0.f; q.cel_shade = 1.f; }));
+        CHECK(!read([](LookOptions &q) { q.cel = 0; q.cel_outline = q.cel_shade = 1.f; }));   // (Cel Shading's own switch off)
+        for (const uint32_t v : {ViewMotion, ViewError, ViewDepth, ViewKind, ViewBetween}) CHECK(read([&](LookOptions &q) { q.view = v; }));
+        CHECK(!read([](LookOptions &q) { q.look = 0; q.dlss = DlssDlaa; q.sun = 1; }));   // (XIris Graphics off)
+    }
     {   // DLSS (DLAA) brings the helper, the motion, the shift and the texture sharpness; toggle remembers DLAA.
         LookOptions d = o;
         d.helper = HelperOff, d.motion = 0, d.jitter = JitterOff, d.mip_bias = 0;

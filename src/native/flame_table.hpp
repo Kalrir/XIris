@@ -108,6 +108,12 @@ inline float lamp_level_share(float level, float most, float usual) {
 inline bool undrawn_lamp_lights(bool spare, bool ran, bool switched, bool kind_drawn, bool scheduled) {
     return !spare && ((kind_drawn && ran && !switched) || (scheduled && (ran || !switched)));
 }
+// How well one of the game's lights serves as the twin of a lamp without one: 4 known (`lit`), 2 the town's own (no loaded
+// part's), 1 of the lamp's kind; the highest is taken, the nearest of equals.
+inline int lamp_twin_rank(bool lit, bool part, bool same_kind) { return (lit ? 4 : 0) + (part ? 0 : 2) + (same_kind ? 1 : 0); }
+// Whether a lamp keeps the twin it has whatever light of a part comes to be known: a known one of the town's own ranks above
+// any of a part's.
+inline bool lamp_twin_settled(bool lit, bool part) { return lit && !part; }
 inline void lamp_of_kind(const LampKindRow &r, float &reach, float &power) {
     reach = kLampKinds[r.kind].reach * kTierReach[r.tier];
     power = kLampKinds[r.kind].power * kTierPower[r.tier];

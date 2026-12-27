@@ -75,6 +75,59 @@ int main() {
         casters = {{4, false, 0}, {1, true, 1}};
         CHECK(keep_sun_casters(casters, 0, scratch) == 2 && casters.empty());
     }
+    {   // The records written again (SunRecords): after every frame, each slot holds what writing every record would have put
+        // there, whatever moved, came, went or changed in between and whichever slot was free; and a still scene writes none.
+        struct Piece { SunRecords::Fed fed; bool moves; float world; bool there; };
+        struct Written { SunRecords::Fed fed; float world; };
+        std::vector<Piece> pieces(200);
+        const auto place = [&](Piece &p) { p.world = float(random() % 100000); };
+        for (size_t i = 0; i < pieces.size(); ++i) {
+            Piece &p = pieces[i];
+            p.fed.piece = &p; p.fed.serial = uint32_t(i % 17 + 1); p.moves = i % 10 == 0; p.there = i % 7 != 0; place(p);
+        }
+        SunRecords records;
+        std::vector<Written> slots[3];
+        for (auto &s : slots) s.resize(pieces.size());
+        uint64_t version = 1;
+        const auto send = [&](size_t slot) {
+            size_t n = 0, wrote = 0;
+            records.reserve(pieces.size(), 3);
+            records.begin(slot, version);
+            for (Piece &p : pieces) if (p.there) {
+                if (records.write(n, p.fed, p.moves)) { slots[slot][n] = {p.fed, p.world}; ++wrote; }
+                ++n;
+            }
+            records.end(n);
+            n = 0;
+            bool same = true;
+            for (Piece &p : pieces) if (p.there) { same &= slots[slot][n].fed == p.fed && slots[slot][n].world == p.world; ++n; }
+            CHECK(same);
+            return wrote;
+        };
+        for (unsigned frame = 0; frame < 3000; ++frame) {
+            for (Piece &p : pieces) if (p.moves) place(p);
+            Piece &any = pieces[random() % pieces.size()];
+            switch (random() % 12) {
+            case 0: any.there = !any.there; break;
+            case 1: ++any.fed.serial; break;
+            case 2: any.fed.flags ^= 2; break;
+            case 3: any.fed.pose = random() % 5; break;
+            case 4: any.fed.fill = random(); break;
+            case 5: any.fed.fill_light = random(); break;
+            case 6: for (Piece &p : pieces) place(p); ++version; break;   // (every piece read again: the same ones, elsewhere)
+            case 7: records.forget(); for (auto &s : slots) for (auto &w : s) w = {}; break;   // (a new helper's ring)
+            default: break;
+            }
+            send(random() % 3);
+        }
+        for (Piece &p : pieces) p.moves = false;
+        pieces[1].there = true;
+        for (size_t slot = 0; slot < 3; ++slot) send(slot);
+        for (size_t slot = 0; slot < 3; ++slot) CHECK(send(slot) == 0);
+        pieces[1].fed.pose = 77;
+        const size_t first = send(0);
+        CHECK(first == 1 && send(0) == 0 && send(1) == 1 && send(2) == 1);   // (one swaying piece: its record alone, once a slot)
+    }
     std::printf("sun casters: %u checks passed\n", checks);
     return 0;
 }

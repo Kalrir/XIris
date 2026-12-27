@@ -841,7 +841,7 @@ bool thin_test(const float *rect, uint32_t scratch_w, uint32_t scratch_h) {
     return (gx1 - gx0 == 1 && gx1 <= max_x) || (gy1 - gy0 == 1 && gy1 <= max_y);
 }
 
-uint32_t __fastcall test(void *self, void *, const float *rect, uint32_t z, uint32_t w, uint32_t h, uint32_t a,
+__declspec(noinline) uint32_t __fastcall test(void *self, void *, const float *rect, uint32_t z, uint32_t w, uint32_t h, uint32_t a,
     uint32_t b, uint32_t c, uint32_t d, uint32_t e) {
     const auto caller = reinterpret_cast<uintptr_t>(_ReturnAddress());
     const auto game = [&] { return stock(self, rect, z, w, h, a, b, c, d, e); };

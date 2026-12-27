@@ -531,6 +531,7 @@ uint32_t flame_lamps_least_=UINT32_MAX,flame_lamps_most_=0,flame_lamps_took_most
 // model), where, and its twin (a light of zone_lights_); worked out anew when the lamp pairing or the zone's pieces change.
 struct PieceLamp { uint64_t piece=0; uint32_t twin=0; DirectX::XMFLOAT3 at{}; char model[17]{}; };
 std::vector<PieceLamp> piece_lamps_;
+uint64_t lamp_pairs_=0;   // which light each flame and each added lamp was paired with (not as a moving light alone changed it)
 uint64_t piece_lamps_inputs_=UINT64_MAX;   // (what they were worked out from: the scene's full pass, the flames, the lights)
 std::unordered_map<uint64_t,float> piece_lamp_power_;   // each one's power (by its piece's key), eased
 // Lamps that are a model alone (lamp_places.hpp's with a model), each with the scene piece that is it. `light`: the light
@@ -1149,7 +1150,7 @@ void look_lamps_frame(bool own,bool surface) {
         if (own && registry && registry->flames_confirmed()) {
             const auto &flames=registry->flames();
             constexpr float kBy=2.5f*2.5f,kSame=2.f*2.f,kMoved=0.05f*0.05f;
-            bool new_light=false,light_moved=false;
+            bool new_light=false,light_moved=false,part_lit=false;
             registry->each_light([&](uint32_t key,const LampSource &s,const D3DLIGHT8 &light,bool ready) {
                 if (!s.position_supported || !std::isfinite(s.world.x+s.world.y+s.world.z)) return;
                 const auto [i,fresh]=zone_lights_.try_emplace(key);
@@ -1159,7 +1160,7 @@ void look_lamps_frame(bool own,bool surface) {
                 else if (d2(z.paired_at,s.world)>kMoved) light_moved=true;
                 z.at=s.world; z.scenery=scenery; z.part=s.pools==2;
                 if (ready && light.Type==D3DLIGHT_POINT && light.Range>0) {
-                    if (!z.lit && scenery && !z.part) new_light=true;   // (a town light known for the first time: the twins anew)
+                    if (!z.lit && scenery) (z.part ? part_lit : new_light)=true;   // (a town light known for the first time: the twins anew)
                     z.light=light; z.lit=true; z.always=s.camera_fade_only;
                     if (light.Diffuse.r+light.Diffuse.g+light.Diffuse.b>0) { z.colour[0]=light.Diffuse.r; z.colour[1]=light.Diffuse.g; z.colour[2]=light.Diffuse.b; }
                     const float gain=s.camera_fade_only ? 1.f : s.schedule_gain,full=(std::max)(0.f,s.base_power)*s.power_ratio;
@@ -1171,12 +1172,17 @@ void look_lamps_frame(bool own,bool surface) {
                         { const uint64_t kind=kind_of(flames[size_t(z.flame)]); kind_gain_[kind]=z.gain; kind_lit_[kind]=z.gain*z.level; }
                 }
             });
+            // (A part's light known for the first time: the twins anew where a lamp may have a better one in it. One paired
+            // with a part's light not known yet would stay dark otherwise.)
+            if (part_lit) for (const AddedLamp &a:added_lamps_)
+                if (const auto twin=zone_lights_.find(a.twin); twin==zone_lights_.end() || !lamp_twin_settled(twin->second.lit,twin->second.part)) { new_light=true; break; }
             // (A light that moves, a ship's, asks for this at most twice a second.)
             // Which glowing things are lamps (a crystal and a lit window always, a plant or mushroom never: the soft glows
             // below are theirs): a flame painted as one that is not gives no light of ours and takes none of the game's.
             const auto lights_up=[](const LampFlame &f) { return f.glow!=GlowPlant; };
             if (new_light || lamp_pairing_version_!=registry->flames_version() || flame_by_.size()!=flames.size() ||
                 (light_moved && r_.frame>=lamp_pairing_frame_+30)) {
+                const bool only_moved=!new_light && lamp_pairing_version_==registry->flames_version() && flame_by_.size()==flames.size();
                 lamp_pairing_version_=registry->flames_version(); lamp_pairing_frame_=r_.frame;
                 const size_t n=flames.size();
                 flame_by_.assign(n,0);
@@ -1218,7 +1224,7 @@ void look_lamps_frame(bool own,bool surface) {
                     // lamp's otherwise), by a flame of its own kind, the nearest; each only where none better exists.
                     uint32_t twin=0; float twin_d=0; int best=-1;   // (best: 4 known, 2 the town's own, 1 its kind)
                     for (const auto &[key,z]:zone_lights_) if (z.scenery && z.flame>=0 && size_t(z.flame)<n) {
-                        const int rank=(z.lit ? 4 : 0)+(z.part ? 0 : 2)+(kind_of(flames[size_t(z.flame)])==kind_of(f) ? 1 : 0);
+                        const int rank=lamp_twin_rank(z.lit,z.part,kind_of(flames[size_t(z.flame)])==kind_of(f));
                         const float d=d2(z.at,f.at);
                         if (rank>best || (rank==best && d<twin_d)) { best=rank; twin=key; twin_d=d; }
                     }
@@ -1234,6 +1240,16 @@ void look_lamps_frame(bool own,bool surface) {
                         (z.flame<0 || size_t(z.flame)>=n || d2(flames[size_t(z.flame)].at,flames[a.flame].at)<=kSame)) return true;
                     return false;
                 }),added_lamps_.end());
+                if (!only_moved) {   // (a sum: the lights come in no order of their own)
+                    lamp_pairs_=0;
+                    const auto pair=[&](uint32_t light,uint32_t flame,uint32_t what) {
+                        uint64_t v=1469598103934665603ull;
+                        for (const uint32_t part:{light,flame,what}) v=(v^part)*1099511628211ull;
+                        lamp_pairs_+=v^(v>>29);
+                    };
+                    for (const auto &[key,z]:zone_lights_) if (z.scenery && z.flame>=0) pair(key,uint32_t(z.flame),1);
+                    for (const AddedLamp &a:added_lamps_) pair(a.twin,a.flame,2);
+                }
                 // Glowing crystals whose kind has no light of the game's by any of them, so no twin to
                 // borrow from: one light each (a crystal's pictures within 2 units are one crystal). Not those that look
                 // wrong lit, chosen by eye in each zone: by what they show, and where a kind of that name lights well
@@ -1277,10 +1293,11 @@ void look_lamps_frame(bool own,bool surface) {
             // Lamps the game leaves dark on copies of a lamp's model: a lantern whose other copies in the zone
             // hold a lit lamp at one place of the model (each lit lamp at the flame its light is lit from, or the flame of a
             // lamp of ours), where a copy has neither picture nor light (model_lamps). Upper Jeuno's wall lanterns: 5 of 16.
-            // (Not every time the pairing is: a ship's light that moves asks for that twice a second.)
+            // (Not every time the pairing is: a ship's light that moves asks for that twice a second. When it paired them
+            // otherwise, though: a dark copy goes by its lit copy's twin.)
             uint64_t inputs=1469598103934665603ull;
             for (const uint64_t v:{uint64_t(scenery_->registry.full_passes),uint64_t(registry->flames_version()),uint64_t(zone_lights_.size()),
-                uint64_t(lights_with_flame_.size()),uint64_t(added_lamps_.size()+1),uint64_t(zone_places.size()),uint64_t(lamp_zone_+1)}) inputs=(inputs^v)*1099511628211ull;
+                uint64_t(lights_with_flame_.size()),uint64_t(added_lamps_.size()+1),uint64_t(zone_places.size()),uint64_t(lamp_zone_+1),lamp_pairs_}) inputs=(inputs^v)*1099511628211ull;
             if (piece_lamps_inputs_!=inputs) {
                 piece_lamps_inputs_=inputs;
                 LARGE_INTEGER started; QueryPerformanceCounter(&started);

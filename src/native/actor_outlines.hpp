@@ -48,6 +48,11 @@ public:
         callers_.erase(std::remove_if(callers_.begin(), callers_.end(), [](Caller &c) { return ++c.presents >= 2; }), callers_.end());
     }
     void clear() { std::lock_guard hold(lock_); callers_.clear(); }
+    // Whether any character is asked for now.
+    bool any() {
+        std::lock_guard hold(lock_);
+        return std::any_of(callers_.begin(), callers_.end(), [](const Caller &c) { return !c.entries.empty(); });
+    }
     // The outline asked for this character (actor and server id both matching); actor 0: none.
     XIrisActorOutline find(uint32_t actor, uint32_t server_id) {
         std::lock_guard hold(lock_);
