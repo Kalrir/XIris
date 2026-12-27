@@ -65,6 +65,7 @@ else { Skip-Test 'shader translator' 'd3dx9_43.dll' }
 if (Get-Command luajit -ErrorAction SilentlyContinue) { $tests += @{ Name = 'Windower add-on'; Run = 'luajit'; With = , (Join-Path $repo 'tests\xiris-windower-addon-test.lua') } }
 else { Skip-Test 'Windower add-on' 'luajit' }
 if (-not $NoHelper) {
+    $tests += @{ Name = 'device'; Run = "$bin\device-tests.exe"; With = , "$bin\d3d8.dll" }   # (on the graphics card too)
     $tests += @{ Name = 'helper'; Run = "$bin\look-helper-tests.exe"; With = "$bin\xiris-helper.exe", '--debug' }
 }
 Push-Location $repo

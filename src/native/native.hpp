@@ -265,6 +265,7 @@ namespace xi12::native
 		struct ProbeAnswer { uint64_t frame; uint32_t consumer, object, answer, use_depth; float rect[4], depth; char name[29]; };
 		std::vector<ProbeAnswer> probe_answers;
 		uint64_t probe_answers_until = 0;
+		unsigned test_fail_swaps = 0;   // the device test: this many swap chains cannot be made
 #endif
 		int64_t live_images = 0, live_buffers = 0;   // D3D12 resources behind D3D8 textures/surfaces and VB/IB
 		IDXGIAdapter3 *adapter = nullptr;

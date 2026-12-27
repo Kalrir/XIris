@@ -196,7 +196,12 @@ namespace xi12::native
 		for (size_t i = 0; cards.size() > 1 && i < cards.size(); ++i)
 			log("native: graphics card %u: %ls, %llu MB as a 32-bit program is told, Windows' order %d", unsigned(i), cards[i].desc.Description,
 				static_cast<unsigned long long>(cards[i].desc.DedicatedVideoMemory >> 20), int(cards[i].rank));   // (-1: not said)
-		const int pick = choose_card(cards, probe_vendor);
+		int pick = choose_card(cards, probe_vendor);
+#ifdef XI12_SCENE_DEBUG
+		if (cfg_int("native.test_warp", 0))   // the device test on Windows' software card, which no player's build picks
+			for (size_t i = 0; i < cards.size(); ++i)
+				if (cards[i].desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) pick = int(i);
+#endif
 		IDXGIAdapter1 *chosen = pick < 0 ? nullptr : adapters[pick];
 		for (IDXGIAdapter1 *a : adapters)
 			if (a != chosen)
@@ -1265,6 +1270,9 @@ namespace xi12::native
 
 	HRESULT Renderer::make_swap(ID3D12CommandQueue *onto)
 	{
+#ifdef XI12_SCENE_DEBUG
+		if (test_fail_swaps) { --test_fail_swaps; return E_ACCESSDENIED; }   // (what Windows answers while the old one is held)
+#endif
 		IDXGIFactory2 *factory = nullptr;
 		HRESULT hr = CreateDXGIFactory1(IID_PPV_ARGS(&factory));
 		IDXGISwapChain1 *s1 = nullptr;

@@ -671,6 +671,9 @@ namespace xi12::native
 		// ---- swap chain, present, reset ------------------------------------------------------------------------
 		bool make_swap_images()
 		{
+#ifdef XI12_SCENE_DEBUG
+			if (test_fail_images_) { --test_fail_images_; return false; }
+#endif
 			auto *bb = new Image();
 			if (!bb->create(this, pp_.BackBufferWidth, pp_.BackBufferHeight, 1, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A8R8G8B8, D3DPOOL_DEFAULT, false))
 			{
@@ -1073,6 +1076,32 @@ namespace xi12::native
 			return D3D_OK;
 		}
 
+#ifdef XI12_SCENE_DEBUG
+		// The device test (tests/device-test.cpp): what it counts, and the failures it asks for.
+		unsigned test_fail_images_ = 0;   // this many times the window's pictures cannot be made (make_swap_images)
+		uint64_t device_test(const char *what, unsigned value) {
+			const auto is = [what](const char *name) { return !strcmp(what, name); };
+			if (is("frame")) return r_.frame;
+			if (is("pictures")) return pictures_;
+			if (is("skipped")) return skipped_pictures_;
+			if (is("previous_picture")) return previous_picture_;
+			if (is("draws")) return game_time_.draw_frame();   // whether the update being made is drawn
+			if (is("submits")) return r_.stats_submits;
+			if (is("images")) return uint64_t(r_.live_images);
+			if (is("buffers")) return uint64_t(r_.live_buffers);
+			if (is("memory")) return r_.gpu_bytes();
+			if (is("swap")) return r_.swap != nullptr;
+			if (is("swap_width")) { DXGI_SWAP_CHAIN_DESC1 d{}; return r_.swap && SUCCEEDED(r_.swap->GetDesc1(&d)) ? d.Width : 0; }
+			if (is("shown")) { UINT n = 0; return r_.swap && SUCCEEDED(r_.swap->GetLastPresentCount(&n)) ? n : 0; }
+			if (is("fail_images")) { test_fail_images_ = value; return 1; }
+			if (is("fail_swaps")) { r_.test_fail_swaps = value; return 1; }
+			if (is("fail_swaps_left")) return r_.test_fail_swaps;
+			if (is("remake_swap")) { presenter_.stop(); return r_.swap_onto(r_.queue); }
+			if (is("clock")) { game_time_.stand_in(); return 1; }
+			log("native: the device test asked for \"%s\", which is not known", what);
+			return UINT64_MAX;
+		}
+#endif
 		bool draw_frame() const { return game_time_.draw_frame(); }
 		const D3DMATRIX &view_transform() const { return xf_[0]; }
 		// A whole-image GPU copy: the body refraction pass and the same-frame inspection pair.
@@ -7095,6 +7124,10 @@ namespace xi12::native
     extern "C" __declspec(dllexport) void __cdecl xi12_scene_overlay() {
         if(play_device) play_device->scene_overlay();
     }
+    static Device *tested_device = nullptr;   // the last one made, also once released (its shell stays: teardown)
+    extern "C" __declspec(dllexport) uint64_t __cdecl xi12_device_test(const char *what, unsigned value) {
+        return tested_device ? tested_device->device_test(what, value) : UINT64_MAX;
+    }
 #endif
 	bool supports_4444(Device *d) { return d->has4444(); }
 
@@ -7118,7 +7151,7 @@ namespace xi12::native
 			!fpu_d3d8 ? "left as it is: native.game_fpu = 0" : (behavior & d3dcreate_fpu_preserve) ? "kept: FPU_PRESERVE" : "as Direct3D 8 sets it");
 		*out = d;
 #ifdef XI12_SCENE_DEBUG
-        play_device = d;
+        play_device = tested_device = d;
 #endif
 		active_actor_device = d;
         if(cfg_int("native.m1_actor_entity",0) || d->bodies_on()) {

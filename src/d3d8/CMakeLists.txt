@@ -212,6 +212,13 @@ if(XI12_SCENE_DEBUG)
   target_include_directories(look-helper-tests PRIVATE ../native)
   target_compile_definitions(look-helper-tests PRIVATE _CRT_SECURE_NO_WARNINGS)
   target_link_libraries(look-helper-tests d3d12 dxgi dxguid)
+  #: a stand-in game on the whole renderer: frames, Reset, a lost swap chain, a drawing limit, reads (run with d3d8.dll's path).
+  add_executable(device-tests ../../tests/device-test.cpp)
+  target_include_directories(device-tests PRIVATE source)
+  target_compile_definitions(device-tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+  if(MSVC)
+    target_compile_options(device-tests PRIVATE /utf-8)
+  endif()
   #: a model packed for the sun's helper (offsets, poses, records, textures, refusals), offline.
   add_executable(rt-pack-tests ../../tests/rt-pack-test.cpp ../native/rt_pack.cpp)
   target_include_directories(rt-pack-tests PRIVATE source ../front ../native)
