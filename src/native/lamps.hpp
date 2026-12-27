@@ -6,6 +6,7 @@
 #include "lamp_places.hpp"
 #include <cstdio>
 #include <memory_resource>
+#include <string>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -183,6 +184,8 @@ private:
     bool remember(uint64_t key,const Learned &l);
     void learn_parts();
     void keep(const LampFlame &flame);
+    std::string learned_lines_;   // keep's lines not in the file yet: written together, once a frame, not one open a flame
+    void write_learned();
     int32_t list(uintptr_t root,uint32_t tag,uint32_t folder,uint32_t shown,bool sheet,bool switched,const DirectX::XMFLOAT3 &at,uint8_t glow=GlowLamp);
     File *file_of(uintptr_t root);
     void drop(size_t file);
