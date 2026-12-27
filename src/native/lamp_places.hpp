@@ -9,7 +9,7 @@
 #include <iterator>
 #include <vector>
 namespace xi12::native {
-// A place in tenths of a unit, the strength in tenths (0: never lit: a spare on a shelf, a candle, whose bare wick shows, or a lamp in the ruins of Promyvion and Apollyon), and what stands there: 0 a lamp
+// A place in tenths of a unit, the strength in tenths (0: never lit: a spare on a shelf, a candle, whose bare wick shows, a lamp in the ruins of Promyvion and Apollyon, or an open, empty lantern in Ruhotz Silvermines), and what stands there: 0 a lamp
 // the zone places a picture of (LampFlame), kInHearth such a fire in a fireplace (strength 0 there: its kind's), else
 // kLampModels[model - 1], a model alone.
 inline constexpr uint8_t kInHearth = 255;
