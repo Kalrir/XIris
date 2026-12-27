@@ -1,5 +1,18 @@
 # Changes
 
+## Unreleased
+
+- **Ray-Traced Lamps is now called Lamps**, as it already was under Path Tracing.
+- **Light Unlit Lanterns**, under Lamps, turns off the lanterns the game itself leaves dark. It is on at first,
+  and a zone can have its own setting.
+- **Candles with no flame no longer give light,** in the Sacrarium, the Eldieme Necropolis [S] and six other zones.
+- In the Sacrarium and the Phomiuna Aqueducts, dark lanterns now give light in the color of the zone's own lights.
+- **Lamps off now turns off lamps alone.** Spells and the lights that fill rooms and caves stay ray-traced.
+- **The lamp settings change lamps alone.** The lights the game places with no lamp, to fill a room or a cave, keep the
+  game's own strength and range whatever Lamp Intensity, Lamp Range and Indirect Lamp Lighting say. With the usual settings
+  those lights were 175 % as strong and reached three times as far, so some rooms and caves are a little darker.
+- Lamp Intensity no longer changes the light of spells and other effects, which have their own settings.
+
 ## 1.0.20
 
 ### Settings for each zone

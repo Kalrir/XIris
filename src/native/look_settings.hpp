@@ -159,6 +159,11 @@ struct LookOptions {
     // gives way to it. One not drawn yet takes the game's light by it, unless the model that holds it names its kind
     // (lamp_kinds.inl): that one is lit from the start, by its schedule. Crystals and lit windows are lamps too.
     uint32_t lamps_own = 0;
+    // Lamps the game leaves dark (a lantern's model with no flame and no light), lit too: only with `lamps_own`.
+    uint32_t lamps_dark = 1;
+    // No setting (look_effective's): our own local lights run, with our own light and rays. The zone's lights with nothing to
+    // see at them and the effects' are ours then, whatever `lamps_own` says; it adds the lamps.
+    uint32_t lights_own = 0;
     float lamp_strength = 1.f, lamp_reach = 1.f;
     // `lamp_size`: a lamp's width in units (0 to 1; 0: a point, hard shadow edges): the edge of a lamp's shadow softens
     // with the distance of what casts it, by soft edges' filter.
@@ -496,6 +501,7 @@ inline constexpr LookSetting kLookSettings[] = {
     look_switch("lamps_balls", "lamps balls", "native.rt_lamps_balls", &LookOptions::lamps_balls),
     look_switch("lamps_heat", "lamps heat", "native.rt_lamps_heat", &LookOptions::lamps_heat),
     look_switch("lamps_all", "lamps all", "native.rt_lamps_all", &LookOptions::lamps_all),
+    look_switch("lamps_dark", "lamps dark", "native.rt_lamps_dark", &LookOptions::lamps_dark),
     look_switch("lamps_body", "lamps body", "native.rt_lamps_body", &LookOptions::lamps_body),
     look_switch("lamps_enclosed", "lamps enclosed", "native.rt_lamps_enclosed", &LookOptions::lamps_enclosed),
     look_switch("bounce_ours", "bounce ours", "native.rt_bounce_ours", &LookOptions::bounce_ours),
@@ -789,8 +795,9 @@ inline LookOptions look_effective(const LookOptions &o) {
     } else e.sun_strength = 1.f;   // with our own light, Shadow darkness sets the shade (strength would split it in two)
     if (e.sun_rock == RockFlat) e.rock_soft = 0.f;   // flat lights each face by its own facing: no cut to soften
     if (!e.lamps_own) e.lamps_balls = e.lamps_heat = 0;   // they shape and show our own lamp light
-    if (!e.lamps_own) { e.lamps_body = 0; e.halos = 0.f; }   // (nor halos round the crystals GI's lamps still hold)
-    if (!e.lamps_own && !(e.sun_bounce && e.bounce_lamp_strength > 0.f)) e.lamps_all = 0;   // no lamps of ours, nor any in GI
+    if (!e.lamps_own) { e.lamps_body = e.lamps_dark = 0; e.halos = 0.f; }   // (nor halos round the lamps the game draws then)
+    e.lights_own = e.look && e.sun && e.sun_own && !e.sun_maps;
+    if (!e.lights_own && !(e.sun_bounce && e.bounce_lamp_strength > 0.f)) e.lamps_all = 0;   // no lights of ours, nor any in GI
     if (!e.sun_bounce) e.glow_light = 0.f;   // it keeps a share of the light GI takes the place of
     if (!e.sun_bounce && ((e.view >= ViewBounce && e.view <= ViewBounceRays) || e.view == ViewTruth)) e.view = ViewPicture;   // nothing to show
     if (!e.sun || !e.sun_own || !e.sun_bounce) e.lamps_enclosed = e.bounce_ours = 0;   // (the meters tell where no sky is seen)
@@ -885,7 +892,7 @@ inline void look_check_holds(const LookOptions &o, std::string &on, std::string 
     static const struct { uint32_t LookOptions::*field; const char *name; } parts[] = {
         {&LookOptions::motion, "Motion Vectors"}, {&LookOptions::sun, "Sun & Moon Shadow Rendering"},
         {&LookOptions::sun_own, "Enhanced Sun & Moon Lighting"}, {&LookOptions::sun_bounce, "Global Illumination (GI)"},
-        {&LookOptions::bounce_ours, "Indirect Ambient Lighting"}, {&LookOptions::lamps_own, "Ray-Traced Lamps"},
+        {&LookOptions::bounce_ours, "Indirect Ambient Lighting"}, {&LookOptions::lamps_own, "Lamps"},
         {&LookOptions::ao, "Ambient Occlusion (AO)"}, {&LookOptions::dlss, "Upscaling (DLAA / Native AA)"},
         {&LookOptions::traced, "Path Tracing"}};
     for (const auto &p : parts) {

@@ -2,12 +2,14 @@
 // Every lamp of the game's zones, by its place: its light's full strength by how high it stands over the floor (Mamook's
 // torches: near the game's own, over three times that; look's lamps_own), and the lamps no data file places a picture of, a lantern's or a crystal's model alone, which the game
 // leaves dark. Made by a tool from the zone files (lamp_places.inl); coordinates as the game has them (+y down).
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <iterator>
+#include <vector>
 namespace xi12::native {
-// A place in tenths of a unit, the strength in tenths (0: a spare on a shelf, never lit), and what stands there: 0 a lamp
+// A place in tenths of a unit, the strength in tenths (0: never lit: a spare on a shelf, or a candle, whose bare wick shows), and what stands there: 0 a lamp
 // the zone places a picture of (LampFlame), kInHearth such a fire in a fireplace (strength 0 there: its kind's), else
 // kLampModels[model - 1], a model alone.
 inline constexpr uint8_t kInHearth = 255;
@@ -48,6 +50,24 @@ struct LampPlaces {
 inline LampPlaces lamp_places_in(int zone) {
     for (const LampPlaceZone &z : kLampPlaceZones) if (z.zone == zone) return {kLampPlaces + z.first, z.count};
     return {};
+}
+// Lanterns the game leaves dark where its own lights are of another colour than ours for them: the Phomiuna Aqueducts (27) and the
+// Sacrarium (28), abandoned, their lanterns dark and the zone's lights a cold blue. There such a lantern's light is in the
+// colour of the zone's lights round it (unlit_tint).
+inline bool unlit_tinted(int zone) { return zone == 27 || zone == 28; }
+struct UnlitNear { float at[3], colour[3]; };
+// The colour of the lights round a place, its brightest channel 1: their mean, the nearer the more. Untouched where there is none.
+inline void unlit_tint(const float at[3], const std::vector<UnlitNear> &lights, float (&tint)[3]) {
+    float sum[3]{};
+    for (const UnlitNear &l : lights) {
+        const float x = l.at[0] - at[0], y = l.at[1] - at[1], z = l.at[2] - at[2];
+        const float most = (std::max)(l.colour[0], (std::max)(l.colour[1], l.colour[2]));
+        if (!(most > 0)) continue;
+        const float near_by = 1.f / (x * x + y * y + z * z + 16.f), share = near_by * near_by / most;
+        for (int c = 0; c < 3; ++c) sum[c] += l.colour[c] * share;
+    }
+    const float most = (std::max)(sum[0], (std::max)(sum[1], sum[2]));
+    if (most > 0) for (int c = 0; c < 3; ++c) tint[c] = sum[c] / most;
 }
 // The zone's lamp with a picture nearest to a flame, within 2 units; null: none.
 inline const LampPlace *lamp_place_at(const LampPlaces & zone, float x, float y, float z) {

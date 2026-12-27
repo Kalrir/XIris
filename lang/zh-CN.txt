@@ -284,12 +284,13 @@ AO Radius=AO 半径
 Controls how far contact shading extends. Smaller values emphasize fine creases; larger values create broader shading.=控制接触阴影的延伸范围。较小的值突出细小缝隙；较大的值形成更宽的明暗。
 
 # ---- Tab: Lamps ----
-Ray-Traced Lamps=光追灯具
-Adds realistic lighting and shadows to lamps, torches, crystals and other glowing things. When off, the original game lamp lighting is used, including light that passes through walls.=为灯具、火把、水晶等发光物体添加逼真的光照与阴影。关闭后使用游戏原版的灯光，包括会穿墙的光。
+Adds realistic lighting and shadows to lamps, torches, crystals and other glowing things. When off, these use the original game lighting, including light that passes through walls. Spells and the light that fills rooms and caves stay ray-traced.=为灯具、火把、水晶等发光物体添加逼真的光照与阴影。关闭后，它们使用游戏原版的光照，包括会穿墙的光。法术的光以及照亮房间和洞穴的光仍使用光线追踪。
+Light Unlit Lanterns=点亮熄灭的灯笼
+Lights lanterns and lamps the game leaves dark. When off, they stay dark, which suits abandoned places.=点亮游戏中没有亮起的灯笼和灯具。关闭后它们保持熄灭，适合废弃的场所。
 Illuminated Lanterns=透亮灯笼
 Makes lantern glass glow evenly from within, including surfaces facing away from the light.=让灯笼玻璃从内部均匀发亮，包括背向光源的表面。
 All Lamps in View=视野内全部灯具发光
-Allows up to 512 lamps within range to illuminate the scene instead of the nearest 32. Useful in areas with many lights, but may reduce performance.=让范围内最多 512 盏灯具照亮场景，而不只是最近的 32 盏。适合灯光较多的区域，但可能降低性能。
+Allows up to 512 lights within range to illuminate the scene instead of the nearest 32. Useful in areas with many lights, but may reduce performance.=让范围内最多 512 盏灯具照亮场景，而不只是最近的 32 盏。适合灯光较多的区域，但可能降低性能。
 Living Sky (Trial)=生动天空（试验）
 Enhances the original sky with richer colors, sunrise and sunset glows, and cooler moonlit nights while retaining the original moon, stars and weather character. Also adjusts sunlight and moonlight colors; disabling Living Sky or XIris lighting restores the original sky.=在保留原版月亮、星星和天气氛围的同时，以更丰富的色彩、日出日落的辉光和更清冷的月夜增强原版天空。同时调整日光和月光的颜色；关闭“生动天空”或 XIris 光照即可恢复原版天空。
 Sky Color=天空颜色
@@ -364,11 +365,11 @@ Controls how much fine shading and surface detail the model adds. Values above 1
 DLSS 5 Faces and Skin=DLSS 5 面部与皮肤
 Adjusts the added detail on faces and skin. Higher values can make the game's painted faces look rougher or darker.=调整面部和皮肤上添加的细节。较高的值可能使游戏中绘制的面部显得更粗糙或更暗。
 Lamp Intensity=灯具强度
-Adjusts the brightness of environmental lights. 100% is their normal strength.=调整环境光源的亮度。100% 为正常强度。
+Adjusts the brightness of lamps, torches, crystals and other glowing things. 100% is their normal strength. The light the game places to fill rooms and caves keeps its own strength.=调整灯具、火把、水晶等发光物体的亮度。100% 为正常强度。游戏为照亮房间和洞穴而放置的光保持其原有强度。
 Lamp Range=灯具照射范围
-Controls how far environmental lights reach. Higher values extend their illumination beyond the game's original range.=控制环境光源的照射距离。较高的值会使照明超出游戏原版范围。
+Controls how far the light of lamps reaches. Higher values extend it beyond the game's original range. The light the game places to fill rooms and caves keeps its own range.=调整灯具的光能照到多远。数值越高，照明范围越超出游戏原本的范围。游戏为照亮房间和洞穴而放置的光保持其原有范围。
 Lamp Shadow Softness=灯具阴影柔和度
-Controls shadow softness by changing the effective size of environmental lights. 0 creates hard-edged lamp shadows, but crystals retain their own softness.=通过改变环境光源的有效尺寸来控制阴影柔和度。0 时灯具阴影为硬边，但水晶保留自身的柔和度。
+Controls shadow softness by changing the effective size of lamps. 0 creates hard-edged lamp shadows, but crystals retain their own softness.=通过改变环境光源的有效尺寸来控制阴影柔和度。0 时灯具阴影为硬边，但水晶保留自身的柔和度。
 Lamp Draw Distance=灯具可视距离
 Controls how far away visible lamps, flames, glows and crystals are drawn.=控制可见的灯具、火焰、辉光和水晶的绘制距离。
 Effect Lighting=效果光照

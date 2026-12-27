@@ -6211,7 +6211,7 @@ namespace xi12::native
 					}
 					if (out)
 						for (int ch = 0; ch < 3; ++ch) o.diffuse[ch] = o.specular[ch] = 0;
-					else if (const float kept = sun_body_cave_keep(o.diffuse, sun_light_diffuse_, sun_draw_lamps_ && lamps_lit_, body_cave); kept < 1.f)
+					else if (const float kept = sun_body_cave_keep(o.diffuse, sun_light_diffuse_, sun_draw_lamps_ && lamps_lit_ && look_used_.lamps_own, body_cave); kept < 1.f)
 						for (int ch = 0; ch < 3; ++ch) { o.diffuse[ch] *= kept; o.specular[ch] *= kept; }
 				}
 			}

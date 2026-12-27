@@ -1,6 +1,7 @@
 // The look's live choices (src/native/look_settings.cpp): commands, the master switch, the file channel.
 #include "look_settings.hpp"
 #include "background_look.hpp"
+#include "lamp_places.hpp"
 #include "vr/vr_settings.hpp"
 #include "panel/panel_rows.hpp"
 #include "helper_start_note.hpp"
@@ -1028,6 +1029,28 @@ int main() {
         }
         // Lamps and torches as our own lights: off at start, a switch and a dial, nothing without our own sun light.
         CHECK(LookOptions{}.lamps_own == 0 && LookOptions{}.lamp_strength == 1.f);
+        {   // Lamps off: our own local lights still run (the zone's, spells'), with rays and our own light alone; unlit lanterns only with lamps
+            LookOptions o; o.look = o.sun = o.sun_own = 1;
+            LookOptions e = look_effective(o);
+            CHECK(e.lights_own && !e.lamps_own && !e.lamps_dark);
+            o.lamps_own = 1; e = look_effective(o);
+            CHECK(e.lights_own && e.lamps_own && e.lamps_dark);
+            CHECK(look_apply_command(o, "lamps dark off") && !look_effective(o).lamps_dark && look_effective(o).lamps_own);
+            o.lamps_own = 0, o.lamps_all = 1; CHECK(look_effective(o).lamps_all);   // (the zone's own lights go by it still)
+            o.lamps_own = 1;
+            o.sun_maps = 1; CHECK(!look_effective(o).lights_own);
+            o.sun_maps = 0, o.sun = 0; CHECK(!look_effective(o).lights_own);
+            o.sun = 1, o.look = 0; CHECK(!look_effective(o).lights_own);
+        }
+        {   // An unlit lantern's colour: the zone's lights', the nearer the more; none, untouched
+            const float at[3]{}; float tint[3]{};
+            unlit_tint(at, {}, tint); CHECK(tint[0] == 0 && tint[1] == 0 && tint[2] == 0);
+            unlit_tint(at, {{{5, 0, 0}, {.1f, .2f, .4f}}, {{200, 0, 0}, {1, .2f, 0}}, {{1, 0, 0}, {0, 0, 0}}}, tint);
+            CHECK(tint[2] == 1 && tint[0] > .24f && tint[0] < .27f && tint[1] > .49f && tint[1] < .51f);
+            CHECK(unlit_tinted(28) && !unlit_tinted(196));
+            for (const LampPlace &p : kLampPlaces)   // (a candle with no flame is never lit: its bare wick shows)
+                if (p.alone() && (!std::strcmp(kLampModels[p.model - 1].kind, "candlestand") || !std::strcmp(kLampModels[p.model - 1].name, "_bo_syande00"))) CHECK(p.strength == 0);
+        }
         {
             LookOptions lo = s; lo.sun_own = 1;
             CHECK(look_values(lo).find("\nlamps_own=0\nlamp_strength=1.000\n") != npos && look_describe(lo).find("our own lights") == npos);
@@ -1989,7 +2012,7 @@ int main() {
         // operator== sees every 4-byte member (each a setting, or one the commands keep beside them) but these, not settings.
         static_assert(sizeof(LookOptions) % 4 == 0, "LookOptions: 4-byte members only");
         const std::set<size_t> not_settings = {offsetof(LookOptions, revision), offsetof(LookOptions, stats_frames),
-            offsetof(LookOptions, stats_serial), offsetof(LookOptions, helper_serial), offsetof(LookOptions, sun_cutouts)};
+            offsetof(LookOptions, stats_serial), offsetof(LookOptions, helper_serial), offsetof(LookOptions, sun_cutouts), offsetof(LookOptions, lights_own)};
         for (size_t at = 0; at < sizeof(LookOptions); at += 4) {
             LookOptions other = start;
             uint32_t bits;

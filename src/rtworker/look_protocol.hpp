@@ -14,7 +14,10 @@
 #include <dxgiformat.h>
 
 namespace xi12::look {
-constexpr uint32_t magic = 0x4B4F4F4C, version = 64;   // 32:the effects mask; 33: the true picture; 34: path tracing; 35: each area's fog; 36: the air, the painted colours' dial; 37: the sky's rings; 38: which surfaces mirror, lamp halos, still water; 39: path tracing and streaks in the eyes; 40: frame generation; 41: its answer on a fence of its own ("<mapping>-between"); 42: FSR; 43: FSR frame generation; 44: AMD's Ray Regeneration; 45: sun capabilities; 46: a cave's light; 48: no shared fences under Wine (cpu_fences, look_relay.hpp); 49: DLSS 5; 50: each lamp's own body (lamp_own); 51: the game's sky round the eye; 52: an HDR world (its sunlight and sky dials; NVIDIA's made frames in HDR10's form); 53: DLSS 5's model, its passes, its own skin mask's switch, its amount past 1 on every pixel; 54: the light's parts made at their first use (Generation::sun, bits 1 to 3; XI12_LIGHT_EARLY); 55: the fields nothing read taken out; 56: the plant self-pass (plant_pass), the meters' speed (bounce_speed) and path tracing's sky dial taken out (each was always the same); 57: the eyes that adapt (eye, eye_strength, eye_speed) taken out (never on); 58: each lamp's ceiling (lamp_peak); 59: bounce light's five grids (out past 2,000 units, for Draw Distance); 60: closed-in places' steady light (traced_steady); 61: what the water mirrors (water_sun, water_glow, water_fog); 62: the passes' times while the panel shows them (cost_want); 63: pictures not used for a while let go (bounce_pictures, bounce_opened, published 0); 64: 63 again, apart from the one a test build had with other fields   // 'LOOK'; the parked ray role's block has its own magic
+constexpr uint8_t peak_meters = 254, peak_zone = 253;   // Slot::lamp_peak
+constexpr float zone_light_size = 0.21f; // a zone light's width in units, where lamp shadows are soft
+constexpr float effect_direct = 1.75f;   // ... (Lamp Intensity's start value)
+constexpr uint32_t magic = 0x4B4F4F4C, version = 65;   // 32:the effects mask; 33: the true picture; 34: path tracing; 35: each area's fog; 36: the air, the painted colours' dial; 37: the sky's rings; 38: which surfaces mirror, lamp halos, still water; 39: path tracing and streaks in the eyes; 40: frame generation; 41: its answer on a fence of its own ("<mapping>-between"); 42: FSR; 43: FSR frame generation; 44: AMD's Ray Regeneration; 45: sun capabilities; 46: a cave's light; 48: no shared fences under Wine (cpu_fences, look_relay.hpp); 49: DLSS 5; 50: each lamp's own body (lamp_own); 51: the game's sky round the eye; 52: an HDR world (its sunlight and sky dials; NVIDIA's made frames in HDR10's form); 53: DLSS 5's model, its passes, its own skin mask's switch, its amount past 1 on every pixel; 54: the light's parts made at their first use (Generation::sun, bits 1 to 3; XI12_LIGHT_EARLY); 55: the fields nothing read taken out; 56: the plant self-pass (plant_pass), the meters' speed (bounce_speed) and path tracing's sky dial taken out (each was always the same); 57: the eyes that adapt (eye, eye_strength, eye_speed) taken out (never on); 58: each lamp's ceiling (lamp_peak); 59: bounce light's five grids (out past 2,000 units, for Draw Distance); 60: closed-in places' steady light (traced_steady); 61: what the water mirrors (water_sun, water_glow, water_fog); 62: the passes' times while the panel shows them (cost_want); 63: pictures not used for a while let go (bounce_pictures, bounce_opened, published 0); 64: each lamp's own dial (lamp_peak's marks for effects, the meters alone and the zone's lights); 65: 64 again, apart from the one test builds had with 63's fields   // 'LOOK'; the parked ray role's block has its own magic
 enum : LONG { Starting = 0, Ready = 1, Failed = 2, Stopped = 3 };
 constexpr DWORD exit_other_version = 4;   // the helper's exit code when this block is another XIris version's
 constexpr DWORD exit_dll_missing = 6;     // ... when one of its graphics DLLs could not be loaded (main.cpp; xiris-helper.log names it)
@@ -454,6 +457,9 @@ struct alignas(8) Slot {
     float water_sun[4], water_glow[4], water_fog[4];
     // Each lamp's ceiling (58): the most of its brightest colour a surface takes from it, in 255ths (0: 1, the usual). A
     // job emote's light, a unit over the floor, lit it at its full colour, pure white or solid gold (effect_lights.inl).
+    // Not 0: an effect's light, which the picture takes at `effect_direct`, not at `lamp_direct` (Lamp Intensity);
+    // peak_meters: a light for the meters alone (a lamp the game lights the picture with); peak_zone: a light of the zone's
+    // with no lamp at it, at the game's own strength in the picture and the meters (neither dial).
     uint8_t lamp_peak[max_lamps];
     // (The renderer copies a slot only up to its last body in use: nothing follows the bodies.)
     Lamp lamp[max_lamps];
@@ -562,7 +568,13 @@ static_assert(offsetof(Control, sun_passes) == 192 && offsetof(Control, sun_body
 
 // The hand-off's own lamps change the picture: their dial is up, or one of their checks is shown. (At 0 % the renderer
 // sends a dial just above 0, so the game's own lamp light stays out: far less than one step of an 8-bit colour.)
-inline bool lamps_drawn(const Slot &s) { return s.lamp_direct >= 0.001f || (s.lamp_direct > 0 && s.lamp_show != 0); }
+inline bool lamps_drawn(const Slot &s) {
+    if (s.lamp_direct >= 0.001f || (s.lamp_direct > 0 && s.lamp_show != 0)) return true;
+    // (Lamp Intensity at 0: the lights that do not go by it are drawn still, a zone's own and effects')
+    for (uint32_t i = 0; s.lamp_direct > 0 && i < s.lamp_count && i < max_lamps; ++i)
+        if (s.lamp_peak[i] && s.lamp_peak[i] != peak_meters) return true;
+    return false;
+}
 
 inline uint64_t read64(const volatile LONG64 &v) { return uint64_t(InterlockedCompareExchange64(const_cast<volatile LONG64 *>(&v), 0, 0)); }
 inline void write64(volatile LONG64 &v, uint64_t value) { InterlockedExchange64(&v, LONG64(value)); }
