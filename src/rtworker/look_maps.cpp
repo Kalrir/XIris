@@ -45,10 +45,7 @@ HRESULT LookMaps::upload(UINT64 size, ComPtr<ID3D12Resource> &out, void **mapped
     return hr;
 }
 
-HRESULT LookMaps::open(ID3D12Device *device, LookScene &scene) {
-    close();
-    dev_ = device;
-    scene_ = &scene;
+HRESULT LookMaps::make_pipelines() {
     // b0: the cascade's rows and the part's two words; t0: a cut-out's texture; s0: linear, wrapped.
     D3D12_DESCRIPTOR_RANGE texture{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 0, 0, 0};
     D3D12_ROOT_PARAMETER params[2]{};
@@ -111,6 +108,14 @@ HRESULT LookMaps::open(ID3D12Device *device, LookScene &scene) {
         pd.PS = {kLookMaps_body_cut, sizeof kLookMaps_body_cut};
         hr = dev_->CreateGraphicsPipelineState(&pd, IID_PPV_ARGS(&body_));
     }
+    return hr;
+}
+
+HRESULT LookMaps::open(ID3D12Device *device, LookScene &scene) {
+    let_go();
+    dev_ = device;
+    scene_ = &scene;
+    HRESULT hr = body_ ? S_OK : make_pipelines();   // (the last of them: all made, or none, as a failure closes)
     // The maps (depth, readable as R32_FLOAT), their depth views and their views in the scene's heap.
     const D3D12_DESCRIPTOR_HEAP_DESC dsv{D3D12_DESCRIPTOR_HEAP_TYPE_DSV, kCascades, D3D12_DESCRIPTOR_HEAP_FLAG_NONE, 0};
     if (SUCCEEDED(hr))
@@ -170,15 +175,20 @@ HRESULT LookMaps::open(ID3D12Device *device, LookScene &scene) {
 }
 
 void LookMaps::close() {
-    // The helper waits for its queue before it closes this (look_role.cpp), so nothing here is still in use.
-    if (scene_ && views_.first != UINT32_MAX)
-        scene_->give_back(views_);
-    views_ = {};
-    scene_ = nullptr;
+    let_go();
     root_.Reset();
     solid_.Reset();
     card_.Reset();
     body_.Reset();
+    dev_.Reset();
+}
+
+void LookMaps::let_go() {
+    // The helper waits for its queue before it lets this go (look_role.cpp), so nothing here is still in use.
+    if (scene_ && views_.first != UINT32_MAX)
+        scene_->give_back(views_);
+    views_ = {};
+    scene_ = nullptr;
     for (auto &m : maps_)
         m.Reset();
     dsv_.Reset();
@@ -195,7 +205,6 @@ void LookMaps::close() {
     old_pools_.clear();
     serial_ = failed_serial_ = 0;
     pool_size_ = 0;
-    dev_.Reset();
 }
 
 // The bodies pool `slot` names, opened the first time its serial comes (as LookBodies does); null: none to draw.

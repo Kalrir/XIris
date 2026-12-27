@@ -421,8 +421,9 @@ struct Trips {
     float nr_keep = 0.5f;                      // ... how much of our own broad light is kept
     size_t ngx_left = 0;                  // of ngx_changed, those in the left half of the picture
     size_t bright_in = 0, bright_out = 0; // (wide) pixels above white in the picture, and of them those still above it after
-    // Frame generation's `index`th made frame as it is now (all frames done): its mean colour, 0 to 765 a pixel.
-    bool read_between(double &mean, unsigned index = 0) {
+    // Frame generation's `index`th made frame as it is now (all frames done): its mean colour, 0 to 765 a pixel
+    // (and its pixels, `pixels`).
+    bool read_between(double &mean, unsigned index = 0, std::vector<uint8_t> *pixels = nullptr) {
         ID3D12Resource *made = tex.made(index);
         if (!made)
             return false;
@@ -446,6 +447,11 @@ struct Trips {
         for (uint32_t y = 0; y < rheight; ++y)
             for (uint32_t x = 0; x < rwidth; ++x)
                 sum += double(p[y * rpitch + x * 4]) + p[y * rpitch + x * 4 + 1] + p[y * rpitch + x * 4 + 2];
+        if (pixels) {
+            pixels->clear();
+            for (uint32_t y = 0; y < rheight; ++y)
+                pixels->insert(pixels->end(), p + y * rpitch, p + y * rpitch + rwidth * 4);
+        }
         d->Unmap(0, &none);
         mean = sum / (double(rwidth) * rheight);
         return true;
@@ -477,6 +483,53 @@ struct Trips {
     }
 };
 
+// Four frames in the mark mode, where the upscaler writes a picture of its own (made at the first of them) and the final
+// pass copies it with the corner: every one upscaled, and the picture still the input.
+bool marked_frames(Trips &trips) {
+    const size_t before = trips.ngx_changed;
+    bool ok = trips.drain();
+    trips.sr = 1;
+    for (uint32_t f = 21; f <= 24 && ok; ++f)
+        ok = trips.frame(f, look::ModeMark);
+    return trips.drain() && ok && trips.ngx_changed > before;
+}
+
+// Frame generation after hand-offs without a made frame (a check view shown for a moment): the next made frame starts
+// afresh, as the first one ever does, and is not made between the picture from before the gap and the new one. The same
+// picture's made frame three times: the first of all, straight after another picture, and after a gap.
+void between_gap_test(Trips &trips, uint32_t before, const char *name) {
+    const auto made = [&](std::initializer_list<uint32_t> with, std::initializer_list<uint32_t> without, std::vector<uint8_t> &pixels) {
+        bool ok = true;
+        trips.between = 1;
+        for (uint32_t f : with)
+            ok = trips.frame(f, look::ModeCopy) && ok;
+        trips.between = 0;
+        for (uint32_t f : without)
+            ok = trips.frame(f, look::ModeCopy) && ok;
+        trips.between = 1;
+        ok = trips.frame(40, look::ModeCopy) && ok;
+        double mean = 0;
+        return trips.drain() && ok && trips.read_between(mean, 0, &pixels);
+    };
+    const auto apart = [](const std::vector<uint8_t> &a, const std::vector<uint8_t> &b) {   // the mean difference, 0 to 765 a pixel
+        double sum = 0;
+        for (size_t i = 0; i < a.size() && a.size() == b.size(); ++i)
+            sum += i % 4 == 3 ? 0 : std::abs(int(a[i]) - int(b[i]));
+        return a.empty() || a.size() != b.size() ? 1e9 : sum / (double(a.size()) / 4);
+    };
+    std::vector<uint8_t> first, carried, gap;
+    // (pictures without it between: the feature let go and made anew)
+    const bool ran = trips.generation(640, 360) && trips.generation(640, 360, 0, 0, 0, before) && made({}, {}, first) &&
+                     made({33}, {}, carried) && made({33}, {34, 35}, gap);
+    check(ran, (std::string(name) + ": frames with and without a made one, each result the exact copy").c_str());
+    if (!ran)
+        return;
+    const double follows = apart(carried, first), after = apart(gap, first);
+    printf("%s: the made frame after another picture is %.1f of 765 a pixel from the first of all, after a gap %.1f\n", name, follows, after);
+    if (follows > 3)   // (else this maker's two are alike, and tell nothing)
+        check(after < 0.5 * follows, (std::string(name) + ": after a gap it starts afresh").c_str());
+}
+
 bool wait_ready(LookLink &link, double limit_ms) {
     const double t0 = now_ms();
     while (link.state() == LookLink::Starting && now_ms() - t0 < limit_ms) {
@@ -498,6 +551,29 @@ bool fsr_beside_helper() {
         if (GetFileAttributesW((dir + file).c_str()) == INVALID_FILE_ATTRIBUTES)
             return false;
     return true;
+}
+// The helper's log beside the helper under test: its end now, and whether a text came after `from`.
+std::wstring helper_log_path() { return g_exe.substr(0, g_exe.find_last_of(L"\\/") + 1) + L"xiris-helper.log"; }
+long helper_log_end() {
+    long end = 0;
+    if (FILE *f = _wfsopen(helper_log_path().c_str(), L"rb", _SH_DENYNO)) {
+        if (!std::fseek(f, 0, SEEK_END))
+            end = std::ftell(f);
+        std::fclose(f);
+    }
+    return end;
+}
+bool helper_said(long from, const char *line) {
+    std::string text;
+    if (FILE *f = _wfsopen(helper_log_path().c_str(), L"rb", _SH_DENYNO)) {
+        if (!std::fseek(f, from, SEEK_SET)) {
+            char part[4096];
+            for (size_t n; (n = std::fread(part, 1, sizeof part, f)) > 0;)
+                text.append(part, n);
+        }
+        std::fclose(f);
+    }
+    return text.find(line) != std::string::npos;
 }
 // --golden-write <folder> / --golden <folder>: each picture of the reference set (tests 12 to 16's sun frames drawn as
 // the picture, test 27's whole look) written there by name, or compared byte for byte with what an earlier build wrote
@@ -1175,7 +1251,10 @@ void lazy_structures_test(Gpu &gpu) {
     LookLink link;
     link.test_first_run(60000);
     gpu.link = &link;
+    SetEnvironmentVariableW(L"XI12_MAPS_KEEP_MS", L"0");   // (the shadow maps let go as soon as a job is done, not after 30 s)
     check(link.start(gpu.dev.Get(), gpu.fence.Get(), g_exe, g_debug, L"") && wait_ready(link, 15000), "maps to rays: helper Ready");
+    SetEnvironmentVariableW(L"XI12_MAPS_KEEP_MS", nullptr);
+    const long log_from = helper_log_end();
     long state = 0;
     unsigned result = 0, casters = 0, assets = 0;
     for (const double t0 = now_ms(); now_ms() - t0 < 5000 && !state; Sleep(5)) {
@@ -1256,7 +1335,12 @@ void lazy_structures_test(Gpu &gpu) {
                 return sender.frame(frame, {placed(1, pose)}, 0, maps) &&
                        sun_frame(gpu, link, t, true, px, 1.f, frame, kToLight, kShift, 0, {}, 0, false, 0, 1.f / 16777216.f, false, maps);
             };
-            check(drawn(2, 0, true) && drawn(3, 1, true) && send(2) && drawn(4, 1, true) && !read(scene->structures_built) &&
+            const bool mapped = drawn(2, 0, true);
+            const std::vector<uint8_t> first = px;
+            for (const double t0 = now_ms(); mapped && now_ms() - t0 < 5000 && !helper_said(log_from, "the shadow maps let go"); Sleep(20))
+                link.poll();
+            check(mapped && helper_said(log_from, "the shadow maps let go"), "maps to rays: shadow maps nobody asks for are let go");
+            check(mapped && drawn(3, 1, true) && send(2) && drawn(4, 1, true) && !read(scene->structures_built) &&
                       !read(scene->tlas_built),
                   "maps to rays: hand-offs with shadow maps, and a shape that comes meanwhile, make none either");
             // Over to rays: the shape the frame names gets its structures in the pass that reads the frame, so the first
@@ -1272,6 +1356,11 @@ void lazy_structures_test(Gpu &gpu) {
             check(drawn(7, 0, true) && drawn(8, 0, true) && drawn(9, 1, false) && !sun_wrong(px, kPoseShift, 150) &&
                       read(scene->structures_built) == 2 && !read(scene->asset_failures),
                   "maps to rays: there and back again, nothing made twice");
+            size_t dark = 0;
+            for (size_t i = 0; i < first.size(); i += 4)
+                dark += first[i] < 175;
+            // (the scene keeps the casters for the maps from the frame after the first hand-off that asks again)
+            check(drawn(10, 0, true) && drawn(11, 0, true) && dark > 0 && px == first, "maps to rays: the maps let go and made again give the same picture");
         }
         gpu.wait(gpu.value);
     }
@@ -2762,8 +2851,7 @@ void sun_test(Gpu &gpu) {
             }
             ++view_frame;
         }
-        // The rule's line in the helper's log, once a second while it is on: its last line, once one names the gate of 2
-        // units (a line written just after the ridge's pass at 0.25 names that gate).
+        // The rule's line in the helper's log: the first after its first pass (at the gate of 2 units), then one a minute.
         std::string line;
         for (const double t0 = now_ms(); now_ms() - t0 < 3000 && line.find("gate 2.00 units") == std::string::npos; Sleep(100)) {
             link.poll();
@@ -2776,10 +2864,11 @@ void sun_test(Gpu &gpu) {
                 }
                 std::fclose(f);
             }
-            const size_t at = text.rfind("sun turned: hand-off");
+            const size_t gate = text.find("gate 2.00 units");
+            const size_t at = gate == std::string::npos ? gate : text.rfind("sun turned: hand-off", gate);
             line = at == std::string::npos ? std::string() : text.substr(at, text.find('\n', at) - at);
         }
-        printf("sun turned: the helper's last line: %s\n", line.empty() ? "(none)" : line.c_str());
+        printf("sun turned: the helper's line: %s\n", line.empty() ? "(none)" : line.c_str());
         check(!line.empty() && line.find("taken into a shadow") != std::string::npos && line.find("gate 2.00 units") != std::string::npos,
               "sun turned: the helper logs what the rule changed");
         g_golden.swap(golden);
@@ -4260,7 +4349,10 @@ void whole_look_test(Gpu &gpu) {
             return;
         const LookOn &still = all;
         bool fine = true;
-        uint64_t bright[2] = {};
+        uint64_t bright[2] = {}, builds = 0, builds_before = 0, body_rays = 0;
+        double build_ms = 0, build_most = 0;
+        unsigned bodies = 0, triangles = 0;
+        link.body_stats(builds_before, build_ms, build_most, body_rays, bodies, triangles);
         for (unsigned f = 0; f < 8; ++f) {
             halton_shift(f, shift);
             upload(d, shift, 1.f);
@@ -4286,6 +4378,10 @@ void whole_look_test(Gpu &gpu) {
                bright[0] ? 100.0 * (double(bright[1]) / double(bright[0]) - 1) : 0.0);
         check(fine && bright[1] > bright[0] + bright[0] / 20,
               (std::string(name) + ": path tracing ran in every frame (the effect laid over its light)").c_str());
+        for (const double t0 = now_ms(); link.body_stats(builds, build_ms, build_most, body_rays, bodies, triangles),
+                                         builds < builds_before + 8 && now_ms() - t0 < 2000;)
+            Sleep(10);   // (the helper collects them between its passes)
+        check(builds >= builds_before + 8, (std::string(name) + ": the body's build counted in every job").c_str());
     };
     // Path tracing that cannot start: without --nvidia the helper runs as without Ray Reconstruction's DLL (XI12_NO_RR=1;
     // NVIDIA's driver can hold a copy of its own). It says so, and the renderer reads it (it went unread: the panel said
@@ -4329,7 +4425,52 @@ void whole_look_test(Gpu &gpu) {
             lit_again = job(d, slot_of(all, 2, shift, d.generation, 0, false)) && lit_again;
         const uint32_t since = link.bounce_ready();
         check(lit_again && since && int32_t(since - first) >= 0, "meters again: lit after sixteen jobs on the new pictures");
+        // Lamp Intensity at 0 % (look_lamp_direct's 0.0001: the game's lamp light stays out): the picture without our lamps,
+        // within one step of its 8 bits. (Contact shading off: it reads the lamp surface wherever the dial is above 0.)
+        LookOn plain = all;
+        plain.ao = plain.shafts = plain.lamps = false;
+        std::vector<uint8_t> without[2];
+        bool ran = job(d, slot_of(plain, 2, shift, d.generation, 0, false));
+        without[0] = out[0], without[1] = out[1];
+        const auto at_nothing = [&](bool balls) {
+            plain.balls = balls;
+            look::Slot s = slot_of(plain, 2, shift, d.generation, 0, false);
+            s.lamp_direct = s.right.lamp_direct = 1e-4f;
+            return job(d, s);
+        };
+        const auto most_apart = [&] {
+            int most = 0;
+            for (unsigned e = 0; e < 2; ++e)
+                for (size_t i = 0; i < out[e].size() && out[e].size() == without[e].size(); ++i)
+                    most = (std::max)(most, std::abs(int(out[e][i]) - int(without[e][i])));
+            return most;
+        };
+        ran = ran && at_nothing(false);
+        const int nothing = most_apart();
+        ran = ran && at_nothing(true);
+        const int balls = most_apart();
+        printf("lamps at 0 %%: %d of 255 at most from the picture without them; with the lamps' check on %d\n", nothing, balls);
+        check(ran && nothing <= 1, "lamps at 0 %: the picture without them");
+        check(ran && balls > 1, "lamps at 0 %: their check still draws them");
     }
+    // The headset's two pictures upscaled, then one flat picture: the right eye's upscaler is let go.
+    const auto one_eye = [&](const char *name, uint32_t upscaler) {
+        LookLink::Textures d;
+        const long from = helper_log_end();
+        check(generation(look::SrDlaa, d, upscaler == look::UpscalerFsr ? look::GenerationFsr : 0u),
+              (std::string(name) + ": two eyes' pictures acknowledged").c_str());
+        gpu.wait(gpu.value);
+        Trips flat(gpu, link);
+        flat.upscaler = upscaler;
+        check(flat.generation(320, 180, look::SrDlaa) && helper_said(from, "pictures: the right eye's"),
+              (std::string(name) + ": one flat picture after them, the right eye's upscaler let go").c_str());
+        check(flat.frame(1, look::ModeCopy) && flat.drain(), (std::string(name) + ": a round trip after it").c_str());
+        gpu.wait(gpu.value);
+    };
+    if (!g_nvidia_dir.empty())
+        one_eye("one eye, dlss", look::UpscalerDlss);
+    if (fsr_beside_helper())
+        one_eye("one eye, fsr", look::UpscalerFsr);
     gpu.wait(gpu.value);
     link.poll();
     link.stop();
@@ -4705,6 +4846,32 @@ int wmain(int argc, wchar_t **argv) {
         check(link.state() == LookLink::Dead && std::strstr(link.why(), "no answer"), "soon after a first run: stopped, and why");
         trips.frame_value[2 % kRing] = 0;
     }
+    // ... and one that stops in the hand-off before a first run: our queue waits for that one, so the first run's minute is
+    // not its limit.
+    link.poll();
+    check(link.rearm(), "before a first run: re-arm");
+    check(link.start(gpu.dev.Get(), gpu.fence.Get(), g_exe, g_debug) && wait_ready(link, 15000), "before a first run: helper Ready");
+    {
+        Trips trips(gpu, link);
+        check(trips.generation(96, 64) && trips.frame(1, look::ModeCopy) && trips.drain(), "before a first run: round trip");
+        link.test_first_run(100);
+        link.test_hold(true);
+        Sleep(50);
+        check(trips.frame(2, look::ModeCopy), "before a first run: an ordinary hand-off queued");
+        look::Slot slot{};
+        slot.mode = look::ModeCopy, slot.generation = trips.tex.generation;
+        slot.render_width = trips.width, slot.render_height = trips.height;
+        slot.lamp_direct = 1;
+        check(!link.hand_off(gpu.queue.Get(), slot, gpu.value + 1) && link.in_first_run(), "before a first run: a new part's hand-off after it");
+        const double t0 = now_ms();
+        gpu.wait(gpu.value);
+        const double rescue = now_ms() - t0;
+        printf("stalled before a first run: queue ran on after %.0f ms\n", rescue);
+        check(rescue >= 4900 && rescue < 7500, "before a first run: rescued after about five seconds, not a minute");
+        check(link.state() == LookLink::Dead && std::strstr(link.why(), "soon after a first run"), "before a first run: stopped, and why");
+        trips.frame_value[2 % kRing] = 0;
+        link.test_first_run(60000);
+    }
 
     // 7. A stand-in that never opens the fences: the link's own CPU signal releases the queue.
     link.poll();
@@ -4882,6 +5049,7 @@ int wmain(int argc, wchar_t **argv) {
         check(state == look::PartReady, "dlss: still in use");
         printf("dlss: %zu pixel changes, the largest mean change %.1f of 765 a pixel\n", trips.ngx_changed, trips.ngx_mean_max);
         check(trips.ngx_changed > 0, "dlss: it wrote every frame, and the picture is still the input");
+        check(marked_frames(trips), "dlss: four frames in the mark mode");
         // Performance, the picture at 320 x 180 rebuilt at 640 x 360.
         check(trips.generation(320, 180, look::SrPerformance, 640, 360), "dlss performance: pictures acknowledged");
         link.sr_status(state, result);
@@ -4964,6 +5132,10 @@ int wmain(int argc, wchar_t **argv) {
         check(sun == look::PartReady && link.sun_features(), "first use: the sun opened before its pictures were acknowledged");
         if (link.sun_features() & look::SunRays) {
             check(link.make_bounce() && link.bounce_light() && link.bounce_reach(), "first use: the link made bounce light's pictures");
+            check(trips.generation(320, 180, 0, 0, 0, look::GenerationBounce | look::GenerationMirrors),
+                  "first use: pictures for bounce light and ray tracing's reflections acknowledged");
+            check(said("mirrors: its program") && said("start: our own grain remover") && !said("traced: its program"),
+                  "first use: reflections made their own programs, and not path tracing's");
             t0 = now_ms();
             check(trips.generation(320, 180, 0, 0, 0, look::GenerationBounce | look::GenerationViews | 2),
                   "first use: pictures for bounce light, its views and path tracing acknowledged");
@@ -5133,6 +5305,7 @@ int wmain(int argc, wchar_t **argv) {
             }
             check(trips.read_skip(skip) && skip[1] == 0, "fg 4x: the skip buffer says every evaluate ran");
         }
+        between_gap_test(trips, look::GenerationBetween, "fg gap");
         gpu.wait(gpu.value);
         link.poll();
         link.stop();
@@ -5161,6 +5334,7 @@ int wmain(int argc, wchar_t **argv) {
         check(state == look::PartReady, "fsr: still in use");
         printf("fsr: %zu pixel changes, the largest mean change %.1f of 765 a pixel\n", trips.ngx_changed, trips.ngx_mean_max);
         check(trips.ngx_changed > 0, "fsr: it wrote every frame, and the picture is still the input");
+        check(marked_frames(trips), "fsr: four frames in the mark mode");
         check(trips.generation(320, 180, look::SrPerformance, 640, 360), "fsr performance: pictures acknowledged");
         link.sr_status(state, result);
         check(state == look::PartReady, "fsr performance: made");
@@ -5209,6 +5383,7 @@ int wmain(int argc, wchar_t **argv) {
         printf("fsr fg: the made frame's mean %.1f of 765 a pixel\n", mean);
         uint32_t skip[2]{9, 9};
         check(trips.read_skip(skip) && skip[0] == 0 && skip[1] == 0, "fsr fg: the skip buffer says the evaluate ran, and nothing withheld");
+        between_gap_test(trips, look::GenerationBetween | look::GenerationBetweenFsr, "fsr fg gap");
         gpu.wait(gpu.value);
         link.poll();
         link.stop();
