@@ -243,6 +243,22 @@ cbuffer VSCommon : register(b3) {
 		return d3dcompile_ != nullptr;
 	}
 
+	void Pipeline::shutdown()
+	{
+		for (auto &p : psos_)
+			if (p.second) p.second->Release();
+		psos_.clear();
+		for (auto &b : blobs_)
+			if (b.second) b.second->Release();
+		blobs_.clear();
+		disk_.clear();
+		dxc_.Reset();
+		stream_device_.Reset();
+		if (pack_ != INVALID_HANDLE_VALUE)
+			CloseHandle(pack_);
+		pack_ = INVALID_HANDLE_VALUE;
+	}
+
 	bool Pipeline::init_stereo()
 	{
 		D3D12_FEATURE_DATA_D3D12_OPTIONS3 options = {};

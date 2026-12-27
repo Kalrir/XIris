@@ -92,6 +92,12 @@ void FramePresenter::release() {
     for (HANDLE *h : {&fence_event_, &slot_event_, &game_event_, &timer_}) { if (*h) CloseHandle(*h); *h = nullptr; }
 }
 
+void FramePresenter::shutdown() {
+    stop();
+    if (views_) views_->Release();
+    views_ = nullptr;
+}
+
 bool FramePresenter::vsync() const { return renderer_ && (renderer_->sync_interval != 0 || vblank_); }
 
 unsigned FramePresenter::next() {
