@@ -874,7 +874,7 @@ int main(int argc,char **argv) {
         CHECK(ledger.candidates==3 && ledger.pose_unavailable==1 && ledger.suppressed==2 && ledger.pose_failed==1);
     }
     OwnedActorAnimation owned_animation;
-    CHECK(!owned_animation.evaluate(1));
+    CHECK(!owned_animation.evaluate());
     std::vector<float> original_pose;
     {
         std::vector<uint8_t> manager(0x40010), actor(0xa00), model(0xc0), rig(0x34+30), clip(0x3a+84), node(0x40), vtable(0x3c), mask(1,128), palette(64);
@@ -940,7 +940,7 @@ int main(int argc,char **argv) {
         }
         CHECK(owned_animation.capture(addr(actor),addr(model),addr(manager),0x123456));
         float sentinel; memcpy(&sentinel,model.data()+0xbc,sizeof sentinel); CHECK(sentinel==-1.f);
-        auto pose=owned_animation.evaluate(1); CHECK(pose && pose->matrices.size()==16);
+        auto pose=owned_animation.evaluate(); CHECK(pose && pose->matrices.size()==16);
         put(node,0x28,1.f); put(clip,0x36,.5f);
         CHECK(owned_animation.capture(addr(actor),addr(model),addr(manager),0x123456));
         CHECK(!owned_animation.advance(-1.f) && !owned_animation.advance(21.f));
@@ -949,7 +949,7 @@ int main(int argc,char **argv) {
         for(unsigned tick=0;tick<16;++tick) CHECK(owned_animation.advance(.5f));
         CHECK(owned_animation.inputs().nodes[0].state.time==.125f);
         CHECK(owned_animation.inputs().state.position[0]==4.f);
-        CHECK(owned_animation.evaluate(1)->matrices==pose->matrices); // constant track, no predicted movement
+        CHECK(owned_animation.evaluate()->matrices==pose->matrices); // constant track, no predicted movement
         put(clip,0x36,0.f); put(node,0x28,0.f);
         original_pose=pose->matrices;
         SceneRegistry snapshots; auto &object=snapshots.touch(SceneFamily::Actor,777,42);
@@ -1054,23 +1054,23 @@ int main(int argc,char **argv) {
         snapshots.actor_pose_snapshot(addr(actor),addr(model),addr(manager),0x123456);
         CHECK(object.owned_pose_frame==12 && object.owned_pose->matrices!=retained->matrices);
         put(actor,0x678,4.f); put(clip,0x3a+48,2.f);
-        const auto retained_inputs=owned_animation.evaluate(1)->matrices;
+        const auto retained_inputs=owned_animation.evaluate()->matrices;
         put(model,0x1c,uint32_t(0));
         CHECK(!owned_animation.capture(addr(actor),addr(model),addr(manager),0x123456));
-        CHECK(owned_animation.evaluate(1)->matrices==retained_inputs);
+        CHECK(owned_animation.evaluate()->matrices==retained_inputs);
         put(model,0x1c,addr(mask));
         put(model,0xbc,.5f);
         CHECK(!owned_animation.capture(addr(actor),addr(model),addr(manager),0x123456));
-        CHECK(owned_animation.evaluate(1)->matrices==retained_inputs);
+        CHECK(owned_animation.evaluate()->matrices==retained_inputs);
         put(model,0xbc,0.f);
         put(manager,12,uint32_t(0));
         CHECK(!owned_animation.capture(addr(actor),addr(model),addr(manager),0x123456));
-        CHECK(owned_animation.evaluate(1)->matrices==retained_inputs);
+        CHECK(owned_animation.evaluate()->matrices==retained_inputs);
         CHECK(owned_animation.advance(.5f));
         std::vector<uint8_t> replacement_rig=rig; put(replacement_rig,0x34+18,17.f);
         put(manager,8,addr(replacement_rig));
         CHECK(!owned_animation.capture(addr(actor),addr(model),addr(manager),0x123456));
-        CHECK(owned_animation.evaluate(1)->matrices==retained_inputs);
+        CHECK(owned_animation.evaluate()->matrices==retained_inputs);
         put(manager,8,addr(rig)); put(manager,12,addr(clip));
         CHECK(owned_animation.capture(addr(actor),addr(model),addr(manager),0x123456));
 
@@ -1136,7 +1136,7 @@ int main(int argc,char **argv) {
         CHECK(scheduled.rejoin_count==1 && !scheduled.actorless_continuity && !scheduled.pose_cause);
         CHECK(scheduled.owned_pose_tick==scheduled.actor_ticks);
         { OwnedActorAnimation native; CHECK(native.capture(addr(actor),addr(model),addr(manager),0x123456));
-          CHECK(native.evaluate(addr(model))->matrices==scheduled.owned_pose->matrices); }
+          CHECK(native.evaluate()->matrices==scheduled.owned_pose->matrices); }
         ticks.resource_retired(addr(actor)); put(entity,0x40,uint32_t(0));
         ticks.actor_scene_begin(.5f); ticks.actor_scene_end();
         put(entity,0x40,addr(actor)); put(model,0xbc,.5f);
@@ -1163,7 +1163,7 @@ int main(int argc,char **argv) {
         CHECK(scheduled.actorless_ticks==kept_ticks && scheduled.owned_pose_tick==scheduled.actor_ticks && scheduled.actorless_continuity);
         CHECK(scheduled.owned_animation->inputs().nodes[0].state.time==.75f && scheduled.rejoin_count==kept_rejoins);
         { OwnedActorAnimation native; CHECK(native.capture(addr(actor),addr(model),addr(manager),0x123456));
-          CHECK(native.evaluate(addr(model))->matrices==scheduled.owned_pose->matrices); }
+          CHECK(native.evaluate()->matrices==scheduled.owned_pose->matrices); }
         // ...and when a capture in the wait is refused, our copy goes on from there on our clock.
         put(model,0xbc,.5f);
         ticks.actor_scene_begin(.5f); ticks.actor_tick(addr(actor),addr(model),addr(manager),0x123456); ticks.actor_scene_end();
@@ -1199,7 +1199,7 @@ int main(int argc,char **argv) {
           put(actor,0x82c,0.f); put(actor,0x830,0.f); put(actor,0x834,0.f);
           owned_placement_verified=verified; }
         { OwnedActorAnimation native; CHECK(native.capture(addr(actor),addr(model),addr(manager),0x123456));
-          CHECK(native.evaluate(addr(model))->matrices==scheduled.owned_pose->matrices); }
+          CHECK(native.evaluate()->matrices==scheduled.owned_pose->matrices); }
         CHECK(std::all_of(palette.begin(),palette.end(),[](uint8_t b){return b==0;}));
         // No memory left, at each allocation in turn that a character's first tick asks for: nothing is thrown out into the game's
         // call, no record is left without its parts, and with memory again our copy is whole.
@@ -1258,12 +1258,12 @@ int main(int argc,char **argv) {
         CHECK(before.capture(addr(actor),addr(model),addr(manager),0x123456));
         put(clip,0x3a+48,8.f);
         CHECK(after.capture(addr(actor),addr(model),addr(manager),0x123456));
-        const auto first_pose=before.evaluate(1), final_pose=after.evaluate(1);
+        const auto first_pose=before.evaluate(), final_pose=after.evaluate();
         CHECK(first_pose->matrices!=final_pose->matrices);
     }
-    const auto detached_pose=owned_animation.evaluate(1);
+    const auto detached_pose=owned_animation.evaluate();
     CHECK(detached_pose && detached_pose->matrices==original_pose);
-    owned_animation.clear(); CHECK(!owned_animation.evaluate(1));
+    owned_animation.clear(); CHECK(!owned_animation.evaluate());
     OwnedActorVertices vertices_copy;
     float original_position[3], original_normal[3], owned_position[3], owned_normal[3];
     float mirror_position[3], mirror_normal[3];
@@ -1769,8 +1769,8 @@ int main(int argc,char **argv) {
         const auto node = [](uint32_t layer, float weight, float amount, std::shared_ptr<const ClipData> c, float next = 0) {
             MotionInput m{}; m.state.layer = layer; m.state.weight = weight; m.state.amount = amount; m.state.next = next; m.clip = std::move(c); return m;
         };
-        AnimationData base; for (auto &s : base.state.scale) s = 1; base.state.bones = 3; base.mask.assign(3, 128);
-        const auto pose = [&](std::vector<MotionInput> nodes) { auto in = base; in.nodes = std::move(nodes); return animate(1, rig, in)->matrices; };
+        AnimationData base; for (auto &s : base.state.scale) s = 1; base.mask.assign(3, 128);
+        const auto pose = [&](std::vector<MotionInput> nodes) { auto in = base; in.nodes = std::move(nodes); return animate(rig, in)->matrices; };
         const auto same = [](const std::vector<float> &a, const std::vector<float> &b, double limit) {
             double d = 0; for (size_t i = 0; i < a.size(); ++i) d = (std::max)(d, double(std::abs(a[i] - b[i]))); return a.size() == b.size() && d < limit;
         };
@@ -1820,19 +1820,19 @@ int main(int argc,char **argv) {
         const auto put = [&](unsigned bone, unsigned at, float v) { memcpy(rig.bind.data() + bone * 30 + at, &v, 4); };
         for (unsigned b = 0; b < 3; ++b) { put(b, 14, 1); rig.bind[b * 30] = uint8_t(b ? b - 1 : 0); if (b) put(b, 22, 1); }
         AnimationData in; in.state = {}; for (auto &s : in.state.scale) s = 1;
-        in.state.bones = 3; in.mask.assign(3, 128);
+        in.mask.assign(3, 128);
         auto &look = in.look; look.active = true; look.weight = .6f; look.steps = 2;
         look.bone[0] = 1; look.bone[1] = 2; look.bone[2] = 2;
         const float offset4[3]{0, 0, .2f}; memcpy(look.offset[1], offset4, sizeof offset4);
         const float limits[3]{.6f, .4f, 1}; memcpy(look.limits[0], limits, sizeof limits); memcpy(look.limits[1], limits, sizeof limits);
         const float target[3]{2, 1.5f, 1}, eased[3]{0, 1, 3}; memcpy(look.target, target, 12); memcpy(look.eased, eased, 12);
         float stored[3]{};
-        const auto first = animate(1, rig, in, stored);
+        const auto first = animate(rig, in, stored);
         AnimationData still = in; still.look.active = false;
-        const auto plain = animate(1, rig, still);
+        const auto plain = animate(rig, still);
         AnimationData replay = in; memcpy(replay.look.eased, stored, 12); replay.look.steps = 0;
         float again[3]{};
-        const auto second = animate(1, rig, replay, again);
+        const auto second = animate(rig, replay, again);
         double turned = 0, replayed = 0, point = 0;
         for (size_t i = 0; i < first->matrices.size(); ++i) {
             turned = (std::max)(turned, double(std::abs(first->matrices[i] - plain->matrices[i])));
@@ -1845,10 +1845,10 @@ int main(int argc,char **argv) {
         const auto at = [&](unsigned bone, unsigned offset, float v) { memcpy(arm.bind.data() + bone * 30 + offset, &v, 4); };
         for (unsigned b = 0; b < 4; ++b) at(b, 14, 1);
         arm.bind[30] = 0; at(1, 22, 1); arm.bind[60] = 0; at(2, 18, 2); arm.bind[90] = 2; at(3, 22, .5f);
-        AnimationData hold; hold.state = {}; for (auto &s : hold.state.scale) s = 1; hold.state.bones = 4; hold.mask.assign(4, 128);
-        const auto loose = animate(2, arm, hold);
+        AnimationData hold; hold.state = {}; for (auto &s : hold.state.scale) s = 1; hold.mask.assign(4, 128);
+        const auto loose = animate(arm, hold);
         hold.carry[1] = {true, 1, 2};
-        const auto held = animate(2, arm, hold);
+        const auto held = animate(arm, hold);
         const auto position = [](const PoseData &p, unsigned b) { return std::array<float, 3>{p.matrices[b*16+12], p.matrices[b*16+13], p.matrices[b*16+14]}; };
         CHECK((position(*loose, 2) == std::array<float, 3>{2, 0, 0}) && (position(*loose, 3) == std::array<float, 3>{2, .5f, 0}));
         CHECK((position(*held, 2) == std::array<float, 3>{0, 1, 0}) && (position(*held, 3) == std::array<float, 3>{0, 1.5f, 0}));
@@ -1899,8 +1899,8 @@ int main(int argc,char **argv) {
         CHECK(animation_input::body_placement(a, body, true) == scripted);
         // The placement replaces the body-state root of the whole pose.
         RigData one{1, Bytes(30)}; float unit = 1; memcpy(one.bind.data() + 14, &unit, 4);
-        AnimationData in; in.state = body; in.state.bones = 1; in.mask.assign(1, 128); in.root = tilted;
-        const auto pose = animate(3, one, in);
+        AnimationData in; in.state = body; in.mask.assign(1, 128); in.root = tilted;
+        const auto pose = animate(one, in);
         CHECK(pose && std::equal(tilted.begin(), tilted.end(), pose->matrices.begin()));
     }
 #endif

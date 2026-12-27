@@ -265,7 +265,7 @@ struct LampBlock {
     uint32_t more[4];                   // x: every lamp as a ball (a check); y: the meters' dial (a float's bits); z: wide lamps;
                                         // w: a lamp's own body lit whichever way it faces
     uint32_t columns[4];                // x, y: the grid's columns across world x and z
-    float grid[4];                      // x, y: the grid's corner (world x, z); z: one over a column's width; w: that width
+    float grid[4];                      // x, y: the grid's corner (world x, z); z: one over a column's width; w: nothing
     float at[max_lamps][4];             // each: its point, w: its reach
     float colour[max_lamps][4];         // each: its colour times its power; w: its width (soft shadows)
     uint32_t kinds[max_lamps / 16];     // each lamp's kind, two bits a lamp
@@ -655,11 +655,9 @@ class Helper {
     // Ray Reconstruction (path tracing): the flat view's or the left eye's, and the right eye's (each its own history),
     // made when a job first asks for traced light.
     Rr rr_[2];
-    uint64_t rr_tried_[2]{};   // the generation each was last made (or failed to be made) for
     bool rr_missed_[2]{true, true};   // the last job did not run it: its history starts afresh at the next evaluate
     bool rr_straight_[2]{};           // its last picture went straight into the result (DLSS's own output does not hold it)
     void open_rr(const Generation &g, unsigned preset, unsigned view);
-    unsigned rr_tried_preset_[2]{};
     // Frame generation (the flat view), made when a generation asks for it (Generation::before's bit 8): NVIDIA's, or AMD's
     // (bit 13), the one in use in fg_in_ (null: none made yet).
     Fg fg_;
@@ -1196,9 +1194,9 @@ void Helper::nr_job(ID3D12GraphicsCommandList2 *list, Opened &g, const Slot &slo
 }
 #endif
 
-// Ray Reconstruction for a generation whose job asks for traced light: made (or made again for another size or mode) on
-// its own list, finished before any evaluate, the first time such a job comes (a pause of a moment, once). A failure
-// leaves today's light until the next generation (Control::traced_state tells the renderer).
+// Ray Reconstruction for a generation that asks for traced light: made (or made again for another size or mode) on its own
+// list as the generation is opened, once for each view (a pause of a moment). A failure leaves today's light until the
+// next generation (Control::traced_state tells the renderer).
 #ifdef XI12_NGX
 void Helper::open_rr(const Generation &g, unsigned preset, unsigned view) {
     Rr &rr = rr_[view & 1];
@@ -1209,10 +1207,6 @@ void Helper::open_rr(const Generation &g, unsigned preset, unsigned view) {
     if (rr.ready() && rr.mode() == g.dlss && rr.render_width() == g.render_width && rr.render_height() == g.render_height &&
         rr.output_width() == g.result_width && rr.output_height() == g.result_height && rr.preset() == preset)
         return;
-    if (rr_tried_[view & 1] == g.number && rr_tried_preset_[view & 1] == preset)
-        return;   // (it failed for these pictures: not again every frame)
-    rr_tried_[view & 1] = g.number;
-    rr_tried_preset_[view & 1] = preset;
     if (!ngx_up())
         return failed(ngx_.result());
     if (!rr.started() && !rr.start(ngx_)) {
@@ -2137,7 +2131,7 @@ bool Helper::sun_pass(ID3D12GraphicsCommandList2 *list, Opened &g, const Slot &s
     if (ao) {   // (gate.x, the turned faces' rule's, is the occlusion program's own here: the characters' normals)
         // (with our own lamps alone: reflections have the lamp surface written without them)
         const float turned = j.gate[0];
-        j.gate[0] = !(slot.ao_view & 2) && slot.lamp_direct > 0 && slot.lamp_marked != 0 && g.sun_lamps ? 1.f : 0.f;
+        j.gate[0] = slot.lamp_direct > 0 && slot.lamp_marked != 0 && g.sun_lamps ? 1.f : 0.f;
         sun_root(kAoTable);
         list->SetPipelineState(ao_pso_.Get());
         list->Dispatch(rays_x, rays_y, 1);
@@ -2522,7 +2516,7 @@ void Helper::open_traced() {
     if (!bounce_root_ ||
         FAILED(make_pipeline(dev_.Get(), bounce_root_.Get(), {kLookBounce_traced, sizeof kLookBounce_traced}, traced_pso_)))   // (it writes pictures of its own)
         traced_pso_.Reset();
-    // Path tracing's own grain remover: its constants (12 values) and one table (t0 to t8, u0 to u14). Its pictures
+    // Path tracing's own grain remover: its constants (8 values) and one table (t0 to t8, u0 to u14). Its pictures
     // are read back while written (a typed load of half floats), which every card with ray tracing does; a card that
     // says otherwise has no path tracing with FSR.
     D3D12_FEATURE_DATA_D3D12_OPTIONS options{};
@@ -2532,7 +2526,7 @@ void Helper::open_traced() {
     const D3D12_DESCRIPTOR_RANGE clean_table[2] = {{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 9, 0, 0, 0}, {D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 15, 0, 0, 9}};
     D3D12_ROOT_PARAMETER clean_params[2]{};
     clean_params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
-    clean_params[0].Constants.Num32BitValues = 12;
+    clean_params[0].Constants.Num32BitValues = 8;
     clean_params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
     clean_params[1].DescriptorTable = {2, clean_table};
     D3D12_ROOT_SIGNATURE_DESC clean_rd{};
@@ -2679,7 +2673,7 @@ uint32_t Helper::fill_lamps(const Slot &slot) {
                         b.index[first[z * nx + x]++] = uint16_t(i);
             }
         b.columns[0] = nx, b.columns[1] = nz;
-        b.grid[0] = x0, b.grid[1] = z0, b.grid[2] = 1.f / width, b.grid[3] = width;
+        b.grid[0] = x0, b.grid[1] = z0, b.grid[2] = 1.f / width;
     }   // (else, which the room makes impossible: no columns, only the wide lamps)
     ++lamp_fills_;
     // One line when the lamps' count moves by an eighth or more, at most one such line every 600 jobs (a camera moving
@@ -3269,13 +3263,13 @@ bool Helper::clean_pass(ID3D12GraphicsCommandList2 *list, Opened &g, const Slot 
         return false;
     const uint32_t w = g.desc.render_width, h = g.desc.render_height;
     struct {
-        float size[4], depth_map[4];
+        float size[2], depth_map[2];
         uint32_t step[4];
     } j{};
-    static_assert(sizeof j == 12 * 4, "look_clean.hlsl's Job");
-    j.size[0] = float(w), j.size[1] = float(h), j.size[2] = 1.f / float(w), j.size[3] = 1.f / float(h);
+    static_assert(sizeof j == 8 * 4, "look_clean.hlsl's Job");
+    j.size[0] = float(w), j.size[1] = float(h);
     const float *p = slot.projection;
-    j.depth_map[0] = p[14], j.depth_map[1] = p[11] * p[10], j.depth_map[2] = p[11];
+    j.depth_map[0] = p[14], j.depth_map[1] = p[11] * p[10];
     j.step[0] = uint32_t(g.clean_frames & 1);
     const uint32_t fresh = afresh || !g.clean_frames ? 1u : 0u;
     j.step[1] = fresh;
@@ -3370,13 +3364,13 @@ bool Helper::mirror_clean(ID3D12GraphicsCommandList2 *list, Opened &g, const Slo
         return false;
     const uint32_t w = g.desc.render_width, h = g.desc.render_height;
     struct {
-        float size[4], depth_map[4];
+        float size[2], depth_map[2];
         uint32_t step[4];
     } j{};
-    static_assert(sizeof j == 12 * 4, "look_clean.hlsl's Job");
-    j.size[0] = float(w), j.size[1] = float(h), j.size[2] = 1.f / float(w), j.size[3] = 1.f / float(h);
+    static_assert(sizeof j == 8 * 4, "look_clean.hlsl's Job");
+    j.size[0] = float(w), j.size[1] = float(h);
     const float *p = slot.projection;
-    j.depth_map[0] = p[14], j.depth_map[1] = p[11] * p[10], j.depth_map[2] = p[11];
+    j.depth_map[0] = p[14], j.depth_map[1] = p[11] * p[10];
     j.step[0] = uint32_t(g.clean_frames & 1);
     j.step[1] = afresh || !g.clean_frames ? 1u : 0u;
     ++g.clean_frames;
@@ -4614,11 +4608,18 @@ void Helper::time_poll() {
     for (size_t i = 0; i < count; ++i)
         time_copy_[i] = time_rows_[(time_count_ - count + i) % kTimeRows];
     time_written_ = false;
-    time_writer_ = std::thread([this] {
+    const auto write = [this] {
         if (time_dump())
             DeleteFileW(time_flag_.c_str());
         time_written_ = true;
-    });
+    };
+    try {
+        time_writer_ = std::thread(write);
+    } catch (const std::exception &) {   // (no thread to be had: written here, between two jobs)
+        if (log())
+            fprintf(log_, "times: no thread to write look-times.csv on: written in the pass\n"), fflush(log_);
+        write();
+    }
 }
 
 // look-times.csv from the writer's copy: every job kept, oldest first. Columns are only ever added at the end (readers

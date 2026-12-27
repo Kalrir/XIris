@@ -68,11 +68,6 @@ void MotionSink::begin(uint64_t f) {
 bool LookMotion::init(Renderer &r) {
     r_ = &r;
     D3D12_DESCRIPTOR_RANGE range{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 5, 0, 0, 0};
-    D3D12_STATIC_SAMPLER_DESC sampler{};
-    sampler.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
-    sampler.AddressU = sampler.AddressV = sampler.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
-    sampler.MaxLOD = D3D12_FLOAT32_MAX;
-    sampler.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
     D3D12_DESCRIPTOR_RANGE cut_range{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 5, 0, 0};
     D3D12_DESCRIPTOR_RANGE cut_sampler_range{D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER, 1, 1, 0, 0};
     D3D12_ROOT_PARAMETER params[5]{};
@@ -90,10 +85,10 @@ bool LookMotion::init(Renderer &r) {
         return SUCCEEDED(D3D12SerializeRootSignature(&desc, D3D_ROOT_SIGNATURE_VERSION_1, &blob, &error)) &&
                SUCCEEDED(r.dev->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&out)));
     };
-    const D3D12_ROOT_SIGNATURE_DESC graphics{5, params, 1, &sampler, D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT};
+    const D3D12_ROOT_SIGNATURE_DESC graphics{5, params, 0, nullptr, D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT};
     D3D12_ROOT_PARAMETER compute_params[3]{params[0], params[2], {}};
     compute_params[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;
-    const D3D12_ROOT_SIGNATURE_DESC compute{3, compute_params, 1, &sampler, D3D12_ROOT_SIGNATURE_FLAG_NONE};
+    const D3D12_ROOT_SIGNATURE_DESC compute{3, compute_params, 0, nullptr, D3D12_ROOT_SIGNATURE_FLAG_NONE};
     if (!root(graphics, root_) || !root(compute, stats_root_)) { log("native: motion root signatures failed"); return false; }
     D3D12_GRAPHICS_PIPELINE_STATE_DESC p{};
     p.pRootSignature = root_.Get();
@@ -243,7 +238,7 @@ bool LookMotion::hand_over() {
 }
 
 bool LookMotion::prepare(const MotionFrame &f, const std::vector<MotionDraw> &draws, const XMFLOAT4X4 &vp, const XMFLOAT4X4 &previous_vp,
-                         const D3D12_SAMPLER_DESC (&cut_samplers)[2]) {
+                         const D3D12_SAMPLER_DESC &cut_sampler) {
     // The descriptor tables first (a full table ring waits for the GPU), one per distinct cut-out texture.
     no_texture_ = r_->gpu_srv_table(&r_->null_srv_2d, 1);
     draw_textures_.assign(draws.size(), no_texture_);
@@ -255,11 +250,9 @@ bool LookMotion::prepare(const MotionFrame &f, const std::vector<MotionDraw> &dr
         if (draws[i].texture.ptr != last) { last = draws[i].texture.ptr; last_table = r_->gpu_srv_table(&draws[i].texture, 1); }
         draw_textures_[i] = last_table;
     }
-    cut_samplers_[0] = cut_samplers_[1] = {};
-    // (the first again: where the second has filled the sampler heap, it starts over and the first one's place is another's)
-    if (cuts) for (const int c : {0, 1, 0}) cut_samplers_[c] = r_->gpu_sampler_table(&cut_samplers[c], 1);
+    if (cuts) cut_sampler_ = r_->gpu_sampler_table(&cut_sampler, 1);
     else { D3D12_SAMPLER_DESC plain{}; plain.Filter = D3D12_FILTER_MIN_MAG_MIP_POINT; plain.AddressU = plain.AddressV = plain.AddressW = D3D12_TEXTURE_ADDRESS_MODE_WRAP;
-           plain.MaxLOD = D3D12_FLOAT32_MAX; cut_samplers_[0] = cut_samplers_[1] = r_->gpu_sampler_table(&plain, 1); }
+           plain.MaxLOD = D3D12_FLOAT32_MAX; cut_sampler_ = r_->gpu_sampler_table(&plain, 1); }
     size_t blocks = 0;
     for (size_t i = 0; i < draws.size(); ++i) blocks += !i || !same_constants(draws[i], draws[i - 1]);
     const auto up = r_->upload(256 * (2 + blocks), 256);   // the frame, a block of zeros (no attributes), the draws
@@ -312,13 +305,13 @@ size_t LookMotion::replay(const std::vector<MotionDraw> &draws) {
     auto *l = r_->list;
     l->SetPipelineState(replay_pso_.Get());
     D3D12_GPU_VIRTUAL_ADDRESS bound = 0;
-    D3D12_GPU_DESCRIPTOR_HANDLE texture{}, sampler{};
+    D3D12_GPU_DESCRIPTOR_HANDLE texture{};
+    if (!draws.empty()) l->SetGraphicsRootDescriptorTable(4, cut_sampler_);
     D3D_PRIMITIVE_TOPOLOGY topology = D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
     for (size_t i = 0; i < draws.size(); ++i) {
         const auto &d = draws[i];
         if (draw_constants_[i] != bound) { bound = draw_constants_[i]; l->SetGraphicsRootConstantBufferView(1, bound); }
         if (draw_textures_[i].ptr != texture.ptr) { texture = draw_textures_[i]; l->SetGraphicsRootDescriptorTable(3, texture); }
-        if (cut_samplers_[d.clamp ? 1 : 0].ptr != sampler.ptr) { sampler = cut_samplers_[d.clamp ? 1 : 0]; l->SetGraphicsRootDescriptorTable(4, sampler); }
         if (d.topology != topology) { topology = d.topology; l->IASetPrimitiveTopology(topology); }
         const D3D12_VERTEX_BUFFER_VIEW streams[3]{d.current, d.previous, d.attributes.BufferLocation ? d.attributes : no_attributes_};
         l->IASetVertexBuffers(0, 3, streams);
@@ -382,7 +375,7 @@ bool LookMotion::rings(const std::vector<MotionDraw> &draws, const XMFLOAT4X4 &v
     const D3D12_CPU_DESCRIPTOR_HANDLE table[5]{depth, r_->null_srv_2d, r_->null_srv_2d, r_->null_srv_2d, r_->null_srv_2d};
     bind(up.gpu, table, w, h);
     l->SetGraphicsRootDescriptorTable(3, no_texture_);
-    l->SetGraphicsRootDescriptorTable(4, cut_samplers_[0]);
+    l->SetGraphicsRootDescriptorTable(4, cut_sampler_);
     l->SetPipelineState(rings_pso_.Get());
     D3D_PRIMITIVE_TOPOLOGY topology = D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
     D3D12_GPU_VIRTUAL_ADDRESS bound = 0;

@@ -55,8 +55,8 @@ RWTexture2D<float> regen_depth : register(u13);  // (AMD's Ray Regeneration only
 // look_bounce.hlsl wrote it; the mirror light's last smoothing step leaves its result here (rgb) for `finish`.
 RWTexture2D<float4> mirror : register(u14);
 struct Job {
-    float4 size;        // width, height, 1/width, 1/height
-    float4 depth_map;   // P._43, P._34*P._33 (the view distance from the stored depth)
+    float2 size;        // width, height
+    float2 depth_map;   // P._43, P._34*P._33 (the view distance from the stored depth)
     uint4 step;         // x: this frame's history (0, 1); y: 1 no history (start afresh); z: the smoothing's spacing;
                         // w: bit 1 the game's effects laid over, bits 2 and 3
                         // which `smoothed` is read and written, bit 4 the mirror light (`finish`: the two lights apart),

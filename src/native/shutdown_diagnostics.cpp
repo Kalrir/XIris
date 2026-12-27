@@ -1,3 +1,6 @@
+#ifndef XI12_SCENE_DEBUG
+#error "writes memory dumps: only for the inspection build (src/d3d8/CMakeLists.txt)"
+#endif
 #include "shutdown_diagnostics.hpp"
 #include <windows.h>
 #include <dbghelp.h>

@@ -34,7 +34,6 @@ set(D3D8TO9_SOURCE
   ../native/rt_assets.cpp
   ../native/rt_pack.cpp
   ../native/crash_record.cpp
-  ../native/shutdown_diagnostics.cpp
   ../native/resources.cpp
   ../native/pipeline.cpp
   ../native/vr/stereo.cpp
@@ -173,7 +172,8 @@ target_link_libraries(d3d8to9 d3d12 dxgi d3dcompiler psapi dxguid version winhtt
 option(XI12_SCENE_DEBUG "Build M1 registry inspection and detached flat camera" OFF)
 if(XI12_SCENE_DEBUG)
   target_compile_definitions(d3d8to9 PRIVATE XI12_SCENE_DEBUG)
-  target_sources(d3d8to9 PRIVATE ../native/scene_debug_view.cpp)
+  # (shutdown_diagnostics.cpp writes a memory dump, which can hold a login: never in the build players get)
+  target_sources(d3d8to9 PRIVATE ../native/scene_debug_view.cpp ../native/shutdown_diagnostics.cpp)
   add_executable(m1-scene-registry-tests ../../tests/scene-registry-test.cpp
     ../native/scene_registry.cpp ../native/scene_view_query.cpp ../native/scenery_assets.cpp ../native/lamps.cpp ../native/world_casters.cpp ../native/client_discovery.cpp ../front/game.cpp
     ../native/actor_view_fade.cpp ../native/owned_actor_animation.cpp ../native/owned_actor_assets.cpp ../native/owned_actor_deformation.cpp ../native/cpu_deform.cpp ../scene/recipes.cpp ../scene/animation.cpp ../scene/cloth.cpp)

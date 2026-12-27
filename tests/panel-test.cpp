@@ -101,8 +101,8 @@ static std::vector<xi12::panel::Row> every(const xi12::panel::Values &v) {
     for (auto &page : xi12::panel::all_rows(v)) for (auto &r : page) list.push_back(std::move(r));
     return list;
 }
-static ImDrawData *frame() {
-    ImDrawData *d = xi12::panel::frame(1920, 1080);
+static ImDrawData *frame(unsigned width = 1920, unsigned height = 1080) {
+    ImDrawData *d = xi12::panel::frame(width, height);
     if (d && d->Textures)   // (the device's part: made, or let go)
         for (ImTextureData *t : *d->Textures) {
             if (t->Status == ImTextureStatus_WantCreate || t->Status == ImTextureStatus_WantUpdates) { t->SetTexID(1); t->SetStatus(ImTextureStatus_OK); }
@@ -872,6 +872,42 @@ int main() {
         ImGui::SetWindowSize("###xiris_panel", ImVec2(560, 600));
         frame(), frame(), frame();
         CHECK(left && right && left->Pos.x == right->Pos.x && left->Pos.y > right->Pos.y);
+        // The whole panel stays in the game's window: a corner or an edge dragged past it stops there, one left partly
+        // outside (as a saved one can be) or larger than a smaller game window is brought in.
+        const auto inside = [](float w, float h) {
+            const ImGuiWindow *p = ImGui::FindWindowByName("###xiris_panel");
+            return p->Pos.x >= 0 && p->Pos.y >= 0 && p->Pos.x + p->Size.x <= w && p->Pos.y + p->Size.y <= h;
+        };
+        const auto drag = [](ImVec2 from, ImVec2 to) {   // (the panel takes the real pointer away each frame: a button's change after ours keeps that for the next)
+            ImGuiIO &io = ImGui::GetIO();
+            io.AddMousePosEvent(from.x, from.y), io.AddMouseButtonEvent(0, true), frame();
+            io.AddMousePosEvent(to.x, to.y), io.AddMouseButtonEvent(2, true), frame();
+            const ImGuiWindow *p = ImGui::FindWindowByName("###xiris_panel");
+            const ImRect held(p->Pos, ImVec2(p->Pos.x + p->Size.x, p->Pos.y + p->Size.y));
+            io.AddMouseButtonEvent(0, false), io.AddMouseButtonEvent(2, false);
+            for (int i = 0; i < 6; ++i) frame();
+            return held;
+        };
+        const auto place = [](ImVec2 at, ImVec2 size) {
+            ImGui::SetWindowPos("###xiris_panel", at), ImGui::SetWindowSize("###xiris_panel", size);
+            frame(), frame();
+        };
+        place(ImVec2(600, 200), ImVec2(1000, 700));
+        ImRect held = drag(ImVec2(1597, 897), ImVec2(2700, 1500));   // the lower right corner
+        CHECK(held.Min.x == 600 && held.Min.y == 200 && held.Max.x == 1920 && held.Max.y == 1080);
+        place(ImVec2(600, 200), ImVec2(1000, 700));
+        held = drag(ImVec2(603, 897), ImVec2(-500, 1500));   // the lower left one
+        CHECK(held.Min.x == 0 && held.Min.y == 200 && held.Max.x == 1600 && held.Max.y == 1080);
+        place(ImVec2(600, 200), ImVec2(1000, 700));
+        held = drag(ImVec2(1100, 200), ImVec2(1100, -500));   // the upper edge
+        CHECK(held.Min.x == 600 && held.Min.y == 0 && held.Max.x == 1600 && held.Max.y == 900);
+        place(ImVec2(595, 180), ImVec2(1900, 726));
+        CHECK(inside(1920, 1080) && size().x == 1900 && size().y == 726);
+        place(ImVec2(-700, -300), ImVec2(1000, 700));
+        CHECK(inside(1920, 1080) && size().x == 1000);
+        place(ImVec2(900, 300), ImVec2(1000, 700));
+        ::frame(800, 600), ::frame(800, 600);
+        CHECK(inside(800, 600) && size().x == 800 && size().y == 600);
         ImGui::SetWindowSize("###xiris_panel", ImVec2(1000, 800));
         command("display"), frame();
         command("hide");

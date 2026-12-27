@@ -363,12 +363,14 @@ namespace xi12::native
 			crash_record::watch_frames(unsigned((std::max)(0, cfg_int("native.freeze_record_s", 10))));   // (0: off)
 			// What an older version kept beside d3d8.dll goes into the xiris folder, before anything below reads it.
 			layout::carry_over(dll_dir(), [](const char *line) { log("native: files: %s", line); });
+#ifdef XI12_SCENE_DEBUG
 			if (cfg_int("native.shutdown_diagnostics",0)) {
 				const auto dir=cfg("native.shutdown_diagnostics_dir", ".");
 				wchar_t path[MAX_PATH]{};
 				if (MultiByteToWideChar(CP_UTF8,0,dir.c_str(),-1,path,MAX_PATH))
 					log("native: shutdown diagnostics %s",shutdown_diagnostics::start(path)?"active":"failed");
 			}
+#endif
 			pp_ = *pp;
 			if (pp_.BackBufferFormat == D3DFMT_UNKNOWN)
 				pp_.BackBufferFormat = D3DFMT_X8R8G8B8;
@@ -536,7 +538,6 @@ namespace xi12::native
 		}
 
 		Renderer &renderer() { return r_; }
-        const CharacterEyeAnswer *eye_answer(uintptr_t actor,unsigned eye)const{return eye_visibility_?eye_visibility_->answer(actor,eye):nullptr;}
         void eye_glow(uintptr_t element,const DirectX::XMFLOAT4X4 &matrix,const DirectX::XMFLOAT4 *corners,uintptr_t context) {
             if(!eye_visibility_ || !stereo_.mode) return;
             flush_ui();
@@ -1081,7 +1082,6 @@ namespace xi12::native
 			r_.transition(source.res, source.state, D3D12_RESOURCE_STATE_COPY_SOURCE);
 			r_.transition(dest.res, dest.state, D3D12_RESOURCE_STATE_COPY_DEST);
 			r_.list->CopyResource(dest.res, source.res);
-			dest.last_gpu_write = r_.pending_value();
 		}
 		void retire_actor_work()
 		{
@@ -1192,7 +1192,7 @@ namespace xi12::native
         }
 #ifdef XI12_SCENE_DEBUG
         // Row-10 cause (debug only): on a pair frame, the environment-pass state of one body, the game's draw and ours.
-        uintptr_t env_scope_actor_=0; bool env_owned_audit_=false; unsigned env_audit_lines_=0; uint64_t env_audit_frame_=UINT64_MAX;
+        uintptr_t env_scope_actor_=0; unsigned env_audit_lines_=0; uint64_t env_audit_frame_=UINT64_MAX;
         bool env_audited(uintptr_t actor) const {
             if(!scenery_ || !actor || !scenery_->inspection.env_audit_entity || scenery_->pair_frame!=r_.frame) return false;
             const auto entity=*reinterpret_cast<const uintptr_t *>(actor+0x70);
@@ -1237,7 +1237,7 @@ namespace xi12::native
             if(!scenery_) return;
             auto &s=*scenery_;
 #ifdef XI12_SCENE_DEBUG
-            env_scope_actor_=actor; env_owned_audit_=env_audited(actor);
+            env_scope_actor_=actor;
 #endif
 #ifdef XI12_SCENE_DEBUG
             if(actor && s.pair_frame==r_.frame)
@@ -1272,7 +1272,6 @@ namespace xi12::native
             // The game's picture shows its own body (m1-original): on a pair frame ours goes into the pair image.
             if(here && !main_displayed && s.pair_frame==r_.frame && !s.pair_holds_original)
                 drawn=s.actor_color.render_main(s.registry,actor,s.comparison,s.comparison_depth,s.main_view,s.main_projection);
-            env_owned_audit_=false;
 #endif
             if(drawn) invalidate_owned_state();
             s.original_actor_covered=actor && s.rendered_frame==r_.frame && s.actor_color.covers_main(s.registry,actor);
@@ -1963,7 +1962,7 @@ namespace xi12::native
 						if(game::write_code(effect_mesh.site+1,&relative,4)) {
 							effect_mesh_own=unsigned(own);
 							log("native: effect mesh hook at +0x%x (drawer +0x%x, element world +0x%x, asset +0x%x); %s",unsigned(effect_mesh.site-base),
-								unsigned(effect_mesh.drawer-base),effect_mesh.world,effect_mesh.asset,effect_mesh_own==2?"our drawer follows the active eyes":effect_mesh_own?"drawn by our drawer from the per-frame copy":"game's drawer");
+								unsigned(effect_mesh.drawer-base),effect_mesh.world,effect_mesh.asset,effect_mesh_own?"our drawer follows the active eyes":"game's drawer");
 						} else { log("native: effect mesh call patch failed"); effect_mesh={}; }
 					}
 				}
@@ -2221,8 +2220,8 @@ namespace xi12::native
 		// Effect mesh elements: the effect system's mesh-element draw has one call site, which passes
 		// the element's world matrix (element + world offset) and its mesh asset (element + asset offset) to the mesh
 		// drawer (thiscall on the renderer, 4 arguments, ret 0x10). The drawer tests the mesh's bounds against the game's
-		// camera, then sets the world matrix and draws each part. Our hook takes that call. With native.effect_mesh_own = 1
-		// (default) our own drawer draws the element from our per-frame copy (the element's matrix, asset and arguments at the call,
+		// camera, then sets the world matrix and draws each part. Our hook takes that call. With native.effect_mesh_own not 0
+		// (2 by default) and the eyes active, our own drawer draws the element from our per-frame copy (the element's matrix, asset and arguments at the call,
 		// so an element that ends is gone the same frame and its per-frame matrix and fade are current): the same device
 		// calls as the game's drawer, through the same state-cache wrappers, in the same place in the effect order, but with
 		// no camera test: the flat picture clips what is off screen and each eye draws it from its own camera.
@@ -2233,7 +2232,7 @@ namespace xi12::native
 			uint32_t world=0, asset=0, light_flag=0, stat=0;
 		};
 		static inline EffectMeshLayout effect_mesh{};
-		static inline unsigned effect_mesh_own=0; // 0: game; 1: ours; 2: ours only while the eyes are active.
+		static inline unsigned effect_mesh_own=0; // 0: the game's drawer; else ours while the eyes are active
 		static const char *discover_effect_mesh(const ClientText &t, const WorldCasterLayout &w) {
 			const auto site=t.find("8B 87 ?? ?? ?? ?? 8D 8F ?? ?? ?? ?? 50 51 8B 0D ?? ?? ?? ?? E8");
 			if(!site) return "effect mesh call site not found";
@@ -2331,7 +2330,7 @@ namespace xi12::native
 			const bool record=self && effect_census_file && self->r_.frame>=effect_census_frame && self->r_.frame<=effect_census_last;
 			const uint32_t before=record?*reinterpret_cast<const uint32_t *>(renderer+effect_mesh.stat):0;
 #endif
-			bool own=effect_mesh_own && (effect_mesh_own!=2 || (self && self->stereo_.mode));
+			bool own=effect_mesh_own!=0;
 #ifdef XI12_SCENE_DEBUG
 			if(self && self->scenery_ && self->scenery_->inspection.effect_drawer>=0) own=self->scenery_->inspection.effect_drawer==1;
 #endif
@@ -5164,21 +5163,22 @@ namespace xi12::native
 			// (spells' haze steps held: a draw that cannot be one draws them first; the rest decide in replay_take)
 			if (replay_held() && vs_ != (D3DFVF_XYZRHW | D3DFVF_DIFFUSE | D3DFVF_TEX1) && vs_ != (D3DFVF_XYZ | D3DFVF_DIFFUSE | D3DFVF_TEX1))
 				replay_flush();
-			// DLSS's effects mask: the world picture before the frame's first effect draw (no interface pending in it)
-			if (effect_scope_ && rt_->img == world_picture_ && !independent_view_target_ && !stereo_.mode && !ui_count_)
+			// (No interface waits here: every draw lays the waiting quads down before it is prepared.)
+			// DLSS's effects mask: the world picture before the frame's first effect draw
+			if (effect_scope_ && rt_->img == world_picture_ && !independent_view_target_ && !stereo_.mode)
 				look_effects_before();
 			// ... and in the headset, path tracing's: the eyes' pictures before the frame's first effect draw into them
-			if (effect_scope_ && stereo_.mode && stereo_selected_ && rt_ == stereo_scene_.Get() && !independent_view_target_ && !ui_count_)
+			if (effect_scope_ && stereo_.mode && stereo_selected_ && rt_ == stereo_scene_.Get() && !independent_view_target_)
 				eyes_copy_before(true);
 			// (light from spells and abilities: effect_lights.inl; in the headset the game draws them into the scene the eyes take)
-			if (effect_light_kind_ && !independent_view_target_ && !ui_count_ &&
+			if (effect_light_kind_ && !independent_view_target_ &&
 				(rt_->img == world_picture_ || (stereo_.mode && stereo_selected_ && rt_ == stereo_scene_.Get())))
 				effect_light_note(primitive_count);
-			if (effect_crystal_ >= 0 && !independent_view_target_ && !ui_count_ && rt_->img == world_picture_)
+			if (effect_crystal_ >= 0 && !independent_view_target_ && rt_->img == world_picture_)
 				effect_crystal_note(primitive_count);   // (a glowing crystal's colour, for its light: look_helper.inl)
-			if (effect_flame_ >= 0 && !independent_view_target_ && !ui_count_ && rt_->img == world_picture_)
+			if (effect_flame_ >= 0 && !independent_view_target_ && rt_->img == world_picture_)
 				effect_flame_note();   // (a flame or lamp as the game draws it, for its light)
-			if (effect_sea_ && !independent_view_target_ && !ui_count_ && rt_->img == world_picture_)
+			if (effect_sea_ && !independent_view_target_ && rt_->img == world_picture_)
 				effect_sea_note(type, primitive_count);   // (the sea the game draws past the water it marks: effect_lights.inl)
 			if (effect_sea_hidden_) return false;   // (one the game hides at this distance: looked at, not drawn)
 
@@ -5544,7 +5544,7 @@ namespace xi12::native
 			// effect blended over the world that writes depth), and their mirror fades by it (look_bounce.hlsl's truth_look):
 			// 0 from the clear and on our solid scenery, each sheet laid over the ones below (Karugo-Narugo's surf lies over its
 			// sea, all but gone at its rims). What else writes no depth (the sky, a spell) leaves it alone.
-			if (look_used_.water && !independent_view_target_ && !ui_count_ && (rt_->img == world_picture_ || (stereo_.mode && rt_ == stereo_scene_.Get())))
+			if (look_used_.water && !independent_view_target_ && (rt_->img == world_picture_ || (stereo_.mode && rt_ == stereo_scene_.Get())))
 			{
 				if (!k.zwrite) k.write_mask &= 7;
 				else if (k.blend && effect_scope_) k.own_alpha = 1;
@@ -7152,9 +7152,7 @@ namespace xi12::native
 #ifdef XI12_SCENE_DEBUG
     void dump_observed_camera(Device *d,FILE *f){if(d)d->dump_observed_camera(f);}
 #endif
-    const CharacterEyeAnswer *character_eye_visibility(Device *d,uintptr_t actor,unsigned eye){return d?d->eye_answer(actor,eye):nullptr;}
     void character_eye_glow(Device *d,uintptr_t element,const DirectX::XMFLOAT4X4 &matrix,const DirectX::XMFLOAT4 *corners,uintptr_t context){if(d)d->eye_glow(element,matrix,corners,context);}
-    void character_eye_condition(Device *d,const CharacterEyeAnswer *answer){if(d)d->eye_condition(answer);}
 #ifdef XI12_SCENE_DEBUG
     void character_eye_reference(Device *d,uintptr_t actor,const float *rect,float depth,uint32_t count){if(d)d->eye_reference(actor,rect,depth,count);}
 #endif

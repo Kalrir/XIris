@@ -21,7 +21,7 @@ struct AppearanceState {
 // Ordinary opaque Lower Jeuno fixture. Actor mode and area are the exact
 // fields returned by the verified virtuals used by the original light stage.
 inline std::optional<AppearanceState> early_appearance(const native::ActorRender &client, uint32_t actor,
-    bool defer_lights = false, const char **cause = nullptr) {
+    const char **cause = nullptr) {
     const auto table = appearance_word(actor);
     const auto zone = appearance_word(client.zone);
     const auto refuse = [&](const char *why) -> std::optional<AppearanceState> { if (cause) *cause = why; return {}; };
@@ -66,19 +66,6 @@ inline std::optional<AppearanceState> early_appearance(const native::ActorRender
     // Without the discovered reflection layout every body counts as reflection-bound: none is drawn without knowing.
     const auto reflection = client.reflection_found ? appearance_word(actor + client.reflection.env) : 1u;
     result.reflection_bound = !client.reflection_found || (reflection && appearance_word(reflection));
-
-    // This scope has a single zero-contribution directional light. The zone
-    // tint and the original directional interpolation do not change its RGB.
-    if (!defer_lights) {
-        const auto light = appearance_read<Light>(actor + 0x388);
-        if (light.type != 3 || light.diffuse[0] || light.diffuse[1] || light.diffuse[2])
-            return refuse("unexpected early light");
-        for (unsigned i = 1; i < 5; i++)
-            if (appearance_word(actor + 0x388 + i * sizeof(Light)))
-                return refuse("unexpected early light");
-        material.light_count = 1;
-        material.lights[0] = light;
-    }
 
     // These zone getters fill caller-owned values. They do not write device
     // state or run the original mutable actor-light stage.

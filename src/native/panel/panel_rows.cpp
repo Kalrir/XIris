@@ -59,7 +59,6 @@ Form word(int first, std::vector<const char *> list, const char *fallback) {
     return [=](const std::string &v) { const char *w = at(list, first, number_or(v, 0)); return std::string(w ? w : fallback); };
 }
 Form cmd(const char *prefix, Form form) { return [=](const std::string &v) { return prefix + (" " + form(v)); }; }
-Form cmd_switch(const char *prefix) { return cmd(prefix, onoff); }
 Form cmd_number(const char *prefix) { return cmd(prefix, decimal); }
 const std::vector<const char *> DLSS = { "off", "dlaa", "quality", "balanced", "performance" };   // from 0
 

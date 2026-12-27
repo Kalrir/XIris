@@ -682,7 +682,7 @@ private:
 #ifdef XI12_SCENE_DEBUG
     bool measure_actor_parity(SceneObject &object, OwnedActorParity &parity) const;
 #endif
-    SceneObject *placement(SceneFamily family, uintptr_t placement, bool active);
+    SceneObject *placement(SceneFamily family, uintptr_t placement);
     SceneObject &read_placement(SceneFamily family, uintptr_t placement);
     SceneObject *dormant_placement(uintptr_t placement);
     void full_pass(const ZoneLight &light);

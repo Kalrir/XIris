@@ -1068,7 +1068,7 @@ void SceneRegistry::begin(const ZoneLight *light, uint64_t current_frame) {
         dynamic.clear();
         fixed_pass(*light);
         for (const auto p : toggled) {
-            auto *o = rd<uint8_t>(p + layout.placement_active) > 1 ? placement(rd<int16_t>(p + layout.placement_alpha_mode) == 1 ? SceneFamily::Wind : SceneFamily::Scenery, p, true) : dormant_placement(p);
+            auto *o = rd<uint8_t>(p + layout.placement_active) > 1 ? placement(rd<int16_t>(p + layout.placement_alpha_mode) == 1 ? SceneFamily::Wind : SceneFamily::Scenery, p) : dormant_placement(p);
             o->dynamic = true;
             if (o->listed != snapshot) { o->listed = snapshot; dynamic.push_back(o); }
         }
@@ -1150,7 +1150,7 @@ void SceneRegistry::full_pass(const ZoneLight &light) {
         for (uint32_t i = 0; i < pool.count; ++i, ++n, address += layout.placement_step) {
             if (incremental && rd<uint32_t>(address + state_pass.subarea) == state_pass.marker) toggled.push_back(address);
             if (rd<uint8_t>(address + layout.placement_active) <= 1) { dormant.emplace_back(address, n); continue; }
-            slots[n] = placement(rd<int16_t>(address + layout.placement_alpha_mode) == 1 ? SceneFamily::Wind : SceneFamily::Scenery, address, true);
+            slots[n] = placement(rd<int16_t>(address + layout.placement_alpha_mode) == 1 ? SceneFamily::Wind : SceneFamily::Scenery, address);
         }
     }
     fixed_pass(light);
@@ -1185,7 +1185,7 @@ void SceneRegistry::moving_pass() {
             const auto family = rd<int16_t>(address + layout.placement_alpha_mode) == 1 ? SceneFamily::Wind : SceneFamily::Scenery;
             if (slot && slot->family == family && slot->admission == SceneryAdmission::Ordinary && slot->transform_frame)
                 move_placement(*slot, address);
-            else { slot = placement(family, address, true); ++reread; }
+            else { slot = placement(family, address); ++reread; }
             slot->dynamic = true; ++pieces;
             if (slot->listed != snapshot) { slot->listed = snapshot; dynamic.push_back(slot); }
         }
@@ -1203,7 +1203,7 @@ void SceneRegistry::moving_pass() {
 void SceneRegistry::move_placement(SceneObject &o, uintptr_t p) {
     const auto placed = rd<XMFLOAT4X4>(p + layout.placement_world);
     XMFLOAT4X4 world; XMStoreFloat4x4(&world, XMLoadFloat4x4(&placed) * XMLoadFloat4x4(&moving_world));
-    if (!finite(world)) { placement(o.family, p, true); return; }
+    if (!finite(world)) { placement(o.family, p); return; }
     if (memcmp(&world, &o.world, sizeof world)) {
         o.world = world; o.origin = {world._41, world._42, world._43};
         if (view_requested && view_ready) {
@@ -1252,7 +1252,7 @@ void SceneRegistry::fixed_pass(const ZoneLight &light) {
             for (unsigned j = 0; j < placements; ++j) {
                 const auto address = rd<uintptr_t>(record + f.placements + j * 4);
                 if (!address || rd<uint8_t>(address + layout.placement_active)) continue;
-                auto *o = placement(SceneFamily::Fixed, address, true);
+                auto *o = placement(SceneFamily::Fixed, address);
                 o->dynamic = true;
                 if (o->listed != snapshot) { o->listed = snapshot; dynamic.push_back(o); }
             }
@@ -1264,7 +1264,7 @@ SceneObject *SceneRegistry::dormant_placement(uintptr_t p) {
     const auto fixed = objects.find(key(SceneFamily::Fixed, p));
     if (fixed != objects.end() && fixed->second.seen == snapshot) return &fixed->second;
     const auto family = rd<int16_t>(p + layout.placement_alpha_mode) == 1 ? SceneFamily::Wind : SceneFamily::Scenery;
-    auto *o = placement(family, p, true); o->hidden = true; o->owned = false;
+    auto *o = placement(family, p); o->hidden = true; o->owned = false;
     o->admission = SceneryAdmission::Dormant;
     o->reason = "dormant original placement; no ordinary/fixed-list admission; original path retained";
     return o;
@@ -1450,7 +1450,7 @@ template<class Piece> float SceneRegistry::phase_of(const Piece &o) const {
     // The wind updater advances every swaying piece's phase each frame before any view draws: read it where drawn.
     return o.family == SceneFamily::Wind && o.producer && layout.cutout.placement_phase ? rd<float>(o.producer + layout.cutout.placement_phase) : o.wind_phase;
 }
-SceneObject *SceneRegistry::placement(SceneFamily family, uintptr_t p, bool) {
+SceneObject *SceneRegistry::placement(SceneFamily family, uintptr_t p) {
     auto &o = read_placement(family, p);
     o.owned = compute_owned(o);
     return &o;
@@ -1981,7 +1981,7 @@ void SceneRegistry::actor_scene_end() {
             o.last_native_scene_tick == actor_scene_ticks) continue;
         try {
             if (!o.owned_animation->advance(actor_scene_delta, actor_scene_pair)) continue;
-            auto pose = o.owned_animation->evaluate(o.key);
+            auto pose = o.owned_animation->evaluate();
             if (!pose) continue;
             o.owned_pose = std::move(pose); o.owned_pose_frame = frame;
             o.owned_pose_tick = ++o.actor_ticks; ++o.actorless_ticks;
@@ -2323,7 +2323,7 @@ void SceneRegistry::actor_tick(uintptr_t actor, uint32_t model, uint32_t manager
         // pose it yet. Keep the retained visual moving until the game's first pose replaces it.
         try {
             if (o.owned_animation->advance(actor_scene_delta, actor_scene_pair))
-                if (auto pose = o.owned_animation->evaluate(o.key)) {
+                if (auto pose = o.owned_animation->evaluate()) {
                     o.owned_pose = std::move(pose); o.owned_pose_frame = frame; o.owned_pose_tick = o.actor_ticks;
                     ++o.actorless_ticks; deform_actor_snapshot(o);
                 }
@@ -2383,7 +2383,7 @@ void SceneRegistry::actor_look_step(uintptr_t actor, uint32_t model, uint32_t ma
             // Not this frame's pose any more: the game draws the body until the next update's capture.
             o->owned_pose.reset(); o->owned_deformation.reset(); o->pose_cause = cause; return;
         }
-        auto pose = o->owned_animation->evaluate(model);
+        auto pose = o->owned_animation->evaluate();
         if (!pose) { o->owned_pose.reset(); o->owned_deformation.reset(); o->pose_cause = "pose evaluation failed"; return; }
         o->owned_pose = std::move(pose); o->owned_pose_frame = frame; o->owned_deformation.reset();
         ++actor_look_steps;
@@ -2427,7 +2427,7 @@ void SceneRegistry::actor_pose_snapshot(uintptr_t actor, uint32_t model, uint32_
 #ifndef XI12_TEST_ACTOR_ANIMATION
             if (share_actor_pose) pose = ActorHandoff::scene_shared_pose(*o, model, tick);
 #endif
-            if (!pose) pose = animation->evaluate(model);
+            if (!pose) pose = animation->evaluate();
             if (!pose) { o->pose_cause = "pose evaluation failed"; return; }
             o->owned_animation = std::move(animation); o->owned_pose_model = model;
         } else {
@@ -2435,7 +2435,7 @@ void SceneRegistry::actor_pose_snapshot(uintptr_t actor, uint32_t model, uint32_
 #ifndef XI12_TEST_ACTOR_ANIMATION
             if (share_actor_pose) pose = ActorHandoff::scene_shared_pose(*o, model, tick);
 #endif
-            if (!pose) pose = o->owned_animation->evaluate(model);
+            if (!pose) pose = o->owned_animation->evaluate();
             if (!pose) { o->pose_cause = "pose evaluation failed"; return; }
         }
         if (o->actorless_continuity && !waiting && o->owned_pose && o->owned_pose->matrices.size() == pose->matrices.size()) {

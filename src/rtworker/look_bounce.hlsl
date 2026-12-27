@@ -405,7 +405,7 @@ void meters(uint3 group : SV_GroupID, uint thread : SV_GroupIndex) {
     const int3 cell = first + ((place - first) & (count - 1));
     const float spacing = bounce_grid[0].w * float(1u << (2u * uint(g)));   // (bounce_step 4; bounce_grid[g].w is 0 until the grid may be read)
     const float3 at = bounce_meter(cell, spacing);
-    uint meter = uint(place.z * count.x * count.y) + group.x;   // after the finer grids' meters (bounce_meter_base)
+    uint meter = uint(place.z * count.x * count.y) + group.x;   // after the finer grids' meters (bounce_meters_before)
     for (int k = 0; k < g; ++k)
         meter += uint(kBounceCount[k].x * kBounceCount[k].y * kBounceCount[k].z);
     const bool fresh = (rows.w & 1) || any(cell < before[g].xyz) || any(cell >= before[g].xyz + count);

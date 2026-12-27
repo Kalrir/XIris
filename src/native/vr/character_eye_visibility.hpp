@@ -41,13 +41,9 @@ class CharacterEyeVisibility {
     struct State;
     std::unique_ptr<State> state_;
 };
-// Valid after the owned eye scene pass and through this frame's visual consumers.
-const CharacterEyeAnswer *character_eye_visibility(Device *, uintptr_t actor, unsigned eye);
 // Native world-glow producer. Uses the same answer table, keyed by the effect element rather than a roster actor.
 // Conditional still carries its 0..256 GPU count; fraction consumers divide that count by 256 on the GPU.
 void character_eye_glow(Device *, uintptr_t element, const DirectX::XMFLOAT4X4 &, const DirectX::XMFLOAT4 *, uintptr_t context);
-// Flushes queued UI before changing the condition. Every consumer must end its scope.
-void character_eye_condition(Device *, const CharacterEyeAnswer *);
 #ifdef XI12_SCENE_DEBUG
 void character_eye_reference(Device *, uintptr_t actor, const float *, float, uint32_t);
 #endif

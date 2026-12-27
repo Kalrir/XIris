@@ -2212,13 +2212,30 @@ void panel_window(ULONGLONG now) {
     const ImVec2 screen = ImGui::GetIO().DisplaySize;
     const auto at_most = [&](float w, float h, float share) { return ImVec2((std::min)(w * scale_now, screen.x * share), (std::min)(h * scale_now, screen.y * share)); };
     static float drawn_scale = 0;   // (another Panel Scale or screen: the window's own size goes with it)
-    const ImGuiWindow *was = ImGui::FindWindowByName("###xiris_panel");
-    if (was && drawn_scale && drawn_scale != scale_now)
-        ImGui::SetNextWindowSize(ImVec2(was->SizeFull.x * scale_now / drawn_scale, was->SizeFull.y * scale_now / drawn_scale));
-    else ImGui::SetNextWindowSize(at_most(1100, 730, 0.9f), ImGuiCond_FirstUseEver);
+    const ImVec2 least = at_most(520, 360, 1);
+    ImVec2 most = screen;
+    if (ImGuiWindow *was = ImGui::FindWindowByName("###xiris_panel")) {
+        // The whole panel stays in the game's window, its close button and corner too: also one saved partly outside, or in
+        // a game window that is smaller now.
+        const float grown = drawn_scale ? scale_now / drawn_scale : 1;
+        const ImVec2 size(std::clamp(was->SizeFull.x * grown, least.x, screen.x), std::clamp(was->SizeFull.y * grown, least.y, screen.y));
+        const ImVec2 at(std::clamp(was->Pos.x, 0.0f, screen.x - size.x), std::clamp(was->Pos.y, 0.0f, screen.y - size.y));
+        if (grown != 1) ImGui::SetNextWindowSize(size);
+        if (at.x != was->Pos.x || at.y != was->Pos.y) ImGui::SetNextWindowPos(at);
+        // An edge or corner being dragged goes to the window's own edge and no further (the pointer may be outside it).
+        const ImGuiID held = ImGui::GetActiveID();
+        const auto edge = [&](ImGuiDir side) { return held == ImGui::GetWindowResizeBorderID(was, side); };
+        const bool right_corner = held == ImGui::GetWindowResizeCornerID(was, 0), left_corner = held == ImGui::GetWindowResizeCornerID(was, 1);
+        if (right_corner || edge(ImGuiDir_Right)) most.x = screen.x - at.x;
+        if (left_corner || edge(ImGuiDir_Left)) most.x = at.x + size.x;
+        if (right_corner || left_corner || edge(ImGuiDir_Down)) most.y = screen.y - at.y;
+        if (edge(ImGuiDir_Up)) most.y = at.y + size.y;
+    } else {
+        ImGui::SetNextWindowSize(at_most(1100, 730, 0.9f), ImGuiCond_FirstUseEver);
+        ImGui::SetNextWindowPos(ImVec2(40 * scale_now, 40 * scale_now), ImGuiCond_FirstUseEver);
+    }
     drawn_scale = scale_now;
-    ImGui::SetNextWindowPos(ImVec2(40 * scale_now, 40 * scale_now), ImGuiCond_FirstUseEver);
-    ImGui::SetNextWindowSizeConstraints(at_most(520, 360, 1), screen);
+    ImGui::SetNextWindowSizeConstraints(least, most);
     if (ImGui::Begin("XIris###xiris_panel", &open, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse)) {
         if (value("ready") != "1") {
             ImGui::TextUnformatted(tr("Starting XIris…"));

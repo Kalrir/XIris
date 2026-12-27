@@ -236,15 +236,15 @@ struct ActorServerHide { uint32_t offset; uint8_t bit; };
 bool discover_actor_server_hide(ClientText text, ActorServerHide &out);
 
 struct CutoutCasterLayout {
-    uint32_t asset_kind, asset_pose_count, placement_phase, placement_bounds;
+    uint32_t asset_kind, asset_pose_count, placement_phase;
     uint32_t mesh_pose_buffers, mesh_attributes, mesh_indices, mesh_texture;
     uint32_t texture_primary, texture_alternate;
-    uint32_t packed_mode, packed_vertices, packed_triangles, packed_stride;
+    uint32_t packed_vertices, packed_triangles, packed_stride;
 };
 
 struct FixedCasterLayout {
     uint32_t records, count, record_step;
-    uint32_t placements, placement_count, vertex_format;
+    uint32_t placements, placement_count;
     // The game's own call of its fixed-list (door/lever) piece routine: __thiscall(renderer; table, placement), callee pops.
     uintptr_t call = 0, routine = 0;
 };
@@ -255,7 +255,6 @@ struct WorldCasterLayout {
     uint32_t asset_group_count, asset_groups, group_step;
     uint32_t asset_topology, asset_stride;
     uint32_t mesh_step, mesh_blend, mesh_buffer, mesh_triangles;
-    uint32_t area_state;
     CutoutCasterLayout cutout;
     FixedCasterLayout fixed;
 };
@@ -272,7 +271,7 @@ bool discover_wind_caster_layout(ClientText text, const CutoutCasterLayout &cuto
 struct TransportCasterLayout {
     uintptr_t draw, position_getter, angles_getter, identity, rotate_z, rotate_y, rotate_x, translate;
     uintptr_t actor_head;
-    uint32_t resource, asset, position, angles, stock_world;
+    uint32_t resource, asset, position, angles;
     uint32_t actor_next, hidden_flags;
     uint8_t hidden_bit;
 };
@@ -286,7 +285,6 @@ struct ActorHooks {
 
 struct ActorRender {
     uintptr_t animate, deform, light_tint;
-    uintptr_t cpu_feature[2];
     uintptr_t resources, textures, device, scene_lights, ambient, environment_matrix;
     // The sky reflection matrix's inputs (the body draw builds diag(1,-1,-1) x scene rotation x light view): the global
     // holding the object that carries the rotation, the rotation's offset in it, and the light view matrix (per body,
@@ -326,7 +324,6 @@ struct ActorPose {
     uintptr_t binding, mask, count;
     uintptr_t constrain, constraint_value, blend, position, direction;
     uintptr_t prepare_lights, primary_light;
-    uint32_t initial_skeleton_blend;
 };
 
 // Cloth simulation inputs: zone wind and the per-actor move/no-wind fields.

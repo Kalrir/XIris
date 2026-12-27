@@ -11,8 +11,6 @@
 
 namespace xi12::native
 {
-	template <class T> static void safe_release(T *&p) { if (p) { p->Release(); p = nullptr; } }
-
 	static DXGI_FORMAT dsv_format(DXGI_FORMAT srv)
 	{
 		switch (srv)

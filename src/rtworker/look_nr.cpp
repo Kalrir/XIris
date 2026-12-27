@@ -20,7 +20,6 @@ bool Nr::fail(const char *what, unsigned result) {
 bool Nr::start(Ngx &ngx) {
     if (!ngx.started())
         return fail("NGX not started", ngx.result());
-    ngx_ = &ngx;
     NVSDK_NGX_Parameter *caps = P(ngx.caps());
     int available = 0, needs_driver = 0, init_result = 0;
     NVSDK_NGX_Parameter_GetI(caps, "DLSSNR.Available", &available);
@@ -118,7 +117,6 @@ void Nr::release() {
 void Nr::shutdown() {
     release();
     ngx_params_free(params_);
-    ngx_ = nullptr;
     why_ = "not started";
 }
 }

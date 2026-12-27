@@ -187,7 +187,6 @@ constexpr uint32_t bounce_row_base[bounce_grids] = {bounce_rows_before(0), bounc
 constexpr uint32_t bounce_rows = bounce_rows_before(bounce_grids);
 constexpr uint32_t bounce_meters_in(uint32_t g) { return bounce_count[g][0] * bounce_count[g][1] * bounce_count[g][2]; }
 constexpr uint32_t bounce_meters_before(uint32_t g) { return g ? bounce_meters_before(g - 1) + bounce_meters_in(g - 1) : 0; }
-constexpr uint32_t bounce_meter_base[bounce_grids] = {bounce_meters_before(0), bounce_meters_before(1), bounce_meters_before(2), bounce_meters_before(3), bounce_meters_before(4)};
 constexpr uint32_t bounce_meters = bounce_meters_before(bounce_grids);
 constexpr uint32_t bounce_light_tile = 8, bounce_reach_tile = 16;
 // On arriving in a zone (or at another spacing) every meter is measured anew, a sixteenth of every grid's z layers a job,
@@ -333,7 +332,7 @@ struct alignas(8) Slot {
     uint32_t lamp_marked;
     // Contact shading (ambient occlusion), with our own sun light:
     // `ao_strength` (0: off; to 1): the share of a pixel's light other than the sun's and the lamps' that a closed-in
-    // spot loses; `ao_radius`: how far a blocker counts, in units; `ao_view`: bit 0 the shading alone (a check), bit 1 characters left out.
+    // spot loses; `ao_radius`: how far a blocker counts, in units; `ao_view`: 1 the shading alone (a check).
     float ao_strength, ao_radius;
     uint32_t ao_view;
     // Light shafts: `shaft_strength` (0: off) and the sun's or moon's colour

@@ -471,7 +471,6 @@ namespace xi12::native
 		UINT srv = UINT(-1);                         // index in Renderer::srv_cpu
 		std::vector<UINT> rtv;                       // per subresource, lazily
 		UINT dsv = UINT(-1);
-		uint64_t last_gpu_write = 0;                 // fence value of the last submission that rendered/copied into it
 		ID3D12Resource *rb = nullptr;                // readback buffer for lockable render targets (lazily)
 		UINT64 rb_size = 0;
 		// Material maps (material_maps.hpp): 0 not looked up yet, 1 none, 2 `material_map` names them in the pack.

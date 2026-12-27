@@ -20,8 +20,8 @@ enum MotionKind : uint32_t { MotionCamera = 0, MotionCharacter, MotionScenery, M
 // One surface drawn again into the motion picture: its positions now and as last shown (the position streams it was drawn
 // with), the world matrices of both (identity for bodies, whose positions are in world space), and the depth bias of
 // its draw (steps of the depth buffer toward the camera). A cut-out surface (scenery alpha mode 1: leaves, grass) also
-// carries what its cut-out needs (its attribute stream: vertex colour and texture coordinates; its base texture; the
-// sampler's clamp choice), so the replay covers exactly the pixels the draw covered.
+// carries what its cut-out needs (its attribute stream: vertex colour and texture coordinates; its base texture), so the
+// replay covers exactly the pixels the draw covered.
 struct MotionDraw {
     D3D12_VERTEX_BUFFER_VIEW current, previous;
     D3D12_INDEX_BUFFER_VIEW indices;
@@ -33,7 +33,7 @@ struct MotionDraw {
     const void *owner;
     D3D12_VERTEX_BUFFER_VIEW attributes{};
     D3D12_CPU_DESCRIPTOR_HANDLE texture{};
-    uint32_t cut = 0, clamp = 0;   // cut: 0 none, 1 the base map's alpha, 2 alpha 1 (a plain surface without a texture)
+    uint32_t cut = 0;   // 0 none, 1 the base map's alpha, 2 alpha 1 (a plain surface without a texture)
     uint32_t ring = 0;   // the rings' mask (LookMotion::rings): the outline's colour, ARGB
 };
 
@@ -61,7 +61,7 @@ struct MotionSink {
     // Bodies other programs asked to outline (actor_outlines.hpp), as drawn this frame, and the largest ring asked for.
     std::vector<MotionDraw> rings;
     float ring_pixels = 0; uint32_t ring_samples = 0;
-    D3D12_SAMPLER_DESC cut_samplers[2]{};   // the scenery's base-map sampler, wrapping and clamped, for cut-outs
+    D3D12_SAMPLER_DESC cut_sampler{};   // the scenery's base-map sampler as cut-outs take it (wrapping)
     // The piece's record for this frame. At its first surface this frame, the earlier frame becomes `before`.
     Shown &piece(uint64_t key, uint64_t generation, const void *asset, unsigned pose, const DirectX::XMFLOAT4X4 &world);
     void moving(const DirectX::XMFLOAT4X4 &now);   // before the main view draws the scenery
@@ -116,7 +116,7 @@ public:
     bool in_place() const { return motion_.shared && depth_.shared; }
     // Every upload of the camera pass and the replay, before anything is bound (an upload may submit the list).
     bool prepare(const MotionFrame &f, const std::vector<MotionDraw> &draws, const DirectX::XMFLOAT4X4 &vp,
-                 const DirectX::XMFLOAT4X4 &previous_vp, const D3D12_SAMPLER_DESC (&cut_samplers)[2]);
+                 const DirectX::XMFLOAT4X4 &previous_vp, const D3D12_SAMPLER_DESC &cut_sampler);
     void camera(D3D12_CPU_DESCRIPTOR_HANDLE depth);
     // Right after camera(), whose targets and bindings it uses. Returns the number of surfaces drawn again.
     size_t replay(const std::vector<MotionDraw> &draws);
@@ -147,7 +147,6 @@ public:
     bool measure_finished(const MotionFrame &f, D3D12_CPU_DESCRIPTOR_HANDLE picture);
     // The finished picture kept for the next frame's measure (false: none kept).
     bool keep_finished(ID3D12Resource *picture, D3D12_RESOURCE_STATES &state);
-    bool finished_kept() const { return finished_kept_; }
     void forget_finished() { finished_kept_ = false; }
     void collect(MotionStats &totals, MotionStats &finished);
     size_t measuring() const { return pending_.size(); }
@@ -181,7 +180,7 @@ private:
     D3D12_GPU_VIRTUAL_ADDRESS frame_constants_ = 0;
     std::vector<D3D12_GPU_VIRTUAL_ADDRESS> draw_constants_;   // per replayed draw (repeated when the matrices repeat)
     std::vector<D3D12_GPU_DESCRIPTOR_HANDLE> draw_textures_;  // per replayed draw: its cut-out texture table (or the empty one)
-    D3D12_GPU_DESCRIPTOR_HANDLE cut_samplers_[2]{}, no_texture_{};
+    D3D12_GPU_DESCRIPTOR_HANDLE cut_sampler_{}, no_texture_{};
     D3D12_VERTEX_BUFFER_VIEW no_attributes_{};   // zeros, for surfaces without an attribute stream (bodies)
     Microsoft::WRL::ComPtr<ID3D12Resource> totals_;
     D3D12_RESOURCE_STATES totals_state_ = D3D12_RESOURCE_STATE_COMMON;

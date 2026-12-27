@@ -651,7 +651,11 @@ void LookScene::update(uint64_t completed) {
             for (const Views &v : retired_[i].views)
                 free_views_[v.size_class].push_back(v.first);
             if (retired_[i].objects.size() >= 32)
-                letting_go_.push_back(std::async(std::launch::async, [objects = std::move(retired_[i].objects)]() mutable { objects.clear(); }));
+                try {
+                    letting_go_.push_back(std::async(std::launch::async, [objects = std::move(retired_[i].objects)]() mutable { objects.clear(); }));
+                } catch (const std::exception &) {   // (not always bad_alloc; the batch has gone with the call, on this thread)
+                    failed(E_OUTOFMEMORY, "no thread to let an old zone's shapes go on: let go in the pass");
+                }
             retired_.erase(retired_.begin() + ptrdiff_t(i));
         } else
             ++i;

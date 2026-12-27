@@ -35,9 +35,7 @@ class Fg final : public Framegen {
 
   private:
     bool fail(const char *what, unsigned result);
-    Ngx *ngx_ = nullptr;
     void *params_ = nullptr, *handle_ = nullptr;
     char why_text_[200]{};
-    Camera camera_{};   // (NVIDIA's call takes the matrices by pointer)
 };
 }
