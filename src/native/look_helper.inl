@@ -1373,11 +1373,11 @@ void look_lamps_frame(bool own,bool surface) {
                 auto found=dark ? model_lamps(pieces,lit,all_flames,lights) : std::vector<ModelLamp>{};
                 found.erase(std::remove_if(found.begin(),found.end(),[&](const ModelLamp &m) {   // (a spare lantern on a shelf stays dark, and a listed lamp's hook or post is no second lamp)
                     // Of a lamp's flame, only a lamp has one: not the arch or the rope posts lanterns hang from in other copies, with
-                    // nothing there. (A glowing plant's copies all glow.) Nor a lantern that has fallen over.
+                    // nothing there. (A glowing plant's copies all glow.) Nor an open lantern the game left empty (lamp_open).
                     const LampModelPiece &piece=pieces[m.piece];
                     if (std::any_of(flames.begin(),flames.end(),[&](const LampFlame &f) { return f.lamp && d2(f.at,lit[m.twin])<=0.01f; }) && !lamp_named(piece.model)) return true;
-                    if (piece_fallen(piece.world)) return true;
                     for (const LampPlace &p:zone_places) if (p.alone()) {
+                        if (lamp_open(kLampModels[p.model-1]) && lamp_model_named(kLampModels[p.model-1].name,piece.model)) return true;
                         const float d=d2({p.x*.1f,p.y*.1f,p.z*.1f},m.at);
                         if (!p.strength ? d<=1.f : d<=9.f && !lamp_model_named(kLampModels[p.model-1].name,pieces[m.piece].model)) return true;
                     }

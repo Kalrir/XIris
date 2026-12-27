@@ -42,7 +42,7 @@ inline constexpr LampModel kLampModels[]{
 #undef LAMP_PLACE_MODELS
 };
 // An open lantern: a frame one can see into. With no flame in it, it gives no light (one behind glass does: nothing says it
-// is out). A copy of one that burns elsewhere in its zone is lit with that one's flame in it (model_lamps), standing or hung.
+// is out), also where the same lantern burns elsewhere in its zone: the game set each flame by hand, and left some without.
 inline bool lamp_open(const LampModel &model) {
     for (const char *name : {"ramp01", "ramp02", "lamp", "ra_ranpu", "komo_lamp", "light", "kazam_ramp"})
         if (!std::strcmp(model.name, name)) return true;

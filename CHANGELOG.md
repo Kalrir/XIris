@@ -7,9 +7,10 @@
   and a zone can have its own setting.
 - **Candles with no flame no longer give light,** in the Sacrarium, the Eldieme Necropolis [S] and six other zones.
 - **Open lanterns with no flame in them stay dark,** in Ruhotz Silvermines, Periqia, Sea Serpent Grotto, Misareaux Coast,
-  Lufaise Meadows and the mines. Lanterns with glass are still lit.
+  Lufaise Meadows and the mines (Gusgen, Palborough and Zeruhn), where those the game lit still burn. Lanterns with glass
+  are still lit.
 - **The lamps in Promyvion and Apollyon stay dark,** as the game has them.
-- No more light from bare rope posts, fallen lanterns, or arches and stairways in San d'Oria with no lamp under them.
+- No more light from bare rope posts, or from arches and stairways in San d'Oria with no lamp under them.
 - In the Sacrarium, the Phomiuna Aqueducts and on the Ashu Talif, dark lanterns now give light in the color of the zone's own lights.
 - **Lamps off now turns off lamps alone.** Spells and the lights that fill rooms and caves stay ray-traced.
 - **The lamp settings change lamps alone.** The lights the game places with no lamp, to fill a room or a cave, keep the
