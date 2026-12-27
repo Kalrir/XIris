@@ -42,7 +42,9 @@ double g_sig = 1;
 // The factors the camera's calls push, as the game holds them (another tool may retune them), and their conversion.
 uint32_t g_lookat_bits = kBits025, g_recenter_bits = kBits005, g_reset_bits = kBits0125, g_first_bits = kBits0125;
 float g_lookat_k = .25f, g_recenter_k = fb(kBits005), g_reset_k = .125f, g_first_k = .125f, g_reset_f = .125f;
-float g_k005 = fb(kBits005), g_k0012 = fb(kBits0012), g_km0125 = fb(kBitsM0125), g_spring_far = 100;
+// Match XICamera: apply the full proximity correction in one frame, independent of follow smoothing.
+constexpr float kEyePush = 1.f, kEyePushVertical = -1.f;
+float g_k005 = fb(kBits005), g_k0012 = fb(kBits0012), g_spring_far = 100;
 // Beyond TrueFPS (the survey of the tick's other readers): model actors' turn (1/8 a 60th) and characters' head turn (1/32),
 // as the camera's factors; a window's slide into place and the map's fade, which the game moves once a drawn frame, moved by
 // the frame's whole 60ths instead (the game's own step at one, none at none).
@@ -94,12 +96,6 @@ double __cdecl rot_factor(double x) { return 1 - std::pow(clamp01(1 - x * double
 double __cdecl spring_factor(double e, float d) {
     if (!(d > 0)) return e * double(g_k0012) * g_sig;
     return e * (1 - std::pow(clamp01(1 - double(g_k0012) * d), g_sig)) / d;
-}
-// The push-out below 3 (x = 3 - d; eye -= D * x * 0.125 a 60th).
-double __cdecl push_factor(double x, float d) {
-    const double k = -double(g_km0125);
-    if (d < 1e-6f) return -x * k * g_sig;
-    return -x * (1 - std::pow(clamp01(1 - k * d), g_sig)) / d;
 }
 // The heading loops: the caller's per-60th k as the factor for sig.
 void __cdecl convert_k(float *k) { *k = float(1 - std::pow(1 - clamp01(*k), g_sig)); }
@@ -620,27 +616,6 @@ __declspec(naked) void spring_stub() {
         jmp displaced
     }
 }
-__declspec(naked) void push_stub() {
-    __asm {
-        cmp byte ptr [g_one], 0
-        je slow
-        fmul dword ptr [g_km0125]
-        ret
-    slow:
-        push eax
-        push ecx
-        push edx
-        push dword ptr [esp + 24h]
-        sub esp, 8
-        fstp qword ptr [esp]
-        call push_factor
-        add esp, 0Ch
-        pop edx
-        pop ecx
-        pop eax
-        ret
-    }
-}
 // The auto-rotate hold (`mov eax,[D8C]; dec eax; mov [D8C],eax`): eax the new value, SF for the game's `jns`.
 __declspec(naked) void d8c_stub() {
     __asm {
@@ -899,7 +874,7 @@ struct SiteSpec {
     Global global;
     int8_t global_at;
     void (*stub)();
-    float *slot;
+    const float *slot;
     float *constant_copy;     // our copy of the game's constant the stub uses (a retuned one is followed)
     uint8_t new_byte;
     Band band;
@@ -964,9 +939,9 @@ constexpr SiteSpec kSites[] = {
     {"eye auto-rotate factor", "D8 0D ?? ?? ?? ?? D9 1C 24 50 51 E8 ?? ?? ?? ??", 0, nullptr, 0, Kind::ReplaceCall, 6, 2, kBits005, 0, 0, Target::None, Global::None, 0, &rot_stub, nullptr, &g_k005, 0, Band::UnitPositive, 0, nullptr},
     {"eye spring beyond 100", "D8 0D ?? ?? ?? ?? EB 24 D9 44 24 10 D8 1D ?? ?? ?? ??", 0, nullptr, 0, Kind::SwapImm, 6, 2, kBits05, 0, 0, Target::None, Global::None, 0, nullptr, &g_f05, nullptr, 0, Band::Exact, 0, nullptr},
     {"eye spring 6..100", "D8 0D ?? ?? ?? ?? D9 1C 24 8D 44 24 2C 50 E8 ?? ?? ?? ??", 6, "D9 44 24 10 D8 25 ?? ?? ?? ?? 51", -17, Kind::ReplaceCall, 7, -4, kBits0012, 0, 0, Target::None, Global::None, 0, &spring_stub, nullptr, &g_k0012, 0, Band::UnitPositive, 0, nullptr},
-    {"eye push-out", "D8 0D ?? ?? ?? ?? D9 1C 24 50 E8 ?? ?? ?? ?? 8D 4C 24 30", 0, "D9 05 ?? ?? ?? ?? D8 64 24 10 51 8D 44 24 2C", -15, Kind::ReplaceCall, 6, 2, kBitsM0125, 0, 0, Target::None, Global::None, 0, &push_stub, nullptr, &g_km0125, 0, Band::UnitNegative, 0, nullptr},
-    {"eye horizontal push x", "D8 0D ?? ?? ?? ?? D9 5C 24 38 D9 44 24 40 D8 C9", 0, nullptr, 0, Kind::SwapImm, 6, 2, kBits0125, 0, 0, Target::None, Global::None, 0, nullptr, &g_f0125, nullptr, 0, Band::Exact, 0, nullptr},
-    {"eye horizontal push z", "D8 0D ?? ?? ?? ?? D9 5C 24 40 DD D8 E8 ?? ?? ?? ??", 0, nullptr, 0, Kind::SwapImm, 6, 2, kBits0125, 0, 0, Target::None, Global::None, 0, nullptr, &g_f0125, nullptr, 0, Band::Exact, 0, nullptr},
+    {"eye push-out", "D8 0D ?? ?? ?? ?? D9 1C 24 50 E8 ?? ?? ?? ?? 8D 4C 24 30", 0, "D9 05 ?? ?? ?? ?? D8 64 24 10 51 8D 44 24 2C", -15, Kind::SwapImm, 6, 2, kBitsM0125, 0, 0, Target::None, Global::None, 0, nullptr, &kEyePushVertical, nullptr, 0, Band::UnitNegative, 0, nullptr},
+    {"eye horizontal push x", "D8 0D ?? ?? ?? ?? D9 5C 24 38 D9 44 24 40 D8 C9", 0, nullptr, 0, Kind::SwapImm, 6, 2, kBits0125, 0, 0, Target::None, Global::None, 0, nullptr, &kEyePush, nullptr, 0, Band::Exact, 0, nullptr},
+    {"eye horizontal push z", "D8 0D ?? ?? ?? ?? D9 5C 24 40 DD D8 E8 ?? ?? ?? ??", 0, nullptr, 0, Kind::SwapImm, 6, 2, kBits0125, 0, 0, Target::None, Global::None, 0, nullptr, &kEyePush, nullptr, 0, Band::Exact, 0, nullptr},
     // 10-11 the reset-camera key (0x2017C, 0x201A8)
     {"reset-key factor call", "E8 ?? ?? ?? ?? 8D 94 24 C0 00 00 00 8D 84 24 80 00 00 00", 0, "68 ?? ?? ?? ?? 51", -6, Kind::CallToStub, 5, 0, 0, 0, 0, Target::Scale, Global::None, 0, &scale_stub_reset, nullptr, nullptr, 0, Band::Exact, -5, &g_reset_bits},
     {"reset-key frame counter", "FF 0D ?? ?? ?? ?? 8D 8C 24 F4 00 00 00 E8 ?? ?? ?? ??", 0, nullptr, 0, Kind::ReplaceCall, 6, 0, 0, 0, 0, Target::None, Global::D88, 2, &d88_stub, nullptr, nullptr, 0, Band::Exact, 0, nullptr},
