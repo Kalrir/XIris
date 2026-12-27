@@ -140,7 +140,7 @@ Checks GitHub for updates the first time you open the panel after logging in, on
 Frame-rate-independent timing: %s game routines adjusted.=フレームレート非依存タイミング：%s 個のゲームルーチンを調整済み。
 Camera=カメラ
 Camera Anti-Jitter=カメラの揺れ軽減
-Moves the camera away from walls immediately, as in XICamera. Turn off for a gradual adjustment.=XICamera と同様に、壁からカメラをすぐに離します。オフにすると徐々に調整します。
+Moves the camera away from walls immediately. Turn off for a gradual adjustment.=壁からカメラをすぐに離します。オフにすると徐々に調整します。
 Cutscene Speed=カットシーン速度
 Normal Speed=通常速度
 2x Speed=2倍速

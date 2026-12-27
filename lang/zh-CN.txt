@@ -140,7 +140,7 @@ Checks GitHub for updates the first time you open the panel after logging in, on
 Frame-rate-independent timing: %s game routines adjusted.=帧率无关时序：已调整 %s 项游戏例程。
 Camera=镜头
 Camera Anti-Jitter=镜头防抖
-Moves the camera away from walls immediately, as in XICamera. Turn off for a gradual adjustment.=像 XICamera 一样让镜头立即远离墙壁。关闭后会逐渐调整。
+Moves the camera away from walls immediately. Turn off for a gradual adjustment.=让镜头立即远离墙壁。关闭后会逐渐调整。
 Cutscene Speed=过场动画倍速
 Normal Speed=正常速度
 2x Speed=2 倍速

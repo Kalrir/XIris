@@ -275,7 +275,7 @@ std::vector<Row> display(const C &c) {
         toggle("update_check", "Check for Updates", "Checks GitHub for updates the first time you open the panel after logging "
             "in, once per game session. Skipped when XIris VR is installed. This is XIris's only network access; "
             "turn off to disable it."),
-        toggle("camera_antijitter", "Camera Anti-Jitter", "Moves the camera away from walls immediately, as in XICamera. Turn off for a gradual adjustment.").off(timing_off),
+        toggle("camera_antijitter", "Camera Anti-Jitter", "Moves the camera away from walls immediately. Turn off for a gradual adjustment.").off(timing_off),
         choice("cutscene_speed", "Cutscene Speed", { { 1, "Normal Speed" }, { 2, "2x Speed" }, { 3, "3x Speed" },
             { 4, "4x Speed" }, { 5, "5x Speed" }, { 6, "6x Speed" } }, "Speeds up cutscene animations and dialogue. Choice menus remain at normal speed.").off(timing_off),
         choice("world", "Render Scale", { { 0, "Game Resolution" }, { 50, "50%" }, { 75, "75%" },
