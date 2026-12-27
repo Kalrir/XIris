@@ -104,7 +104,7 @@ struct EffectSeen {
     uint32_t chain[8]{}; uint32_t links=0, file=0, action=0;
     uintptr_t script=0; bool status=false, ended=false;
     uintptr_t actors[2]{};
-    uintptr_t rides=0;   // without a running script: the actor its generator copy is fixed to (+0x3c; effect_body_glow), 0: none
+    uintptr_t rides=0;   // the actor its generator copy is fixed to (+0x3c; effect_glow_lights, effect_body_glow), 0: none, or another owner's
 };
 static bool effect_seen(uintptr_t element,EffectSeen &s) {
     if(!effect_light_tables.clone) return false;
@@ -135,7 +135,7 @@ static bool effect_seen(uintptr_t element,EffectSeen &s) {
             }
             s.ended=owner_class==effect_light_tables.ended;
         }
-        if(!owner || s.ended) s.rides=rides;
+        if(!owner || s.script || s.ended) s.rides=rides;
         return true;
     } __except(EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
@@ -404,7 +404,7 @@ EffectLightNow effect_light_enter(uintptr_t element) {
         }
     }
     if(!group || !(effect_group_dial(group)>0.f) || !effect_who_lights(who,look_used_.effect_mine,look_used_.effect_players,look_used_.effect_others)
-       || (group!=EffectGlows && effect_ground_painted(element))) { effect_light_source_=0; return prior; }
+       || (group==EffectGlows ? !effect_glow_lights(s.ended,s.rides,s.actors[0]) : effect_ground_painted(element))) { effect_light_source_=0; return prior; }
     effect_light_kind_=group;
     return prior;
 }
