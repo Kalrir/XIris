@@ -49,7 +49,8 @@ cbuffer Object : register(b0) {
  float4 water;      // the zone's water (water_map.hpp): x, y the world x and z of the map's first square's corner; z 1: the
                     // map is there on this draw; w 1: a solid piece's own colour carries its depth under the water
  float4 water_size; // ... x, y the map's squares each way; z 1: the game's own picture of the water's surface (a sea drawn
-                    // as scenery), left to the game's light; w 1: path tracing reads the relief (relief_marked)
+                    // as scenery), left to the game's light; 2: a picture named as the water's surface; 3: the zone's sea lies
+                    // at 0 past its marked water too (water_past_marks); w 1: path tracing reads the relief (relief_marked)
  float4 water_sheets; // ... the sea the game draws past it (WaterSheets): x, y its first square's corner, z, w its squares each way (0: none)
  float4 layer;      // the frame's seed (x) for a ground layer's second draw
 };
@@ -68,11 +69,13 @@ SamplerState bounce_linear : register(s5);
 // square with no water, y is the shore instead (WaterMap::shore, shore_far): the nearest water's level in 64ths of a unit,
 // low, and how many squares away, high (0: none near).
 Texture2D<uint2> water_map : register(t38);
+bool water_past_marks() { return water.z>0 && water_size.z>2.5; }   // (Arrapago Reef: its open sea is a painted bed a unit under 0, unmarked)
 float water_level(float3 at) {
  const float2 cell=floor(at.xz-water.xy);
- if(water.z<=0 || any(cell<0) || any(cell>=water_size.xy)) return 1e30;
+ const float unmarked=water_past_marks() ? 0 : 1e30;
+ if(water.z<=0 || any(cell<0) || any(cell>=water_size.xy)) return unmarked;
  const uint2 w=water_map.Load(int3(cell,0));
- if(!(asfloat(w.x)<1e29)) return 1e30;
+ if(!(asfloat(w.x)<1e29)) return unmarked;
  return w.y && at.y<float(asint(w.y)>>16)/64 ? float(asint(w.y<<16)>>16)/64 : asfloat(w.x);
 }
 // How much of the painted shade Original Surface Shading leaves by the water (1 all of it): under the water's level and up to .3
@@ -80,6 +83,7 @@ float water_level(float3 at) {
 // squares of the water, none from 16 (WaterMap::kShore). Smooth both ways: a rule that stopped where the water's squares
 // stopped was a straight line on Valkurm's beach.
 float water_keep(float3 at) {
+ if(water_past_marks()) return saturate((1+at.y)/.7);   // (its sandbars and rocks far out as its shores)
  const float2 cell=floor(at.xz-water.xy);
  if(water.z<=0 || any(cell<0) || any(cell>=water_size.xy)) return 0;
  const uint2 w=water_map.Load(int3(cell,0));
@@ -519,8 +523,8 @@ OwnOut ps_sun_own(OwnVertex o) {
  // an effect (lit by ours, the piece was a paler rectangle in that sea, round the ship).
  // A picture the game names as the water's surface (water_size.z 2: Mount Zhayolm's river, at the level and so 0 deep):
  // the water's surface itself, map or none: the mirror lies on it whole.
- if(water_size.z>1.5) deep=-2;
- else if(water_size.z>.5 && deep<.05) { own_colour=0; deep=-1; }
+ if(water_size.z>1.5 && water_size.z<2.5) deep=-2;
+ else if(water_size.z>.5 && water_size.z<1.5 && deep<.05) { own_colour=0; deep=-1; }
  const uint3 q=uint3(saturate(own_colour)*255+.5);
  r.lamps=uint2(q.x|(q.y<<8)|(q.z<<16)|(uint(saturate(v.fog)*255+.5)<<24),relief_marked(fog_marked(oct16(rn)),v.view_at,sn,rn,n,met_rn));
  // (where it is a target: a ground layer blends it by its alpha, and leaves the alpha under it. A solid piece's alpha
@@ -2067,7 +2071,7 @@ bool SceneryRenderer::record_pass(const SceneRegistry &scene,const SceneryTarget
                 c.water_size={float(scene.water_map.width),float(scene.water_map.height),0,0}; c.view_to_world=view_to_world;
                 if(seas) c.water_sheets={sheets.origin_x,sheets.origin_z,float(sheets.width),float(sheets.height)};
             }
-            c.water_size.z=s.sea ? 1.f : s.water_picture ? 2.f : 0.f;
+            c.water_size.z=s.sea ? 1.f : s.water_picture ? 2.f : wet && water_past_marks_ ? 3.f : 0.f;
             c.water_size.w=bounce_on_ && bounce_.relief ? 1.f : 0.f;   // (relief_marked)
         }
         const auto constants=up(sizeof c,256); if(!constants.cpu) {complete=false;continue;}

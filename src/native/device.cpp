@@ -1813,6 +1813,11 @@ namespace xi12::native
         // left and come back to (its look paused meanwhile) does not read the zone again. None in the Hall of the Gods
         // (look_frame.inl).
         bool water_map_wanted() const { return look_.sun && environment_.zone_kind().zone!=251; }
+        // Arrapago Reef (zone 54): the game marks its water along the shores and round one pier only; the open sea beyond is
+        // plain painted bed a unit under the level (its models pai_fi_fl2, pai_fi_fl2_1, pai_fi_fl3), so the mirror ended in
+        // straight lines and corners across the water. Everything under 0 in that zone is under its sea.
+        // shortcut: this one zone, by its number; a list with levels, should another need it.
+        bool water_past_marks() const { return environment_.zone_kind().zone==54; }
         void begin_scene_actor_snapshot(const ZoneLight &light) {
             if (scenery_) { scenery_->registry.invisible_body = invisible_body_enabled(); scenery_->registry.water_wanted = water_map_wanted(); }
             if (scenery_ && scenery_->registry.schedule_actor_pose && scenery_->snapshot_frame != r_.frame) {
@@ -2313,6 +2318,7 @@ namespace xi12::native
 			s.settling.swap(s.owed); s.owed.clear();
 			auto kinds=s.owed_kinds; s.owed_kinds=0;
 			const auto renderer=s.registry.renderer;
+			if(!renderer) {s.settling.clear(); return;}   // (the scene was let go: its pieces are gone)
 			const auto run=[&](const auto &p) {
 				const bool previous=s.original_covered,previous_eye=s.original_eye_covered; const auto *pending=s.original_pending;
 				s.original_covered=false; s.original_pending=p.object; s.original_eye_covered=p.eyes;
@@ -2833,7 +2839,10 @@ namespace xi12::native
 			// This one runs. Of the same kind as all those noted, it sets what they would have, if the game draws it.
 			const auto kind=Fixed || !s.calls_dropped?4u:self.scenery_kind(placement);
 			if(!s.owed.empty() && (kind>3 || renderer!=s.registry.renderer || s.owed_kinds&~(1u<<kind))) self.settle_scenery();
-			const auto count_before=s.calls_dropped?s.registry.drawn_count():0;
+			// (No renderer is known before the scene is first read: the start menu's scene, drawn with no character yet. Its count
+			// was read off a null one, which ended the game on Windows; Wine has memory there, so it never showed.)
+			const bool counted=s.calls_dropped && s.registry.renderer && renderer==s.registry.renderer;
+			const auto count_before=counted?s.registry.drawn_count():0;
 #endif
 			const bool previous=s.original_covered,previous_eye=s.original_eye_covered;
 			const auto *pending=s.original_pending;
@@ -2927,7 +2936,7 @@ namespace xi12::native
 #endif
 			}
 #ifndef XI12_SCENE_DEBUG
-			if(s.calls_dropped && s.registry.drawn_count()!=count_before) {s.owed.clear(); s.owed_kinds=0; self.scenery_piece_drawn(kind);}
+			if(counted && s.registry.renderer==renderer && s.registry.drawn_count()!=count_before) {s.owed.clear(); s.owed_kinds=0; self.scenery_piece_drawn(kind);}
 #endif
 			if(watch_lamps && s.registry.drawn_count()!=drawn_before) s.registry.observe_lamp_slots(placement);
 #ifdef XI12_SCENE_DEBUG
@@ -3089,7 +3098,7 @@ namespace xi12::native
 					sun_fixed_kept_ ? look_used_.cave_light : 1.f,sun_areas_);
 				s.color.sun_shape(sun_fade_,sun_ray_shaped_ ? sun_ray_ : nullptr);
 				s.color.sun_lamp_points(lamps_lit_ ? &frame_lamp_lookup_ : nullptr,lamps_marked_);
-				s.color.water_on(look_used_.water!=0);
+				s.color.water_on(look_used_.water!=0,water_past_marks());
 				s.color.sun_paint(sun_targets_.paint(r_.frame) ? sun_targets_.paint_view() : D3D12_CPU_DESCRIPTOR_HANDLE{});
 			}
 			const bool rendered=!draw_flat || s.color.render(s.registry,color,depth,vp,eye,&light,view,look_main_shift(),

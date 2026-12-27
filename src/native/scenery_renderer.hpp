@@ -90,7 +90,8 @@ public:
     const std::vector<Water> &water() const { return water_; }
     // The game's water, a trial (look_settings.hpp's `water`), with our own light: the zone's water map on our scenery
     // (the game's paint kept under the water's level, each pixel's depth under it for path tracing's mirror).
-    void water_on(bool on) { water_on_=on; }
+    // `past_marks`: the zone's sea lies at 0 wherever nothing is marked too (Device's water_past_marks).
+    void water_on(bool on,bool past_marks) { water_on_=on; water_past_marks_=past_marks; }
     // Where the game's fog ends for the piece our scenery last drew (its area's; units from the eye), for the air's
     // thickness; false before any piece, or when the game's fog was off for it.
     bool fog_range(float &end) const { end=fog_end_; return fog_seen_ok_; }
@@ -289,7 +290,7 @@ private:
     // The zone's water map as a texture (SceneRegistry::water_map, by its generation), with our own light and water_on.
     // A map of the zone's as a texture (our own water's, the game's sea sheets'), made anew when its generation changes.
     struct MapTexture { Microsoft::WRL::ComPtr<ID3D12Resource> res; UINT srv=UINT_MAX; uint64_t generation=UINT64_MAX; };
-    bool water_on_=false; MapTexture water_tex_,sheets_tex_,inside_tex_;
+    bool water_on_=false,water_past_marks_=false; MapTexture water_tex_,sheets_tex_,inside_tex_;
     bool map_upload(MapTexture &t,uint64_t generation,int width,int height,DXGI_FORMAT format,const std::function<void(uint32_t *row,UINT y)> &fill);
     void map_release(MapTexture &t);
     void note_water(const DirectX::XMFLOAT4X4 &world,const ScenerySurface &surface);

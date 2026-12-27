@@ -15,6 +15,9 @@ The first version of this fork (github.com/Kalrir/XIris): XIris 1.0.20, its cont
   smooth mode works. Without it XIris's own timing is used from the start; installed but not loaded, 20 seconds after you
   are in the world.
 - Check for Updates looks at this fork's releases.
+- **Fixed on December 27:** the game closed on Windows right after the start menu, when its first scene was drawn.
+- **Fixed on December 27:** the open sea in Arrapago Reef takes the water's reflections. They ended in straight lines a little
+  way from the shore.
 
 ## 1.0.20
 
