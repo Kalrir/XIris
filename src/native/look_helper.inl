@@ -8,6 +8,7 @@ uint32_t helper_traced_key_=0;                  // ... and what they were publis
 uint32_t helper_sun_=0;                         // ... and with the sun pass's inputs (Generation::sun)
 // The light's parts this link's looks have wanted (look::EarlySun, EarlyBounce, EarlyTraced) and its check views: kept for
 // the link's life once wanted (the helper opens each once, at its first use), so switching one off and on needs no new pictures.
+// (The pictures themselves go once nothing has wanted them for a while: helper_idle.)
 uint64_t helper_light_link_=0;
 uint32_t helper_light_used_=0;
 bool helper_views_used_=false;
@@ -35,6 +36,34 @@ void framegen_worlds_drop() {
     presenter_.drain();
     for (auto &set:framegen_world_) for (auto &p:set) look_passes_.drop(p);
 }
+// Every picture frame generation holds, let go: the one list of them, for every way it ends (switched off, whatever stopped
+// the presenter before that; a failure; the renderer's end). A picture added to frame generation is added here. Only once
+// the presenter has stopped (its queue reads them after ours is done). Nothing when they are gone already, so it can be
+// asked at every Present.
+void framegen_pictures_drop() {
+    framegen_worlds_drop();
+    for (auto &t:framegen_real_) t.Reset();
+    for (auto &set:framegen_made_) for (auto &t:set) t.Reset();
+    for (auto &l:framegen_layer_) framegen_layer_free(l);
+    for (auto &l:framegen_menu_layer_) framegen_layer_free(l);
+    framegen_skip_cpu_=nullptr;
+    if (framegen_skip_readback_) r_.release_later(framegen_skip_readback_.Detach());
+    if (framegen_skip_src_) r_.release_later(framegen_skip_src_.Detach());
+    framegen_made_frame_=0;
+}
+// A lower multiplier (4x to 2x): set `k`'s made frames past those the helper's pictures have, let go. Only right after the
+// presenter gave the set out (next: what was shown from it is done). By the pictures' own count, never by the frame's
+// (framegen_count_ is 0 in any frame without a hand-off: its pictures would go and be made again at the next). Without
+// pictures (new ones on their way) nothing is known, and nothing goes.
+void framegen_made_trim(unsigned k) {
+    const unsigned most=helper_tex_.between_count();
+    if (!most) return;
+    for (unsigned i=most;i<look::max_between;++i) {
+        framegen_made_[k][i].Reset();
+        look_passes_.drop(framegen_world_[k][i]);   // (the real frame's is the last, kMade: never here)
+    }
+}
+static_assert(look::max_between==FramePresenter::kMade,"a set's worlds: the made frames', then the real one's");
 bool framegen_failed_=false;        // the presenter could not start: not tried again until the setting changes
 unsigned framegen_made_frame_=0;    // the made frames the last frame showed (the limit holds the game at 1 / (this + 1) then)
 int window_place_=0;                // the game's window at the last Present: 0 in front, 1 behind another, 2 minimised (changes logged: issue 56)
@@ -2484,9 +2513,11 @@ uint32_t helper_light_key(const LookOptions &want,uint32_t &sun) {
     long state=look::PartOff; unsigned result=0;
     link.bounce_status(state,result);
     if (state==look::PartFailed && link.bounce_light()) link.drop_bounce();
-    else if (const unsigned f=link.sun_features(); (helper_light_used_&look::EarlyBounce) && (!f || (f&look::SunRays))) link.make_bounce();
+    else if (const unsigned f=link.sun_features(); (helper_light_used_&look::EarlyBounce) && (!f || (f&look::SunRays)) &&
+             (wants_bounce(want) || !link.bounce_resting())) link.make_bounce();   // (let go for want of use: only once wanted again)
     sun=helper_light_used_&look::EarlySun ? 1u : 0u;
-    return link.bounce_light() ? look::GenerationBounce | (helper_views_used_ ? look::GenerationViews : 0u) : 0u;
+    // (Let go, the bit stays: nothing about the other pictures changed, so no new ones, and no flash of the plain picture.)
+    return link.bounce_light() || link.bounce_resting() ? look::GenerationBounce | (helper_views_used_ ? look::GenerationViews : 0u) : 0u;
 }
 void helper_drop() {
     // Every picture of a set is let go once the graphics card is past this frame. (The right eye's picture before effects and
@@ -2512,6 +2543,34 @@ void helper_drop() {
     if (helper_result_srv_!=UINT_MAX) r_.srv_cpu.release(helper_result_srv_);
     helper_result_srv_=UINT_MAX; helper_tex_.generation=0; helper_result_state_=D3D12_RESOURCE_STATE_COMMON;
     helper_size_[0]=helper_size_[1]=helper_result_[0]=helper_result_[1]=0; helper_format_=DXGI_FORMAT_UNKNOWN; helper_sr_mode_=0; helper_hdr_=false;
+}
+
+// At Present: what the helper holds for a look nobody has used for a while (idle_pictures.hpp) goes, on both sides, and the
+// helper itself stays: started afresh it takes seconds, while its pictures take a moment. Two things, each with a clock of
+// its own: the shared set, once nothing wants the helper (XIris Graphics off, or this window paused in the background), and
+// bounce light's pictures, nearly a gigabyte with the helper's own memory for them, also while the helper goes on without
+// them (Shadow Maps, Lighting Off with upscaling). What takes the helper long to make stays: its programs, the upscaler,
+// the zone's shapes. A helper started ahead of the character's look keeps what it opened for it.
+IdlePictures idle_set_, idle_bounce_;
+void helper_idle(const LookOptions &want,uint64_t now) {
+    LookLink &link=r_.look_link;
+    if (!helper_wanted_once_ || link.state()==LookLink::Off || link.state()==LookLink::Starting) { idle_set_=idle_bounce_={}; return; }
+    if (idle_set_.due(helper_tex_.generation!=0,wants_pictures(want),now)) {
+        log("native: look helper: its shared pictures let go (nothing has used them for %llu s; generation %llu)",
+            static_cast<unsigned long long>(IdlePictures::keep_ms/1000),static_cast<unsigned long long>(helper_tex_.generation));
+        helper_drop();
+        sun_targets_.release(); eye_sun_.release();   // (they hold the set's sun pictures too ...)
+        for (LookMotion &m:eye_motion_) m.release();  // (... and in the headset its motion and depth; flat's go as motion is switched off)
+        link.let_pictures_go();
+    }
+    long state=look::PartOff; unsigned result=0;
+    link.bounce_status(state,result);
+    if (idle_bounce_.due(link.bounce_light() && state==look::PartReady,wants_bounce(want),now)) {   // (not while the helper is opening them)
+        log("native: look helper: bounce light's pictures let go (nothing has used them for %llu s)",
+            static_cast<unsigned long long>(IdlePictures::keep_ms/1000));
+        bounce_release();
+        link.let_bounce_go();
+    }
 }
 
 // At Present, once the next frame's look and world size are settled: a new try, the lazy start, the link's checks, and
@@ -2631,6 +2690,7 @@ void helper_frame_end(const LookOptions &want) {
                 "could not start (xiris-helper.log says why)" : "off",result);
         }
     }
+    helper_idle(want,tick);
     helper_sr_armed_=helper_sr_armed_ || want.dlss;
     if (!want.helper) { helper_gate_="off"; return; }
     // VR: the eyes' (look_eyes.inl). What follows is flat's twin of eyes_publish: a change to DLSS's mode, the keys or the
@@ -2872,10 +2932,10 @@ void helper_after_hand_off(const look::Slot &slot) {
         bounce_spacing_=slot.bounce_spacing; bounce_epoch_=sun_epoch_; bounce_frame_=picture_frame()+1;
     }
     helper_last_frame_=r_.frame;
-    // (the helper's own rule: a check view stops it, and without its parts made it keeps today's light)
+    // (the helper's own rule: a check view stops it, and without its parts or the light meters it keeps today's light)
     long traced=look::PartOff; unsigned traced_code=0;
     r_.look_link.traced_status(traced,traced_code);
-    if (slot.traced && !slot.sun_view && !slot.bounce_view && traced==look::PartReady) traced_frame_=r_.frame;
+    if (slot.traced && slot.bounce && !slot.sun_view && !slot.bounce_view && traced==look::PartReady) traced_frame_=r_.frame;
     // (HandoffEnd first after the queue's wait, before the buffer copies recorded from here)
     if (r_.frame_times) { r_.gpu_mark_first(FrameTimes::HandoffEnd); r_.frame_times->handoff(slot.n); }
 }
@@ -3199,13 +3259,10 @@ void framegen_control() {
                 static_cast<unsigned long long>(framegen_layer_frames_),static_cast<unsigned long long>(framegen_layer_draws_),
                 static_cast<unsigned long long>(framegen_mask_frames_),static_cast<unsigned long long>(framegen_names_moved_));
             presenter_.stop();
-            framegen_worlds_drop();
-            for (auto &t:framegen_real_) t.Reset();   // (its pictures too: made again when it comes back on)
-            for (auto &set:framegen_made_) for (auto &t:set) t.Reset();
-            framegen_made_frame_=false;
-            for (auto &l:framegen_layer_) framegen_layer_free(l);
-            for (auto &l:framegen_menu_layer_) framegen_layer_free(l);
         }
+        // Its pictures too (made again when it comes back on), whoever stopped the presenter: the screen's change of format
+        // (hdr_frame, with XIris Graphics switched off in HDR), a Reset or a failure did so before it was off here.
+        framegen_pictures_drop();
         return;
     }
     if (!presenter_.running() && !framegen_failed_) {
@@ -3222,7 +3279,10 @@ void framegen_control() {
             log("native: frame generation: NVIDIA's flip metering %d (feedback 0x%X: 1 no independent flip, 2 mirroring), Reflex %d"
                 " (low latency %d, independent flip %d)",p.flip,p.flip_feedback,p.reflex,int(p.low_latency),int(p.iflip));
         }
-        else { framegen_failed_=true; log("native: frame generation could not start (%s); the real frames as usual",presenter_.why()); }
+        else {   // (after a Reset or a change of the screen's format its pictures may still be there)
+            framegen_failed_=true; log("native: frame generation could not start (%s); the real frames as usual",presenter_.why());
+            framegen_pictures_drop();
+        }
     }
     // The screen, every 10 seconds at 60 (the window may move to another): frames timed on one that refreshes when a frame
     // arrives (G-Sync), on vblanks on one that does not (else they tear); not known (no answer from NVIDIA's driver): timed.
@@ -3309,13 +3369,14 @@ void framegen_present(Image *bb, VrProducer *producer) {
     replay_flush();   // (spells' haze steps held: distort_replay.inl)
     const UINT w=bb->width,h=bb->height;
     const unsigned k=presenter_.next(), count=(std::min)(framegen_count_,look::max_between);
+    framegen_made_trim(k);
     bool pictures=w==r_.width && h==r_.height && distortion_texture(framegen_real_[k],w,h,D3DFMT_A8R8G8B8);
     for (unsigned i=0;i<count && pictures;++i) pictures=distortion_texture(framegen_made_[k][i],w,h,D3DFMT_A8R8G8B8);
     if (!pictures) {   // (no memory, or a size the swap chain does not have yet)
         log("native: frame generation stopped: its pictures could not be made at %ux%u; the real frames as usual",w,h);
         presenter_.stop();
         framegen_failed_=true;
-        framegen_made_frame_=0;
+        framegen_pictures_drop();   // (those that could be made: the card is full)
         framegen_between_wait(true);
         if (r_.hdr && hdr_world_frame_==r_.frame) r_.hdr_world=look_passes_.read(hdr_world_);   // (this frame's HDR world)
         r_.present(bb->res,bb->state,producer);

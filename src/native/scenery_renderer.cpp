@@ -1026,6 +1026,10 @@ bool SceneryRenderer::render(const SceneRegistry &scene,const SceneryTarget &tar
     // Our own water's: two 32 bits a unit square (the level's bits, and the upper water's or, off the water, the shore's). The game's sea sheets': the
     // height over each 4 units' square, and how much of the sheet shows there (WaterSheets).
     const WaterMap &map=scene.water_map; const WaterSheets &sheets=scene.water_sheets;
+    // Textures of a map that is gone go too: a zone without water and Lighting Off never ask for another, and kept the last
+    // sea's. By the map alone, not by what this pass draws: in the headset a view without our light comes before the eyes.
+    if(map.empty() || water_tex_.generation!=scene.water_generation) { map_release(water_tex_); map_release(inside_tex_); }
+    if(map.empty() || sheets_tex_.generation!=scene.water_sheets_generation) map_release(sheets_tex_);
     const bool wet=sun_own_ && water_on_ && !map.empty() && map_upload(water_tex_,scene.water_generation,map.width,map.height,DXGI_FORMAT_R32G32_UINT,[&](uint32_t *row,UINT y) {
         for(size_t x=0,i=size_t(y)*map.width;x<size_t(map.width);++x,++i) {
             memcpy(row+2*x,&map.level[i],4);

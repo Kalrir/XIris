@@ -7,7 +7,7 @@
 
 // Fixed-width shared ABI. One writer per interlocked field.
 namespace xi12::rt {
-constexpr uint32_t magic = 0x34545258, version = 28;   // 25: each shape's bounds (the shadow maps' culling); 26: ready_after; 27: the fields nothing read taken out; 28: the placement's unread identity and generations
+constexpr uint32_t magic = 0x34545258, version = 29;   // 25: each shape's bounds (the shadow maps' culling); 26: ready_after; 27: the fields nothing read taken out; 28: the placement's unread identity and generations; 29: FrameSlot::maps, structures_built
 enum : LONG { SlotFree = 0, SlotWriting = 1, SlotReady = 2, SlotReading = 3, SlotResult = 4, SlotHeld = 5 };
 constexpr uint32_t asset_slots = 16, max_geometry = 64, no_texture = UINT32_MAX;
 constexpr uint32_t frame_slots = 3, max_placements = 32768;
@@ -56,12 +56,14 @@ struct alignas(8) Placement {
     float world[16];
     uint32_t pose, fade, fill, fill_light;
 };
-// sampler: the frame's D3D12_SAMPLER_DESC (its MipLODBias the helper's texture-level bias).
+// sampler: the frame's D3D12_SAMPLER_DESC (its MipLODBias the helper's texture-level bias). maps (29): 1, this frame's
+// look draws shadow maps in place of rays (the helper then makes no ray structures for it: the first frames of a zone or
+// a helper come before any hand-off says so).
 struct alignas(8) FrameSlot {
     volatile LONG state;
     uint32_t count;
     uint64_t epoch, frame;
-    uint32_t sampler[13];
+    uint32_t sampler[13], maps;
     Placement placements[max_placements];
 };
 // The game writes magic_value, version_value and owner_pid; the counters are the helper's (read by the game's log and
@@ -71,7 +73,7 @@ struct alignas(8) Control {
     volatile LONG assets_built, asset_failures, alpha_built;
     alignas(8) volatile LONG64 scene_epoch;
     AssetSlot assets[asset_slots];
-    volatile LONG tlas_built, tlas_incomplete, tlas_instances, tlas_live, alpha_textures_opened;
+    volatile LONG tlas_built, tlas_incomplete, tlas_instances, tlas_live, alpha_textures_opened, structures_built;
     FrameSlot frames[frame_slots];
     alignas(8) volatile LONG64 owner_done;   // (26) the renderer's own fence, completed so far (written with no shared fences)
 };

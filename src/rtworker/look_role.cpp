@@ -814,6 +814,19 @@ class Helper {
     unsigned bounce_casters_ = 0, bounce_settle_ = 0;   // the scenery's size at the last job; jobs left measuring anew
     const char *bounce_why_ = "";              // the last pass's answer (one log line at each change)
     void open_bounce();
+    // Bounce light's pictures and memory (about a gigabyte with the renderer's share) come and go with the renderer's two
+    // pictures (Control::bounce_pictures), which it lets go when nothing has wanted them for a while. The programs stay.
+    static constexpr unsigned kBounceSteps = 6;   // one big picture or buffer a step (open_bounce_step), the views last
+    static constexpr ULONGLONG kBounceRetryMs = 30000;
+    uint64_t bounce_number_ = 0;       // the renderer's pictures we hold, or are opening (0: none)
+    unsigned bounce_step_ = 0;         // the steps done for them (kBounceSteps: open)
+    bool bounce_leaving_ = false;      // the renderer let them go: ours go once our queue is past bounce_last_use_
+    uint64_t bounce_last_use_ = 0;
+    uint64_t bounce_refused_ = 0;      // the pictures there was no room for ...
+    ULONGLONG bounce_refused_at_ = 0;  // ... and when (tried again after kBounceRetryMs)
+    HRESULT open_bounce_step(const char *&what);
+    void close_bounce();
+    bool follow_bounce(bool whole);
     // Each part is opened once (one that failed is not tried again): at the start, as XI12_LIGHT_EARLY names it, else for
     // the first generation that asks for it (open_parts). The check views and path tracing stand on bounce light's root.
     bool sun_tried_ = false, bounce_tried_ = false, views_tried_ = false, traced_tried_ = false, pq_tried_ = false;
@@ -2227,25 +2240,23 @@ bool Helper::sun_pass(ID3D12GraphicsCommandList2 *list, Opened &g, const Slot &s
     return true;
 }
 
-// Bounce light's pictures, memory and pipelines. It stands on the sun's scene ring; without it, or on a failure here,
-// bounce light is off with its reason in bounce_state and bounce_result, and the rest of the helper is unaffected.
-void Helper::open_bounce() {
-    HRESULT hr = sun_pso_ ? S_OK : E_NOTIMPL;
-    const char *step = "the sun pass it stands on";
+// The next step of opening bounce light's pictures and memory for the renderer's two (bounce_number_): `what` says which.
+HRESULT Helper::open_bounce_step(const char *&what) {
+    HRESULT hr = S_OK;
     const auto fits = [](ID3D12Resource *t, DXGI_FORMAT format, uint32_t width, uint32_t height) {
         const D3D12_RESOURCE_DESC d = t->GetDesc();
         return d.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D && d.Format == format && d.Width == width && d.Height == height &&
                d.DepthOrArraySize == 1 && d.MipLevels == 1 && (d.Flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
     };
-    if (SUCCEEDED(hr)) {
-        step = "the renderer's two pictures";
-        hr = open_shared(L"bouncelight", 0, IID_PPV_ARGS(&bounce_light_));
+    if (bounce_step_ == 0) {
+        what = "the renderer's two pictures";
+        hr = bounce_number_ ? open_shared(L"bouncelight", bounce_number_, IID_PPV_ARGS(&bounce_light_)) : HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND);
+        if (SUCCEEDED(hr))
+            hr = open_shared(L"bouncereach", bounce_number_, IID_PPV_ARGS(&bounce_reach_));
+        if (SUCCEEDED(hr) && !(fits(bounce_light_.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT, bounce_light_width, bounce_light_height) &&
+                               fits(bounce_reach_.Get(), DXGI_FORMAT_R16G16_FLOAT, bounce_reach_width, bounce_reach_height)))
+            hr = E_INVALIDARG;
     }
-    if (SUCCEEDED(hr))
-        hr = open_shared(L"bouncereach", 0, IID_PPV_ARGS(&bounce_reach_));
-    if (SUCCEEDED(hr) && !(fits(bounce_light_.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT, bounce_light_width, bounce_light_height) &&
-                           fits(bounce_reach_.Get(), DXGI_FORMAT_R16G16_FLOAT, bounce_reach_width, bounce_reach_height)))
-        hr = E_INVALIDARG;
     const D3D12_HEAP_PROPERTIES heap{D3D12_HEAP_TYPE_DEFAULT};
     const auto copy_of = [&](ID3D12Resource *shared, ComPtr<ID3D12Resource> &out) {
         D3D12_RESOURCE_DESC d = shared->GetDesc();
@@ -2254,18 +2265,116 @@ void Helper::open_bounce() {
         return dev_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &d, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, nullptr,
                                              IID_PPV_ARGS(&out));
     };
-    ID3D12Device *const dev = dev_.Get();
     const UINT64 meters = UINT64(kBounceMeters) * kBounceRays * 8;
-    if (SUCCEEDED(hr)) {
-        step = "its memory";
+    if (bounce_step_ >= 1 && bounce_step_ <= 4)
+        what = "its memory";
+    if (bounce_step_ == 1)
         hr = copy_of(bounce_light_.Get(), bounce_light_was_);
+    if (bounce_step_ == 2)
+        hr = copy_of(bounce_reach_.Get(), bounce_reach_was_);
+    if (bounce_step_ == 3)   // (never read before a meter's first measuring writes it)
+        hr = make_buffer(dev_.Get(), meters, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, bounce_spots_);
+    if (bounce_step_ == 4)   // (written with the spots)
+        hr = make_buffer(dev_.Get(), meters, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, bounce_spot_fills_);
+    if (bounce_step_ == 5) {
+        what = "its views";
+        if (bounce_views_.first == UINT32_MAX)   // (the same place in the heap each time)
+            bounce_views_ = scene_.take_views(4);
+        if (bounce_views_.first == UINT32_MAX)
+            hr = E_OUTOFMEMORY;
+        if (SUCCEEDED(hr)) {
+            D3D12_CPU_DESCRIPTOR_HANDLE at = scene_.heap()->GetCPUDescriptorHandleForHeapStart();
+            at.ptr += SIZE_T(bounce_views_.first) * srv_size_;
+            ID3D12Resource *pictures[4] = {bounce_light_was_.Get(), bounce_reach_was_.Get(), bounce_light_.Get(), bounce_reach_.Get()};
+            for (unsigned i = 0; i < 4; ++i, at.ptr += srv_size_) {
+                const DXGI_FORMAT format = i & 1 ? DXGI_FORMAT_R16G16_FLOAT : DXGI_FORMAT_R16G16B16A16_FLOAT;
+                if (i < 2) {
+                    const D3D12_SHADER_RESOURCE_VIEW_DESC sv = plain_view(format);
+                    dev_->CreateShaderResourceView(pictures[i], &sv, at);
+                } else {
+                    D3D12_UNORDERED_ACCESS_VIEW_DESC uv{};
+                    uv.Format = format;
+                    uv.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
+                    dev_->CreateUnorderedAccessView(pictures[i], nullptr, &uv, at);
+                }
+            }
+        }
     }
     if (SUCCEEDED(hr))
-        hr = copy_of(bounce_reach_.Get(), bounce_reach_was_);
-    if (SUCCEEDED(hr))   // (never read before a meter's first measuring writes it)
-        hr = make_buffer(dev, meters, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, bounce_spots_);
-    if (SUCCEEDED(hr))   // (written with the spots)
-        hr = make_buffer(dev, meters, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, bounce_spot_fills_);
+        ++bounce_step_;
+    return hr;
+}
+
+// Bounce light's pictures and memory go (our queue is past them); what was measured goes with them, so the meters start as
+// in a new zone.
+void Helper::close_bounce() {
+    bounce_light_.Reset(), bounce_reach_.Reset(), bounce_light_was_.Reset(), bounce_reach_was_.Reset();
+    bounce_spots_.Reset(), bounce_spot_fills_.Reset();
+    bounce_number_ = 0;
+    bounce_step_ = 0;
+    bounce_leaving_ = false;
+    bounce_epoch_ = UINT64_MAX - 1;
+    bounce_spacing_ = 0;
+    bounce_lit_ = bounce_wiped_ = false;
+    bounce_arrived_ = 0;
+}
+
+// Once bounce light has been opened: its memory goes when the renderer has let its two pictures go, and is made again when
+// it has made new ones. `whole`: all of it now (new pictures are being opened, and no hand-off waits); else one step a call,
+// so that a hand-off never waits for more than one of these big allocations. True: there is more to do at once.
+bool Helper::follow_bounce(bool whole) {
+    if (!bounce_pso_)
+        return false;   // (never opened, or it could not be)
+    const uint64_t asked = read64(c_->bounce_pictures);
+    if (bounce_number_ && bounce_number_ != asked) {
+        if (!bounce_leaving_) {
+            bounce_leaving_ = true;
+            bounce_last_use_ = fence_value_;
+            InterlockedExchange(&c_->bounce_state, PartOff);
+            InterlockedExchange(&c_->bounce_ready, 0);
+            write64(c_->bounce_opened, 0);
+        }
+        if (whole ? !wait_own(bounce_last_use_) : fence_->GetCompletedValue() < bounce_last_use_)
+            return false;   // (looked at again at the next pass)
+        close_bounce();
+        if (log())
+            fprintf(log_, "bounce: its memory let go (nothing has wanted it for a while)\n"), fflush(log_);
+    }
+    if (!asked || bounce_step_ == kBounceSteps ||
+        (bounce_refused_ == asked && GetTickCount64() - bounce_refused_at_ < kBounceRetryMs))
+        return false;
+    bounce_number_ = asked;
+    const char *what = "";
+    HRESULT hr;
+    do
+        hr = open_bounce_step(what);
+    while (whole && SUCCEEDED(hr) && bounce_step_ < kBounceSteps);
+    if (FAILED(hr)) {   // no room now: none of it held, and tried again later (the renderer waits, its scenery without the meters)
+        close_bounce();
+        bounce_refused_ = asked;
+        bounce_refused_at_ = GetTickCount64();
+        if (log())
+            fprintf(log_, "bounce: not made again: %s (0x%08X); the next try in %llu s\n", what, unsigned(hr), kBounceRetryMs / 1000), fflush(log_);
+        return false;
+    }
+    if (bounce_step_ < kBounceSteps)
+        return true;
+    write64(c_->bounce_opened, bounce_number_);
+    InterlockedExchange(&c_->bounce_state, PartReady);
+    if (log())
+        fprintf(log_, "bounce: its memory made again\n"), fflush(log_);
+    return false;
+}
+
+// Bounce light's pictures, memory and pipelines. It stands on the sun's scene ring; without it, or on a failure here,
+// bounce light is off with its reason in bounce_state and bounce_result, and the rest of the helper is unaffected.
+void Helper::open_bounce() {
+    HRESULT hr = sun_pso_ ? S_OK : E_NOTIMPL;
+    const char *step = "the sun pass it stands on";
+    ID3D12Device *const dev = dev_.Get();
+    bounce_number_ = read64(c_->bounce_pictures);
+    while (SUCCEEDED(hr) && bounce_step_ + 1 < kBounceSteps)   // (its views last, below)
+        hr = open_bounce_step(step);
     if (SUCCEEDED(hr))
         hr = make_buffer(dev, kRing * kBounceBlock, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ, bounce_constants_);
     if (SUCCEEDED(hr))
@@ -2340,29 +2449,10 @@ void Helper::open_bounce() {
     if (SUCCEEDED(hr))
         hr = make_pipeline(dev, bounce_root_.Get(), {kLookBounce_wipe, sizeof kLookBounce_wipe}, bounce_wipe_pso_);
     // (the check views, the true picture and path tracing, on this root: open_views and open_traced, at their first use)
-    if (SUCCEEDED(hr)) {
-        step = "its views";
-        bounce_views_ = scene_.take_views(4);
-        if (bounce_views_.first == UINT32_MAX)
-            hr = E_OUTOFMEMORY;
-    }
-    if (SUCCEEDED(hr)) {
-        D3D12_CPU_DESCRIPTOR_HANDLE at = scene_.heap()->GetCPUDescriptorHandleForHeapStart();
-        at.ptr += SIZE_T(bounce_views_.first) * srv_size_;
-        ID3D12Resource *pictures[4] = {bounce_light_was_.Get(), bounce_reach_was_.Get(), bounce_light_.Get(), bounce_reach_.Get()};
-        for (unsigned i = 0; i < 4; ++i, at.ptr += srv_size_) {
-            const DXGI_FORMAT format = i & 1 ? DXGI_FORMAT_R16G16_FLOAT : DXGI_FORMAT_R16G16B16A16_FLOAT;
-            if (i < 2) {
-                const D3D12_SHADER_RESOURCE_VIEW_DESC sv = plain_view(format);
-                dev_->CreateShaderResourceView(pictures[i], &sv, at);
-            } else {
-                D3D12_UNORDERED_ACCESS_VIEW_DESC uv{};
-                uv.Format = format;
-                uv.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
-                dev_->CreateUnorderedAccessView(pictures[i], nullptr, &uv, at);
-            }
-        }
-    }
+    if (SUCCEEDED(hr))
+        hr = open_bounce_step(step);
+    if (SUCCEEDED(hr))
+        write64(c_->bounce_opened, bounce_number_);
     InterlockedExchange(&c_->bounce_result, LONG(hr));
     InterlockedExchange(&c_->bounce_state, SUCCEEDED(hr) ? PartReady : PartFailed);
     if (log()) {
@@ -2380,8 +2470,8 @@ void Helper::open_bounce() {
         traced_pso_.Reset();
         bounce_constant_values_ = nullptr;
         bounce_lamp_constant_values_ = nullptr;
-        bounce_light_.Reset(), bounce_reach_.Reset(), bounce_light_was_.Reset(), bounce_reach_was_.Reset();
-        bounce_spots_.Reset(), bounce_spot_fills_.Reset(), bounce_constants_.Reset(), bounce_lamp_constants_.Reset();
+        close_bounce();
+        bounce_constants_.Reset(), bounce_lamp_constants_.Reset();
     }
 }
 
@@ -2607,7 +2697,7 @@ uint32_t Helper::fill_lamps(const Slot &slot) {
     return n;
 }
 bool Helper::bounce_pass(ID3D12GraphicsCommandList2 *list, const Slot &slot, unsigned r) {
-    if (!bounce_pso_)
+    if (!bounce_pso_ || bounce_step_ < kBounceSteps || bounce_leaving_)   // (its memory let go, or not all made again yet)
         return false;
     float mip_bias = 0;
     const D3D12_GPU_VIRTUAL_ADDRESS tlas = scene_.tlas(slot.scene_frame, mip_bias);
@@ -3897,6 +3987,20 @@ bool Helper::generations() {
     const uint64_t published = read64(c_->published);
     if (published == seen_)
         return true;
+    if (!published) {   // nothing has wanted the pictures for a while: the last ones go too (retire), once every slot is served
+        serve_written();
+        const uint64_t written = read64(c_->written);
+        for (Opened &old : open_)
+            if (!old.superseded) {
+                old.superseded = true;
+                old.retire_n = written;
+            }
+        seen_ = 0;
+        write64(c_->acknowledged, 0);
+        if (log())
+            fprintf(log_, "pictures: let go (nothing has wanted them for a while)\n"), fflush(log_);
+        return true;
+    }
     Generation g{};
     bool whole = false;
     for (int tries = 0; tries < 1000 && !whole; ++tries) {
@@ -3918,6 +4022,8 @@ bool Helper::generations() {
     // The parts these pictures ask for that are not open yet, now, before they are acknowledged (no hand-off waits on it).
 #ifdef XI12_SUN
     open_parts(g.sun != 0, (g.before & GenerationBounce) != 0, (g.before & (2 | GenerationMirrors)) != 0, (g.before & GenerationViews) != 0);
+    if (g.before & GenerationBounce)   // (its memory was let go, and is wanted with these pictures: now too)
+        follow_bounce(true);
     if (between_pq(g.before) && !pq_tried_)
         open_pq();
     if ((g.before & GenerationMirrors) && !mirror_tried_ && bounce_pso_)   // (on bounce light's root, as path tracing)
@@ -4616,11 +4722,11 @@ void Helper::sun_turned_log() {
 }
 #endif
 
-// An older generation goes once a newer one is acknowledged, every slot that may name it is served, and our queue
-// is past its last job.
+// An older generation goes once a newer one is acknowledged (or the renderer let the last one go), every slot that may name
+// it is served, and our queue is past its last job.
 void Helper::retire() {
     const uint64_t done = fence_->GetCompletedValue();
-    for (size_t i = 0; i + 1 < open_.size();)
+    for (size_t i = 0; i < open_.size();)
         if (open_[i].superseded && served_ >= open_[i].retire_n && done >= open_[i].last_use) {
 #ifdef XI12_SUN
             scene_.give_back(open_[i].sun_views);
@@ -4677,6 +4783,7 @@ int Helper::run() {
     const HANDLE waits[2] = {wake_, owner_};
     int code = 0;
     for (;;) {
+        bool more = false;   // something is left to do at once: no waiting at the end of this pass
         if (stopping())
             break;
         const HRESULT removed = dev_->GetDeviceRemovedReason();
@@ -4713,10 +4820,11 @@ int Helper::run() {
 #ifdef XI12_SUN
         sun_view_log();
         sun_turned_log();
+        more = follow_bounce(false);   // (after the hand-offs written so far: the next one waits for one step at most)
 #endif
         retire();
         drain_debug();
-        if (WaitForMultipleObjects(2, waits, FALSE, 100) == WAIT_OBJECT_0 + 1)
+        if (WaitForMultipleObjects(2, waits, FALSE, more ? 0 : 100) == WAIT_OBJECT_0 + 1)
             break;   // the owner is gone
     }
     wait_own(fence_value_);   // nothing of ours still on the GPU when its objects go

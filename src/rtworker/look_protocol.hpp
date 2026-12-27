@@ -14,7 +14,7 @@
 #include <dxgiformat.h>
 
 namespace xi12::look {
-constexpr uint32_t magic = 0x4B4F4F4C, version = 62;   // 32:the effects mask; 33: the true picture; 34: path tracing; 35: each area's fog; 36: the air, the painted colours' dial; 37: the sky's rings; 38: which surfaces mirror, lamp halos, still water; 39: path tracing and streaks in the eyes; 40: frame generation; 41: its answer on a fence of its own ("<mapping>-between"); 42: FSR; 43: FSR frame generation; 44: AMD's Ray Regeneration; 45: sun capabilities; 46: a cave's light; 48: no shared fences under Wine (cpu_fences, look_relay.hpp); 49: DLSS 5; 50: each lamp's own body (lamp_own); 51: the game's sky round the eye; 52: an HDR world (its sunlight and sky dials; NVIDIA's made frames in HDR10's form); 53: DLSS 5's model, its passes, its own skin mask's switch, its amount past 1 on every pixel; 54: the light's parts made at their first use (Generation::sun, bits 1 to 3; XI12_LIGHT_EARLY); 55: the fields nothing read taken out; 56: the plant self-pass (plant_pass), the meters' speed (bounce_speed) and path tracing's sky dial taken out (each was always the same); 57: the eyes that adapt (eye, eye_strength, eye_speed) taken out (never on); 58: each lamp's ceiling (lamp_peak); 59: bounce light's five grids (out past 2,000 units, for Draw Distance); 60: closed-in places' steady light (traced_steady); 61: what the water mirrors (water_sun, water_glow, water_fog); 62: the passes' times while the panel shows them (cost_want)   // 'LOOK'; the parked ray role's block has its own magic
+constexpr uint32_t magic = 0x4B4F4F4C, version = 63;   // 32:the effects mask; 33: the true picture; 34: path tracing; 35: each area's fog; 36: the air, the painted colours' dial; 37: the sky's rings; 38: which surfaces mirror, lamp halos, still water; 39: path tracing and streaks in the eyes; 40: frame generation; 41: its answer on a fence of its own ("<mapping>-between"); 42: FSR; 43: FSR frame generation; 44: AMD's Ray Regeneration; 45: sun capabilities; 46: a cave's light; 48: no shared fences under Wine (cpu_fences, look_relay.hpp); 49: DLSS 5; 50: each lamp's own body (lamp_own); 51: the game's sky round the eye; 52: an HDR world (its sunlight and sky dials; NVIDIA's made frames in HDR10's form); 53: DLSS 5's model, its passes, its own skin mask's switch, its amount past 1 on every pixel; 54: the light's parts made at their first use (Generation::sun, bits 1 to 3; XI12_LIGHT_EARLY); 55: the fields nothing read taken out; 56: the plant self-pass (plant_pass), the meters' speed (bounce_speed) and path tracing's sky dial taken out (each was always the same); 57: the eyes that adapt (eye, eye_strength, eye_speed) taken out (never on); 58: each lamp's ceiling (lamp_peak); 59: bounce light's five grids (out past 2,000 units, for Draw Distance); 60: closed-in places' steady light (traced_steady); 61: what the water mirrors (water_sun, water_glow, water_fog); 62: the passes' times while the panel shows them (cost_want); 63: pictures not used for a while let go (bounce_pictures, bounce_opened, published 0)   // 'LOOK'; the parked ray role's block has its own magic
 enum : LONG { Starting = 0, Ready = 1, Failed = 2, Stopped = 3 };
 constexpr DWORD exit_other_version = 4;   // the helper's exit code when this block is another XIris version's
 constexpr DWORD exit_dll_missing = 6;     // ... when one of its graphics DLLs could not be loaded (main.cpp; xiris-helper.log names it)
@@ -59,8 +59,9 @@ struct alignas(8) Generation {
     // bits 4 and 5: its model (0 NVIDIA's default, 1 D, 2 E, 3 F). Switching either publishes a new generation, as a
     // DLSS mode does. Version 54: path tracing's pictures and program only with bit 1 (the program made for the first
     // such generation, before it is acknowledged).
-    // Bit 2 (version 54): the link's bounce light pictures exist ("<mapping>-bouncelight", "-bouncereach"), so the helper
-    // opens bounce light (its memory, its pipelines) before it acknowledges the first such generation. Bit 3: the check
+    // Bit 2 (version 54): the link's bounce light pictures exist (Control::bounce_pictures; version 63: or were let go and
+    // come back when wanted), so the helper opens bounce light (its memory, its pipelines) before it acknowledges the first
+    // such generation. Bit 3: the check
     // views of bounce light and the true picture are wanted (their pipelines made the same way).
     // Bit 8 (version 40, flat only): frame generation on these pictures: the generation has "<mapping>-g<n>-between" (the
     // result's size, between_format, unordered access) and the helper makes NVIDIA's frame generation for them before it
@@ -167,8 +168,8 @@ enum : uint32_t {
     SunTurnedNear, SunTurnedMid, SunTurnedFar, SunNoShare, sun_classes
 };
 // Bounce light: light meters on world-fixed grids around the character, kept by
-// the helper in two shared pictures the renderer makes with the link ("<mapping>-bouncelight", RGBA16F: each meter's light
-// by direction; "<mapping>-bouncereach", RG16F: how far it sees by direction, and that squared) and reads when it draws our
+// the helper in two shared pictures the renderer makes ("<mapping>-g<number>-bouncelight", RGBA16F: each meter's light
+// by direction; "<mapping>-g<number>-bouncereach", RG16F: how far it sees by direction, and that squared) and reads when it draws our
 // scenery. `bounce_grids` nested grids, each bounce_step times coarser than the one inside it: the finest of
 // 64 x 32 x 64 meters (out to the 50 units the game shows characters at: look_bounce.hlsl),
 // the others 32 x 16 x 32 (bounce_count); with the finest 2 units apart, the coarsest two (128 and 512) light far land out
@@ -473,7 +474,7 @@ struct alignas(8) Control {
     volatile LONG sun_state, sun_result, sun_casters, sun_assets;
     uint64_t link_serial;                // part of every object name
     Generation generation;               // the latest published (renderer, through generation_sequence)
-    volatile LONG64 published;           // its number (renderer, after filling `generation`)
+    volatile LONG64 published;           // its number (renderer, after filling `generation`); version 63: 0, its pictures were let go
     volatile LONG64 acknowledged;        // the generation the helper has opened and warmed up (helper)
     volatile LONG64 written;             // the last n written to a slot (renderer)
     volatile LONG64 job_count, job_ticks, job_ticks_max, gpu_frequency;   // the helper's own GPU time per job (helper)
@@ -530,6 +531,10 @@ struct alignas(8) Control {
     // by pass, in gpu_frequency ticks (helper; running totals; cost_jobs is written last).
     volatile LONG64 cost_want;
     volatile LONG64 cost_jobs, cost_ticks[cost_kinds];
+    // (version 63) Bounce light's two pictures are let go when nothing has wanted them for a while, and made again when
+    // something does: the number they are named with (renderer; 0: none now), and the number the helper has open, its own
+    // memory for them made (helper; 0: none). Bounce light runs only while the two are the same.
+    volatile LONG64 bounce_pictures, bounce_opened;
 };
 enum SunFeature : unsigned { SunRays = 1, SunMaps = 2, SunSoft = 4, RayShafts = 8, MapShafts = 16 };
 constexpr uint64_t bodies_refused_all = ~0ull;
@@ -551,7 +556,8 @@ static_assert(offsetof(Control, sun_passes) == 192 && offsetof(Control, sun_body
               offsetof(Control, between_state) == 424 && offsetof(Control, between_most) == 432 && offsetof(Control, slots) == 440 &&
               offsetof(Control, sun_features) == 440 + slot_count * sizeof(Slot) && offsetof(Control, cpu_fences) == 444 + slot_count * sizeof(Slot) &&
               offsetof(Control, relay_inputs) == 448 + slot_count * sizeof(Slot) && offsetof(Control, nr_state) == 472 + slot_count * sizeof(Slot) &&
-              offsetof(Control, cost_want) == 480 + slot_count * sizeof(Slot) && sizeof(Control) == 544 + slot_count * sizeof(Slot), "the control block's layout is part of the ABI");
+              offsetof(Control, cost_want) == 480 + slot_count * sizeof(Slot) && offsetof(Control, bounce_pictures) == 544 + slot_count * sizeof(Slot) &&
+              sizeof(Control) == 560 + slot_count * sizeof(Slot), "the control block's layout is part of the ABI");
 
 inline uint64_t read64(const volatile LONG64 &v) { return uint64_t(InterlockedCompareExchange64(const_cast<volatile LONG64 *>(&v), 0, 0)); }
 inline void write64(volatile LONG64 &v, uint64_t value) { InterlockedExchange64(&v, LONG64(value)); }
@@ -559,8 +565,8 @@ inline void write64(volatile LONG64 &v, uint64_t value) { InterlockedExchange64(
 // Object names, all from the control mapping's own unique name: "<mapping>-wake", "<mapping>-inputs", "<mapping>-done",
 // "<mapping>-g<generation>-colour|motion|depth|result|sunterm|sundepth|sunsurface|between", "<mapping>-scene": the scene for the sun's
 // rays, the scene ring (rt::Control in protocol.hpp), made by the renderer with the link and opened by the helper, and
-// "<mapping>-g<serial>-bodies": the bodies pool, its serial in Slot::bodies_pool; "<mapping>-bouncelight" and
-// "<mapping>-bouncereach": the light meters' two pictures (bounce light), made with the link.
+// "<mapping>-g<serial>-bodies": the bodies pool, its serial in Slot::bodies_pool; "<mapping>-g<number>-bouncelight" and
+// "<mapping>-g<number>-bouncereach": the light meters' two pictures (bounce light), their number in Control::bounce_pictures.
 inline void object_name(wchar_t (&out)[128], const wchar_t *mapping, const wchar_t *kind, uint64_t generation = 0) {
     if (generation) swprintf_s(out, L"%ls-g%llu-%ls", mapping, static_cast<unsigned long long>(generation), kind);
     else swprintf_s(out, L"%ls-%ls", mapping, kind);

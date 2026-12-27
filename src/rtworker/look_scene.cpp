@@ -68,6 +68,7 @@ bool LookScene::open(const wchar_t *mapping, ID3D12Device *device, ID3D12Command
     if (GetEnvironmentVariableW(L"XI12_NO_RAYS", no_rays, 4) == 1 && no_rays[0] == L'1')
         rays_ = false;
     maps_wanted_ = !rays_;
+    asked_ = tracing_ = false;
     const D3D12_DESCRIPTOR_HEAP_DESC views{D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, kViews, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0};
     if (FAILED(hr = dev_->CreateDescriptorHeap(&views, IID_PPV_ARGS(&heap_))))
         return fail("the scene's views could not be made", hr);
@@ -176,6 +177,124 @@ HRESULT LookScene::unmirror(Pending &asset) {
     return S_OK;
 }
 
+// A shape's structures, one per pose, from its buffer, on our queue ahead of every trace that names them. Failed: the shape
+// is left without them, as it was.
+HRESULT LookScene::build_structure(Shape &shape, uint32_t serial) {
+    // Alpha-tested parts are the ray's candidates (its own cut-out test); the rest is solid.
+    const uint32_t count = uint32_t(shape.parts.size());
+    std::vector<D3D12_RAYTRACING_GEOMETRY_DESC> geometry(count);
+    const D3D12_GPU_VIRTUAL_ADDRESS base = shape.source->GetGPUVirtualAddress();
+    for (uint32_t i = 0; i < count; ++i) {
+        const rt::Geometry &s = shape.parts[i];
+        D3D12_RAYTRACING_GEOMETRY_DESC &g = geometry[i];
+        g.Type = D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES;
+        g.Flags = shape.alpha ? D3D12_RAYTRACING_GEOMETRY_FLAG_NONE : D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE;
+        g.Triangles.VertexBuffer = s.pose_offset ? D3D12_GPU_VIRTUAL_ADDRESS_AND_STRIDE{base + s.pose_offset, 12}
+                                                 : D3D12_GPU_VIRTUAL_ADDRESS_AND_STRIDE{base + s.vertex_offset, s.vertex_stride};
+        g.Triangles.VertexCount = s.vertex_count;
+        g.Triangles.VertexFormat = DXGI_FORMAT_R32G32B32_FLOAT;
+        g.Triangles.IndexBuffer = base + s.index_offset;
+        g.Triangles.IndexCount = s.index_count;
+        g.Triangles.IndexFormat = DXGI_FORMAT_R32_UINT;
+    }
+    D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC build{};
+    build.Inputs.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL;
+    build.Inputs.DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY;
+    build.Inputs.NumDescs = count;
+    build.Inputs.pGeometryDescs = geometry.data();
+    build.Inputs.Flags = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE;
+    // One structure per pose, the same size each (only the positions differ), side by side in one buffer; built at
+    // once, each with its own share of one scratch buffer.
+    D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO sizes{};
+    dev_->GetRaytracingAccelerationStructurePrebuildInfo(&build.Inputs, &sizes);
+    if (!sizes.ResultDataMaxSizeInBytes)
+        return failed(E_INVALIDARG, "the driver gave shape %u's structure no size (%u parts)", serial, count);
+    const UINT64 each = aligned(sizes.ResultDataMaxSizeInBytes),
+                 each_scratch = aligned(sizes.ScratchDataSizeInBytes ? sizes.ScratchDataSizeInBytes : 1);
+    ComPtr<ID3D12Resource> blas, scratch;
+    ComPtr<ID3D12CommandAllocator> allocator;
+    ComPtr<ID3D12GraphicsCommandList4> list;
+    HRESULT hr = buffer(each * shape.pose_count, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE, blas);
+    if (SUCCEEDED(hr))
+        hr = buffer(each_scratch * shape.pose_count, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON, scratch);   // promoted on use
+    if (SUCCEEDED(hr))
+        hr = dev_->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&allocator));
+    if (SUCCEEDED(hr))
+        hr = dev_->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, allocator.Get(), nullptr, IID_PPV_ARGS(&list));
+    if (FAILED(hr))
+        return failed(hr, "shape %u's structure (%llu bytes for %u poses) or its command list could not be made", serial,
+                      (unsigned long long)(each * shape.pose_count), shape.pose_count);
+    D3D12_RESOURCE_BARRIER t{};
+    t.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    t.Transition = {shape.source.Get(), D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_STATE_COMMON,
+                    D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE};
+    list->ResourceBarrier(1, &t);
+    std::vector<D3D12_GPU_VIRTUAL_ADDRESS> poses(shape.pose_count);
+    for (uint32_t k = 0; k < shape.pose_count; ++k) {   // pose k: the parts with poses read its block
+        for (uint32_t i = 0; i < count; ++i)
+            if (const rt::Geometry &s = shape.parts[i]; s.pose_offset)
+                geometry[i].Triangles.VertexBuffer.StartAddress = base + s.pose_offset + UINT64(k) * s.vertex_count * 12;
+        build.DestAccelerationStructureData = poses[k] = blas->GetGPUVirtualAddress() + k * each;
+        build.ScratchAccelerationStructureData = scratch->GetGPUVirtualAddress() + k * each_scratch;
+        list->BuildRaytracingAccelerationStructure(&build, 0, nullptr);
+    }
+    D3D12_RESOURCE_BARRIER u{};
+    u.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+    u.UAV.pResource = blas.Get();
+    list->ResourceBarrier(1, &u);
+    std::swap(t.Transition.StateBefore, t.Transition.StateAfter);
+    list->ResourceBarrier(1, &t);
+    hr = submit(list.Get());
+    retire(std::move(scratch));   // only the build reads these
+    retire(std::move(allocator));
+    retire(std::move(list));
+    if (FAILED(hr)) {
+        retire(std::move(blas));
+        retire(shape.source);   // (held until the build is done, whatever becomes of the shape)
+        return failed(hr, "shape %u's build could not be submitted", serial);
+    }
+    shape.blas = std::move(blas);
+    shape.poses = std::move(poses);
+    InterlockedIncrement(&c_->structures_built);
+    return S_OK;
+}
+
+// The shapes a traced frame names that were kept without structures (they came while the shadow maps were drawn, or before
+// any frame said which way): built before the frame's own structure, in the order the renderer sent them (nearest first),
+// opaque ones first: one always, then within what new shapes left of the pass's budget. The rest cast from a later pass on,
+// as at a zone's arrival.
+void LookScene::build_missing(const rt::FrameSlot &frame, uint64_t &spent) {
+    if (std::none_of(shapes_.begin(), shapes_.end(), [](const auto &s) { return !s.second.blas; }))
+        return;
+    ++pass_;
+    std::vector<std::pair<uint32_t, Shape *>> missing;
+    const uint32_t count = frame.count < rt::max_placements ? frame.count : rt::max_placements;
+    for (uint32_t n = 0; n < count; ++n) {
+        const uint32_t serial = frame.placements[n].asset_serial;
+        Shape *s = shape(serial, frame.frame);
+        if (s && !s->blas && s->retry <= frame.frame && s->listed != pass_) {
+            s->listed = pass_;
+            missing.emplace_back(serial, s);
+        }
+    }
+    std::sort(missing.begin(), missing.end(), [](const auto &a, const auto &b) {
+        return a.second->alpha != b.second->alpha ? !a.second->alpha : a.first < b.first;
+    });
+    for (const auto &[serial, s] : missing) {
+        if (spent >= kBuildBudget && serial != missing.front().first)
+            break;
+        for (const rt::Geometry &g : s->parts)
+            spent += uint64_t(g.index_count / 3) * s->pose_count;
+        const HRESULT hr = build_structure(*s, serial);
+        if (FAILED(hr)) {   // (short of memory: again about a second later; refused: never)
+            why_ = "an asset could not be built";
+            result_ = unsigned(hr);
+            InterlockedIncrement(&c_->asset_failures);
+            s->retry = hr == E_OUTOFMEMORY ? frame.frame + kRetry : UINT64_MAX;
+        }
+    }
+}
+
 HRESULT LookScene::build_asset(Pending &asset) {
     const rt::AssetSlot &slot = asset.slot;
     const bool alpha = slot.alpha_test != 0;
@@ -210,73 +329,7 @@ HRESULT LookScene::build_asset(Pending &asset) {
     shape.pose_count = slot.pose_count;
     std::memcpy(shape.bounds, slot.bounds, sizeof shape.bounds);
     shape.parts.assign(slot.geometry, slot.geometry + slot.geometry_count);
-    ComPtr<ID3D12Resource> scratch;
-    ComPtr<ID3D12CommandAllocator> allocator;
-    ComPtr<ID3D12GraphicsCommandList4> list;
-    HRESULT hr = S_OK;
-    if (rays_) {   // (without rays the shape is kept for the shadow maps alone: no structure)
-        // Alpha-tested parts are the ray's candidates (its own cut-out test); the rest is solid.
-        std::vector<D3D12_RAYTRACING_GEOMETRY_DESC> geometry(slot.geometry_count);
-        const D3D12_GPU_VIRTUAL_ADDRESS base = asset.source->GetGPUVirtualAddress();
-        for (uint32_t i = 0; i < slot.geometry_count; ++i) {
-            const rt::Geometry &s = slot.geometry[i];
-            D3D12_RAYTRACING_GEOMETRY_DESC &g = geometry[i];
-            g.Type = D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES;
-            g.Flags = alpha ? D3D12_RAYTRACING_GEOMETRY_FLAG_NONE : D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE;
-            g.Triangles.VertexBuffer = s.pose_offset ? D3D12_GPU_VIRTUAL_ADDRESS_AND_STRIDE{base + s.pose_offset, 12}
-                                                     : D3D12_GPU_VIRTUAL_ADDRESS_AND_STRIDE{base + s.vertex_offset, s.vertex_stride};
-            g.Triangles.VertexCount = s.vertex_count;
-            g.Triangles.VertexFormat = DXGI_FORMAT_R32G32B32_FLOAT;
-            g.Triangles.IndexBuffer = base + s.index_offset;
-            g.Triangles.IndexCount = s.index_count;
-            g.Triangles.IndexFormat = DXGI_FORMAT_R32_UINT;
-        }
-        D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC build{};
-        build.Inputs.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL;
-        build.Inputs.DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY;
-        build.Inputs.NumDescs = slot.geometry_count;
-        build.Inputs.pGeometryDescs = geometry.data();
-        build.Inputs.Flags = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE;
-        // One structure per pose, the same size each (only the positions differ), side by side in one buffer; built at
-        // once, each with its own share of one scratch buffer.
-        D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO sizes{};
-        dev_->GetRaytracingAccelerationStructurePrebuildInfo(&build.Inputs, &sizes);
-        if (!sizes.ResultDataMaxSizeInBytes)
-            return failed(E_INVALIDARG, "the driver gave shape %u's structure no size (%u parts)", slot.serial, slot.geometry_count);
-        const UINT64 each = aligned(sizes.ResultDataMaxSizeInBytes),
-                     each_scratch = aligned(sizes.ScratchDataSizeInBytes ? sizes.ScratchDataSizeInBytes : 1);
-        hr = buffer(each * slot.pose_count, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE,
-                    shape.blas);
-        if (SUCCEEDED(hr))
-            hr = buffer(each_scratch * slot.pose_count, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON, scratch);   // promoted on use
-        if (SUCCEEDED(hr))
-            hr = dev_->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&allocator));
-        if (SUCCEEDED(hr))
-            hr = dev_->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, allocator.Get(), nullptr, IID_PPV_ARGS(&list));
-        if (FAILED(hr))
-            return failed(hr, "shape %u's structure (%llu bytes for %u poses) or its command list could not be made", slot.serial,
-                          (unsigned long long)(each * slot.pose_count), slot.pose_count);
-        D3D12_RESOURCE_BARRIER t{};
-        t.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-        t.Transition = {asset.source.Get(), D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_STATE_COMMON,
-                        D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE};
-        list->ResourceBarrier(1, &t);
-        shape.poses.resize(slot.pose_count);
-        for (uint32_t k = 0; k < slot.pose_count; ++k) {   // pose k: the parts with poses read its block
-            for (uint32_t i = 0; i < slot.geometry_count; ++i)
-                if (const rt::Geometry &s = slot.geometry[i]; s.pose_offset)
-                    geometry[i].Triangles.VertexBuffer.StartAddress = base + s.pose_offset + UINT64(k) * s.vertex_count * 12;
-            build.DestAccelerationStructureData = shape.poses[k] = shape.blas->GetGPUVirtualAddress() + k * each;
-            build.ScratchAccelerationStructureData = scratch->GetGPUVirtualAddress() + k * each_scratch;
-            list->BuildRaytracingAccelerationStructure(&build, 0, nullptr);
-        }
-        D3D12_RESOURCE_BARRIER u{};
-        u.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
-        u.UAV.pResource = shape.blas.Get();
-        list->ResourceBarrier(1, &u);
-        std::swap(t.Transition.StateBefore, t.Transition.StateAfter);
-        list->ResourceBarrier(1, &t);
-    }
+    shape.source = asset.source;   // (the shadow maps draw from it, a view or not)
     // What a ray reads of a surface: the buffer (raw), then an alpha-tested shape's textures (its cut-out test), and each
     // part's place in the buffer (as many views as parts, so a part's entry is the first view's plus its index). An
     // opaque shape without them (the heap full, or a buffer that is no whole number of words) still blocks.
@@ -311,19 +364,15 @@ HRESULT LookScene::build_asset(Pending &asset) {
             dev_->CreateShaderResourceView(asset.textures[k].Get(), &v, at);
         }
     }
-    shape.source = asset.source;   // (the shadow maps draw from it, a view or not)
+    // Its structures while frames are traced. Otherwise (shadow maps, or no frame yet) it goes without until a traced frame
+    // names it (build_missing).
+    if (rays_ && tracing_)
+        if (const HRESULT hr = build_structure(shape, slot.serial); FAILED(hr)) {
+            give_back(shape.views);
+            return hr;
+        }
     shape.textures = std::move(asset.textures);
-    if (list) {
-        hr = submit(list.Get());
-        retire(std::move(scratch));   // only the build reads these
-        retire(std::move(allocator));
-        retire(std::move(list));
-    }
     retire(std::move(asset.source));
-    if (FAILED(hr)) {
-        retire(std::move(shape));
-        return failed(hr, "shape %u's build could not be submitted", slot.serial);
-    }
     shape.used = newest_frame_;
     if (alpha)
         InterlockedIncrement(&c_->alpha_built);
@@ -667,7 +716,7 @@ void LookScene::update(uint64_t completed) {
                 ++i;
                 continue;
             }
-            for (uint32_t g = 0; g < p.slot.geometry_count; ++g)
+            for (uint32_t g = 0; g < p.slot.geometry_count && (tracing_ || !rays_); ++g)   // (one kept without structures builds nothing)
                 spent += uint64_t(p.slot.geometry[g].index_count / 3) * p.slot.pose_count;
             HRESULT hr = p.mirror ? unmirror(p) : S_OK;
             if (SUCCEEDED(hr))
@@ -696,16 +745,21 @@ void LookScene::update(uint64_t completed) {
         if (!oldest || InterlockedCompareExchange(&oldest->state, rt::SlotReading, rt::SlotReady) != rt::SlotReady)
             break;
         if (oldest->epoch == epoch_) {
-            const bool trace = rays_ && !maps_wanted_;
+            // Rays, unless the frame's look draws shadow maps and the hand-offs so far agree or there has been none (one that
+            // asked for maps and could not have them traces after all).
+            const bool trace = rays_ && !(oldest->maps && (maps_wanted_ || !asked_));
+            tracing_ = trace;
             if (!trace)
                 ++pass_;   // (build_tlas's: each frame looks its shapes up afresh)
+            if (trace)
+                build_missing(*oldest, spent);
             const HRESULT hr = trace ? build_tlas(*oldest, completed) : S_OK;
             if (FAILED(hr)) {
                 failed(hr, "frame %llu's scene could not be built", (unsigned long long)oldest->frame);
                 why_ = "the scene could not be built";
                 result_ = unsigned(hr);
             } else {
-                MapCasters maps = maps_wanted_ ? map_casters(*oldest) : nullptr;
+                MapCasters maps = maps_wanted_ || (rays_ && !trace) ? map_casters(*oldest) : nullptr;
                 if (!trace)
                     instances_ = maps ? unsigned(maps->size()) : 0u;
                 why_ = instances_ ? "in use" : "no casters yet";

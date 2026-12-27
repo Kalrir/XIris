@@ -10,6 +10,8 @@
 // that stops on a surface can read its corners; `parts()` says where each of its parts is in that buffer.
 // On a card without ray tracing (rays() false) no structure is built: the shapes and each frame's placements are kept
 // for the sun's shadow maps alone (look_maps.hpp), which a card with ray tracing can be asked to use too (want_maps).
+// While it does, its shapes are kept without structures as well. The same helper can go back to rays at any time: the
+// shapes a traced frame names then get theirs, spread over passes as a zone's arrival is (build_missing).
 #include <future>
 #include "protocol.hpp"
 #include <d3d12.h>
@@ -33,7 +35,7 @@ class LookScene {
     bool rays() const { return rays_; }
     // A shape as the shadow maps draw it (its buffer, its parts, its textures' views at views.first + 1 + texture).
     struct Shape {
-        ComPtr<ID3D12Resource> blas;                   // every pose's structure, one after another (none without rays)
+        ComPtr<ID3D12Resource> blas;                   // every pose's structure, one after another (none without rays, or until a traced frame names it)
         std::vector<D3D12_GPU_VIRTUAL_ADDRESS> poses;  // each pose's in it
         ComPtr<ID3D12Resource> source;                 // what a ray reads of a surface it met; alpha-tested: and its textures
         std::vector<ComPtr<ID3D12Resource>> textures;
@@ -43,6 +45,8 @@ class LookScene {
         float bounds[4]{};                             // rt::AssetSlot::bounds
         std::vector<rt::Geometry> parts;
         uint64_t used = 0;   // the last renderer frame a placement named it
+        uint64_t retry = 0;   // its structure could not be made: tried again from this renderer frame (UINT64_MAX: never)
+        uint64_t listed = 0;   // build_missing's pass that listed it
     };
     // One placement for the shadow maps: its shape, pose and fade (255 for a solid shape), and its world matrix as three
     // rows (x', y', z' each a row dotted with (x, y, z, 1)). A frame's are sorted by shape, then pose.
@@ -57,8 +61,8 @@ class LookScene {
         const auto found = shapes_.find(serial);
         return found == shapes_.end() ? nullptr : &found->second;
     }
-    // Whether frames keep their placements for the maps (always without rays).
-    void want_maps(bool wanted) { maps_wanted_ = wanted; }
+    // Whether frames keep their placements for the maps (always without rays), as the last hand-off asked.
+    void want_maps(bool wanted) { maps_wanted_ = wanted, asked_ = true; }
     // New assets and placements, recorded and executed on the queue. `completed`: our fence's completed value (what the
     // GPU is past may be released or reused).
     void update(uint64_t completed);
@@ -140,6 +144,8 @@ class LookScene {
     static constexpr unsigned kSaid = 20;
     HRESULT failed(HRESULT hr, const char *format, ...);   // a shape's or scene's failure put in words for failures()
     HRESULT build_asset(Pending &asset);
+    HRESULT build_structure(Shape &shape, uint32_t serial);
+    void build_missing(const rt::FrameSlot &frame, uint64_t &spent);
     HRESULT build_tlas(const rt::FrameSlot &frame, uint64_t completed);
     MapCasters map_casters(const rt::FrameSlot &frame);
     HRESULT make_top(Top &top);
@@ -181,6 +187,8 @@ class LookScene {
     uint64_t epoch_ = UINT64_MAX;
     unsigned instances_ = 0, result_ = 0;
     bool rays_ = false, maps_wanted_ = false;
+    bool asked_ = false;     // a hand-off has said whether it wants the maps (want_maps)
+    bool tracing_ = false;   // the newest frame was traced: new shapes get their structures as they arrive
     const char *why_ = "not open";
     std::vector<std::string> failures_;
     unsigned failures_said_ = 0;
