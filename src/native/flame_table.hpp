@@ -18,9 +18,16 @@ namespace xi12::native {
 // shortcut: the file's power as it stands; the game scales a light's power by a ratio of its own while it runs (0.5 to
 // 1.4 seen), read that ratio from the zone's lit lamps if a dark lamp's light looks wrong beside them.
 struct FlameKindName { char name[9]; uint8_t sheet, glow; float reach, power, colour[3]; };
+#ifdef _MSC_VER
+#pragma warning(push)
+#pragma warning(disable : 4305)   // (its numbers are written without an f: over 9,000 lines of the build's log)
+#endif
 inline constexpr FlameKindName kFlameKinds[]{
 #include "flame_table.inl"
 };
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
 // A placed picture's row in a list sorted by name, then sheet; null: none.
 template<class Row, size_t N> const Row *placed_kind_in(const Row (&rows)[N], uint32_t shown, bool sheet, uint32_t folder) {
     char key[8];

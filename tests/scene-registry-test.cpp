@@ -866,8 +866,8 @@ int main(int argc,char **argv) {
         for(unsigned ready=0;ready<4;++ready) {
             OwnedActorBodyLedger ledger;
             CHECK(ledger.require(ready&1,ready&2)==(ready==3));
-            CHECK(ledger.candidates==1 && ledger.main_uncovered==!(ready&1) &&
-                ledger.eyes_uncovered==bool((ready&1) && !(ready&2)));
+            CHECK(ledger.candidates==1 && ledger.main_uncovered==uint64_t(!(ready&1)) &&
+                ledger.eyes_uncovered==uint64_t((ready&1) && !(ready&2)));
         }
         OwnedActorBodyLedger ledger;
         for(unsigned result=0;result<3;++result) {CHECK(ledger.require(true,true));ledger.result(result);}
@@ -1784,7 +1784,7 @@ int main(int argc,char **argv) {
         const std::array<float, 4> qa{0, 0, 0, 1}, qb{s, 0, 0, s};
         const auto a = clip(1, qa, {0, 1, 0}), b = clip(1, qb, {0, 2, 0});
         const float w = .2f, inv = float(1.0 - double(w));
-        std::array<float, 4> mixed; for (int i = 0; i < 4; ++i) mixed[i] = float(double(inv) * qa[i] + double(w) * qb[i]);
+        std::array<float, 4> mixed{}; for (int i = 0; i < 4; ++i) mixed[i] = float(double(inv) * qa[i] + double(w) * qb[i]);
         const float ty = float(2.0 * w + 1.0 * (1.0 - w));
         CHECK(same(pose({node(0, 1, 1, a), node(5, .5f, .4f, b)}), pose({node(0, 1, 1, clip(1, mixed, {0, ty, 0}))}), 1e-6));
         // A blend slot whose weight folds to 0 leaves the base pose.

@@ -2655,7 +2655,7 @@ void helper_frame_end(const LookOptions &want) {
     if (!background_look_.paused && alone && (want.helper || panel::character_applied())) {
         uint32_t light=helper_light_parts(want);
         if (const unsigned f=link.sun_features(); f && !(f&look::SunRays)) light&=look::EarlySun;   // (a card without rays: the maps alone)
-        const HelperStartNote now{want.helper,want.helper && helper_nvidia_wanted(want),light};
+        const HelperStartNote now{want.helper!=0,want.helper && helper_nvidia_wanted(want),light};
         if (!helper_note_since_ || !(now==helper_note_next_)) { helper_note_next_=now; helper_note_since_=tick; }
         else if (tick-helper_note_since_>=1000 && !(now==helper_note_)) {
             if (!write_helper_start_note(helper_note_file(),now)) log("native: look helper: xiris\\settings\\helper-start.txt could not be written; the next game starts the helper when a look asks");

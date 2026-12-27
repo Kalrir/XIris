@@ -1,5 +1,6 @@
 cmake_minimum_required(VERSION 3.15)
 project(xiris-helper LANGUAGES CXX RC)
+include(../warnings.cmake)
 if(NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
   message(FATAL_ERROR "Build xiris-helper for x64")
 endif()

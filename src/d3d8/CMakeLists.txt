@@ -1,5 +1,6 @@
 cmake_minimum_required(VERSION 3.15)
 project(d3d8to9 CXX)
+include(../warnings.cmake)
 
 # XIris: static CRT so the DLL needs nothing beside it
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
