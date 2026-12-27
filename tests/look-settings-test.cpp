@@ -1047,7 +1047,15 @@ int main() {
             unlit_tint(at, {}, tint); CHECK(tint[0] == 0 && tint[1] == 0 && tint[2] == 0);
             unlit_tint(at, {{{5, 0, 0}, {.1f, .2f, .4f}}, {{200, 0, 0}, {1, .2f, 0}}, {{1, 0, 0}, {0, 0, 0}}}, tint);
             CHECK(tint[2] == 1 && tint[0] > .24f && tint[0] < .27f && tint[1] > .49f && tint[1] < .51f);
-            CHECK(unlit_tinted(28) && !unlit_tinted(196));
+            CHECK(unlit_tinted(28) && unlit_tinted(60) && !unlit_tinted(196));
+            for (const int ruin : {16, 18, 20, 22, 38, 93})   // (Promyvion, Apollyon and Ruhotz Silvermines: no lamp of ours)
+                for (const LampPlace &p : lamp_places_in(ruin)) CHECK(!p.alone() || p.strength == 0);
+            for (const int open : {24, 25, 56, 172, 176, 196})   // (open lanterns with nothing in them: none lit by itself)
+                for (const LampPlace &p : lamp_places_in(open)) CHECK(!p.lit() || !lamp_open(kLampModels[p.model - 1]));
+            const auto any_lit = [](int zone) { const LampPlaces l = lamp_places_in(zone); return std::any_of(l.begin(), l.end(), [](const LampPlace &p) { return p.lit(); }); };
+            CHECK(any_lit(28) && any_lit(60) && any_lit(274) && !any_lit(24) && !any_lit(25) && !any_lit(56) && !any_lit(176) && !any_lit(93));   // (glass stays lit)
+            CHECK(lamp_named("ramp02          ") && lamp_named("lanp2") && lamp_named("obj_light") && !lamp_named("rampturi        ") &&
+                  !lamp_named("pa_piller02") && !lamp_named("pa_step01") && !lamp_named("nor03_rou01_l"));
             for (const LampPlace &p : kLampPlaces)   // (a candle with no flame is never lit: its bare wick shows)
                 if (p.alone() && (!std::strcmp(kLampModels[p.model - 1].kind, "candlestand") || !std::strcmp(kLampModels[p.model - 1].name, "_bo_syande00"))) CHECK(p.strength == 0);
         }
