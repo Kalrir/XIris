@@ -31,7 +31,6 @@ constexpr UINT kGridColumn = 512;
 constexpr UINT kGridColumns = UINT((std::size(grids) + kGridColumn - 1) / kGridColumn);
 static_assert(kGridColumns * 32 <= D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION);
 constexpr uint64_t kBudget = 24ull << 20;   // map bytes sent to the GPU in one frame (a zone's first frames spread over a few)
-constexpr uint64_t kUnused = 3600;          // frames: a map no draw needed for that long is let go
 std::string narrow(const std::wstring &w) {
     std::string s;
     for (wchar_t c : w)
@@ -45,12 +44,7 @@ const std::wstring &material_pack_dir() {
         const std::string set = cfg("native.material_pack");
         if (set.empty())
             return dll_dir() + L"\\materials";
-        std::wstring w(size_t(MultiByteToWideChar(CP_ACP, 0, set.c_str(), -1, nullptr, 0)), L'\0');
-        MultiByteToWideChar(CP_ACP, 0, set.c_str(), -1, w.data(), int(w.size()));
-        w.resize(wcslen(w.c_str()));
-        while (!w.empty() && (w.back() == L'\\' || w.back() == L'/'))
-            w.pop_back();
-        return w;
+        return material_folder(set);
     }();
     return dir;
 }
@@ -103,14 +97,24 @@ MaterialLabel material_label(uint64_t identity, const char (&model)[17]) {
     return {uint8_t(kind), roughness[kind]};
 }
 
+// The key of its top level (material_key), worked out once for each time the game writes that level: false for none. The
+// caller has seen that its CPU copy is there and on the GPU as written.
+static bool image_key(Image &image, uint64_t &key) {
+    if (!image.material_keyed) {
+        const auto &top = image.shadow.front();
+        image.material_keyed = material_key(uint32_t(image.format), top.data(), top.size(), image.width, image.height, image.material_content) ? 1 : 2;
+    }
+    key = image.material_content;
+    return image.material_keyed == 1;
+}
+
 uint32_t material_character(Image &image) {
     if (image.material_picture >= 0) return uint32_t(image.material_picture);
     // Leave the picture unidentified while loading so its first draw afterwards gets the finish.
     if (!labels_ready || image.any_dirty || image.shadow.empty() || image.faces != 1) return 0;
-    const auto &top = image.shadow.front();
     uint64_t key, kind = 0;
     image.material_picture = 0;
-    if (material_key(uint32_t(image.format), top.data(), top.size(), image.width, image.height, key)) {
+    if (image_key(image, key)) {
         if (!labels.find(key, kind) || kind >= sizeof roughness) kind = 0;
         image.material_picture = material_grid_tile(image) * 16 + int(kind);
     }
@@ -120,10 +124,9 @@ uint32_t material_character(Image &image) {
 int material_grid_tile(Image &image) {
     if (image.material_grid >= 0) return image.material_grid;
     if (image.any_dirty || image.shadow.empty() || image.faces != 1) return 0;
-    const auto &top = image.shadow.front();
     uint64_t key;
     image.material_grid = 0;
-    if (material_key(uint32_t(image.format), top.data(), top.size(), image.width, image.height, key)) {
+    if (image_key(image, key)) {
         const auto found = std::lower_bound(std::begin(grids), std::end(grids), key,
             [](const Grid &grid, uint64_t k) { return grid.content_key < k; });
         if (found != std::end(grids) && found->content_key == key)
@@ -200,6 +203,7 @@ void MaterialMaps::begin(Renderer &r, bool active) {
     spent_ = 0;
     frame_ = r.frame;
     now_ = GetTickCount64();
+    ++pass_;
     const int publish = material_publish(frame_, active, published_, active_);
     MaterialReader::Read got;
     while (publish && (publish < 0 || spent_ < kBudget) && reader_.take(got)) {
@@ -231,14 +235,14 @@ void MaterialMaps::begin(Renderer &r, bool active) {
                 continue;
             }
             retry_.done(got.key);
-            m.used = frame_;
+            m.used_ms = now_, m.used_pass = pass_;
             maps_.emplace(got.key, m);
             spent_ += got.file.size();
         }
     }
-    if (frame_ < swept_ + 600)
+    if (now_ < swept_ + 10000)   // (by the clock: a game in the background at one frame a second sweeps as often)
         return;
-    swept_ = frame_;
+    swept_ = now_;
     if (known_ + unknown_ != logged_) {   // (a few times a minute at most, when something changed)
         logged_ = known_ + unknown_;
         log("native: material maps: %u of our textures with maps (%u by their names), %u without, %zu maps on the GPU, %u unreadable; "
@@ -247,7 +251,7 @@ void MaterialMaps::begin(Renderer &r, bool active) {
     }
     waiting_ = 0;
     for (auto it = maps_.begin(); it != maps_.end();)
-        if (it->second.used + kUnused < frame_) {
+        if (material_unused(it->second.used_ms, now_, it->second.used_pass, pass_)) {
             drop(r, it->second);
             it = maps_.erase(it);
         } else
@@ -265,9 +269,7 @@ bool MaterialMaps::prepare(Renderer &r, Image &image, D3D12_CPU_DESCRIPTOR_HANDL
             return false;
         }
         uint64_t key = 0, map = 0;
-        const auto &top = image.shadow[0];
-        const bool by_picture = material_key(uint32_t(image.format), top.data(), top.size(), image.width, image.height, key) &&
-                                index_.find(key, map);
+        const bool by_picture = image_key(image, key) && index_.find(key, map);
         // (an HD pack's picture: the map of the game's own texture of that name)
         const bool by_name = !by_picture && identity && names_.find(identity, map);
         if (!by_picture && !by_name) {
@@ -288,7 +290,7 @@ bool MaterialMaps::prepare(Renderer &r, Image &image, D3D12_CPU_DESCRIPTOR_HANDL
             reader_.ask(image.material_map, material_path(dir_, image.material_map));
         return false;
     }
-    found->second.used = frame_;
+    found->second.used_ms = now_, found->second.used_pass = pass_;
     views[0] = r.srv_cpu.at(found->second.srv[0]);
     views[1] = found->second.res[1] ? r.srv_cpu.at(found->second.srv[1]) : r.null_srv_2d;
     return true;

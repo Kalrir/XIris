@@ -261,6 +261,7 @@ namespace xi12::native
 			dirty[s] = 0;
 			if (s == 0) {
 				material_state = 0;   // its top level written anew: its material maps looked up again
+				material_keyed = 0;
 				material_grid = -1;
 				material_picture = -1;
 			}

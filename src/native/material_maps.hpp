@@ -112,12 +112,18 @@ class MaterialReader {
 };
 // The pack's folder: `native.material_pack` in xiris.ini, or `materials` beside the renderer (resolved once).
 const std::wstring &material_pack_dir();
+// That setting's text as a folder, without a slash at its end: UTF-8 (as Notepad saves), else Windows' own code page.
+std::wstring material_folder(const std::string &set);
 // What a colour pass of renderer frame `frame` (`active`: one drawing with maps) does with the maps the reader has read:
 // 1 puts them on the GPU, once a frame (in VR both eyes draw through one scenery renderer: both take the same maps, and
 // the frame one budget); 0 leaves them (an earlier pass this frame took them, or maps were on last frame: the flat
 // view can draw without them before the eyes draw with them); -1 lets them go (maps off since before the last frame:
 // asked again when they are back on). `published`, `last_active`: the frames of the last 1 and of the last active pass.
 int material_publish(uint64_t frame, bool active, uint64_t &published, uint64_t &last_active);
+// Whether a map last needed at `used_ms`, in pass `used_pass`, is let go now: unused for a minute by the clock, however
+// slow the frames come (a game in the background), and for 60 passes, so a window shown again after a long pause keeps
+// the maps its next frames need.
+bool material_unused(uint64_t used_ms, uint64_t now_ms, uint64_t used_pass, uint64_t pass);
 
 struct Image;
 class Device;
@@ -159,7 +165,7 @@ class MaterialMaps {
     struct Map {
         ID3D12Resource *res[2]{};   // (no roughness / metal map for a pack with none)
         unsigned srv[2]{~0u, ~0u};
-        uint64_t used = 0;
+        uint64_t used_ms = 0, used_pass = 0;   // when a draw last needed it (material_unused)
     };
     bool upload(Renderer &r, const MaterialFile &mat, Map &out);
     void drop(Renderer &r, Map &m);
@@ -173,7 +179,8 @@ class MaterialMaps {
     MaterialRetry retry_;   // maps that could not be had just now
     uint64_t now_ = 0;      // (ms) the time at this pass's begin
     bool retry_said_ = false;
-    uint64_t spent_ = 0, frame_ = 0, swept_ = 0, published_ = ~0ull, active_ = 0;
+    uint64_t pass_ = 0;     // this pass, counted
+    uint64_t spent_ = 0, frame_ = 0, swept_ = 0 /* (ms) */, published_ = ~0ull, active_ = 0;
     unsigned known_ = 0, by_name_ = 0, unknown_ = 0, failed_ = 0, logged_ = 0, census_[4]{}, waiting_ = 0;
 };
 } // namespace xi12::native

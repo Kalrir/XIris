@@ -107,6 +107,30 @@ int main() {
         CHECK(material_publish(501, true, published, last_active) == 1);   // back on
     }
 
+    // Letting go of maps nothing needs: after a minute by the clock at any speed, and never on a window's first frames
+    // back from a long pause.
+    CHECK(!material_unused(5000, 64999, 10, 69) && material_unused(5000, 65000, 10, 70));   // 1 FPS: a minute, not an hour
+    CHECK(!material_unused(5000, 35000, 10, 1810));     // 60 FPS: half a minute
+    CHECK(material_unused(5000, 65000, 10, 3610));      // ... a minute
+    CHECK(!material_unused(5000, 3605000, 10, 11));     // an hour minimised, then its first frame back: kept
+    CHECK(!material_unused(5000, 3605000, 10, 69) && material_unused(5000, 3606000, 10, 70));   // ... still unneeded: let go
+
+    // The pack's folder from xiris.ini: the same folder saved as UTF-8 and in Windows' own code page, slashes at its end
+    // dropped.
+    {
+        const std::wstring folder = L"C:\\caf\u00e9\\pack";
+        CHECK(material_folder("C:\\caf\xC3\xA9\\pack") == folder);
+        CHECK(material_folder("C:\\caf\xC3\xA9\\pack\\/") == folder);
+        CHECK(material_folder("D:/materials") == L"D:/materials" && material_folder("").empty());
+        if (GetACP() != CP_UTF8) {
+            char ansi[64]{};
+            BOOL lost = FALSE;
+            const int n = WideCharToMultiByte(CP_ACP, WC_NO_BEST_FIT_CHARS, folder.c_str(), -1, ansi, int(sizeof ansi), nullptr, &lost);
+            if (n && !lost)   // (a code page without the letter cannot name the folder)
+                CHECK(material_folder(ansi) == folder);
+        }
+    }
+
     // The reader thread: a good file, a broken one and a missing one come back in the order asked, each marked as it
     // is; stop() drops what is asked and read, and the next ask starts the thread again.
     namespace fs = std::filesystem;
