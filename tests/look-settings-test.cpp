@@ -1047,7 +1047,9 @@ int main() {
             unlit_tint(at, {}, tint); CHECK(tint[0] == 0 && tint[1] == 0 && tint[2] == 0);
             unlit_tint(at, {{{5, 0, 0}, {.1f, .2f, .4f}}, {{200, 0, 0}, {1, .2f, 0}}, {{1, 0, 0}, {0, 0, 0}}}, tint);
             CHECK(tint[2] == 1 && tint[0] > .24f && tint[0] < .27f && tint[1] > .49f && tint[1] < .51f);
-            CHECK(unlit_tinted(28, "wall lamp") && !unlit_tinted(28, "candlestand") && !unlit_tinted(196, "ceiling lamp"));
+            CHECK(unlit_tinted(28) && !unlit_tinted(196));
+            for (const LampPlace &p : kLampPlaces)   // (a candle with no flame is never lit: its bare wick shows)
+                if (p.alone() && (!std::strcmp(kLampModels[p.model - 1].kind, "candlestand") || !std::strcmp(kLampModels[p.model - 1].name, "_bo_syande00"))) CHECK(p.strength == 0);
         }
         {
             LookOptions lo = s; lo.sun_own = 1;

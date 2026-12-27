@@ -502,7 +502,7 @@ std::vector<Row> lamps(const C &c) {
         toggle("lamps_own", "Lamps", "Adds realistic lighting and shadows to lamps, torches, crystals and other "
             "glowing things. When off, these use the original game lighting, including light that passes through walls. "
             "Spells and the light that fills rooms and caves stay ray-traced."),
-        toggle("lamps_dark", "Light Unlit Lanterns", "Lights lanterns, lamps and candles the game leaves dark. When off, they stay "
+        toggle("lamps_dark", "Light Unlit Lanterns", "Lights lanterns and lamps the game leaves dark. When off, they stay "
             "dark, which suits abandoned places.").indent(1).off(off),
         toggle("lamps_body", "Illuminated Lanterns", "Makes lantern glass glow evenly from within, including surfaces facing away from the light.").indent(1).off(off),
         toggle("lamps_all", "All Lamps in View", "Allows up to 512 lights within range to illuminate the scene instead of the "

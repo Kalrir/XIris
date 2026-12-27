@@ -1936,7 +1936,7 @@ void look_lamps_frame(bool own,bool surface) {
                 }
             }
         }
-        // Lamps that are a model alone: a lantern, a candle or a crystal in the zone's files with no picture at it,
+        // Lamps that are a model alone: a lantern or a crystal in the zone's files with no picture at it,
         // by its place in the list (lamp_places.hpp), while a still piece of that name stands there and shows. A light in the list
         // for one already (the game's, or its lit copy's twin's) is that lamp's and keeps its colour; else it has its own. Lit all
         // day under a cave's fixed light; elsewhere as the game's nearest light within 60 units, or by night.
@@ -1998,7 +1998,7 @@ void look_lamps_frame(bool own,bool surface) {
                     for (auto z=zone_lights_.begin();z!=zone_lights_.end();++z) if (z->second.scenery && z->second.lit)
                         if (const float d=d2(z->second.at,l.at); d<least) { least=d; light=z; }
                     l.light=light!=zone_lights_.end() ? light->first : UINT32_MAX;
-                    if (unlit_tinted(lamp_zone_,kLampModels[l.place->model-1].kind)) {
+                    if (unlit_tinted(lamp_zone_)) {
                         unlit_lights_.clear();
                         for (const auto &[key,z]:zone_lights_) if (z.scenery && z.lit) unlit_lights_.push_back({{z.at.x,z.at.y,z.at.z},{z.colour[0],z.colour[1],z.colour[2]}});
                         unlit_tint(&l.at.x,unlit_lights_,l.tint);

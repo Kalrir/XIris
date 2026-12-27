@@ -286,7 +286,7 @@ Controls how far contact shading extends. Smaller values emphasize fine creases;
 # ---- Tab: Lamps ----
 Adds realistic lighting and shadows to lamps, torches, crystals and other glowing things. When off, these use the original game lighting, including light that passes through walls. Spells and the light that fills rooms and caves stay ray-traced.=ランプ、松明、クリスタルなどの光るものに、写実的な光と影を加えます。オフにすると、壁を通り抜ける光も含めてゲーム本来の光になります。魔法の光や、部屋や洞窟を満たす光はレイトレースのままです。
 Light Unlit Lanterns=消えているランタンを灯す
-Lights lanterns, lamps and candles the game leaves dark. When off, they stay dark, which suits abandoned places.=ゲームでは消えたままのランタン、ランプ、ろうそくを灯します。オフにすると暗いままになり、廃墟のような場所に合います。
+Lights lanterns and lamps the game leaves dark. When off, they stay dark, which suits abandoned places.=ゲームでは消えたままのランタンやランプを灯します。オフにすると暗いままになり、廃墟のような場所に合います。
 Illuminated Lanterns=内側から光るランタン
 Makes lantern glass glow evenly from within, including surfaces facing away from the light.=ランタンのガラスを、光と反対側の面も含めて内側から均一に光らせます。
 All Lamps in View=視界内の全ランプを点灯
