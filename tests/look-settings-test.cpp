@@ -1036,6 +1036,8 @@ int main() {
             o.lamps_own = 1; e = look_effective(o);
             CHECK(e.lights_own && e.lamps_own && e.lamps_dark);
             CHECK(look_apply_command(o, "lamps dark off") && !look_effective(o).lamps_dark && look_effective(o).lamps_own);
+            o.lamps_own = 0, o.lamps_all = 1; CHECK(look_effective(o).lamps_all);   // (the zone's own lights go by it still)
+            o.lamps_own = 1;
             o.sun_maps = 1; CHECK(!look_effective(o).lights_own);
             o.sun_maps = 0, o.sun = 0; CHECK(!look_effective(o).lights_own);
             o.sun = 1, o.look = 0; CHECK(!look_effective(o).lights_own);

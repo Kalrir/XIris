@@ -4823,6 +4823,19 @@ int wmain(int argc, wchar_t **argv) {
         check(over(), "first run: over, and the helper in use");
         link.test_first_run(60000);
         check(trips.frame(2, look::ModeCopy) && trips.drain(), "first run: the next round trip exact");
+        {   // Lamp Intensity at 0 (a dial just above 0): the lamp pass still runs for the lights that do not go by it
+            look::Slot s{};
+            s.lamp_direct = 1e-4f, s.lamp_count = 2;
+            check(!look::lamps_drawn(s), "lamps at 0: lamps alone are not drawn");
+            s.lamp_peak[1] = look::peak_meters;
+            check(!look::lamps_drawn(s), "lamps at 0: nor a light for the meters alone");
+            s.lamp_peak[1] = look::peak_zone;
+            check(look::lamps_drawn(s), "lamps at 0: a zone's own light is drawn");
+            s.lamp_peak[1] = 255;
+            check(look::lamps_drawn(s), "lamps at 0: an effect's light is drawn");
+            s.lamp_direct = 0;
+            check(!look::lamps_drawn(s), "no lamps of ours: none drawn");
+        }
         // A part these pictures did not use before.
         link.test_first_run(100);
         link.test_hold(true);

@@ -38,12 +38,17 @@ uint lamp_own_body(uint i) { const uint b = (lamp_own[i / 16][(i / 4) & 3] >> (8
 // The most of its brightest colour lamp `i` gives a surface (lamp_peak; 0: 1, the usual, as the game's lit corners are
 // capped). A job emote's light, a unit over the floor, lit it at its full colour, pure white or solid gold: its ceiling
 // is lower, so the floor under it no longer blows out and what is farther away is lit as before (effect_lights.inl).
-float lamp_most(uint i) { const uint v = (lamp_peak[i / 16][(i / 4) & 3] >> (8 * (i % 4))) & 255; return v ? v / 255.0 : 1; }
-// The picture's dial on lamp `i`: an effect's light has its own (it does not follow Lamp Intensity), and a light for the
-// meters alone (look_protocol.hpp's peak_meters) none.
+float lamp_most(uint i) { const uint v = (lamp_peak[i / 16][(i / 4) & 3] >> (8 * (i % 4))) & 255; return v && v < 253 ? v / 255.0 : 1; }
+// The picture's dial on lamp `i`: an effect's light has its own (it does not follow Lamp Intensity), a light for the
+// meters alone (look_protocol.hpp's peak_meters) none, and a zone's light with no lamp at it (peak_zone) is as the game has it.
 float lamp_dial(uint i) {
     const uint v = (lamp_peak[i / 16][(i / 4) & 3] >> (8 * (i % 4))) & 255;
-    return v == 0 ? asfloat(lamp_set.y) : v == 254 ? 0 : asfloat(lamp_columns.z);
+    return v == 0 ? asfloat(lamp_set.y) : v == 254 ? 0 : v == 253 ? 1 : asfloat(lamp_columns.z);
+}
+// ... and the light meters' (Indirect Lamp Lighting; 0: the meters take no lamps): a zone's light as the game has it.
+float lamp_meter_dial(uint i) {
+    const uint v = (lamp_peak[i / 16][(i / 4) & 3] >> (8 * (i % 4))) & 255;
+    return v == 253 ? 1 : asfloat(lamp_more.y);
 }
 // Where a lamp's shadow rays stop, in units from its point: 1 (a lamp's own fitting stands around its flame), or half its
 // width where that is more: a crystal's light is as wide as the crystal, so nothing inside the crystal blocks it.

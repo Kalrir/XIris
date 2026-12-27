@@ -499,20 +499,20 @@ std::vector<Row> shade(const C &c) {
 std::vector<Row> lamps(const C &c) {
     const bool off = !c.on("lamps_own"), fx_off = !c.on("effect_light");
     return {
-        toggle("lamps_own", "Ray-Traced Lamps", "Adds realistic lighting and shadows to lamps, torches, crystals and other "
+        toggle("lamps_own", "Lamps", "Adds realistic lighting and shadows to lamps, torches, crystals and other "
             "glowing things. When off, these use the original game lighting, including light that passes through walls. "
             "Spells and the light that fills rooms and caves stay ray-traced."),
         toggle("lamps_dark", "Light Unlit Lanterns", "Lights lanterns, lamps and candles the game leaves dark. When off, they stay "
             "dark, which suits abandoned places.").indent(1).off(off),
         toggle("lamps_body", "Illuminated Lanterns", "Makes lantern glass glow evenly from within, including surfaces facing away from the light.").indent(1).off(off),
-        toggle("lamps_all", "All Lamps in View", "Allows up to 512 lamps within range to illuminate the scene instead of the "
+        toggle("lamps_all", "All Lamps in View", "Allows up to 512 lights within range to illuminate the scene instead of the "
             "nearest 32. Useful in areas with many lights, but may reduce performance.").indent(1),
-        slider("lamp_strength", "Lamp Intensity", 0, 300, PCT, 100, "Adjusts the brightness of environmental lights. 100% is "
-            "their normal strength.").indent(1),
-        slider("lamp_reach", "Lamp Range", 100, 400, PCT, 100, "Controls how far environmental lights reach. Higher values "
-            "extend their illumination beyond the game's original range.").indent(1),
-        slider("lamp_size", "Lamp Shadow Softness", 0, 1, "%.2f", 1, "Controls shadow softness by changing the effective size of "
-            "environmental lights. 0 creates hard-edged lamp shadows, but crystals retain their own softness.").indent(1),
+        slider("lamp_strength", "Lamp Intensity", 0, 300, PCT, 100, "Adjusts the brightness of lamps, torches, crystals and other glowing things. 100% is their normal "
+            "strength. The light the game places to fill rooms and caves keeps its own strength.").indent(1).off(off),
+        slider("lamp_reach", "Lamp Range", 100, 400, PCT, 100, "Controls how far the light of lamps reaches. Higher values extend it beyond the game's original "
+            "range. The light the game places to fill rooms and caves keeps its own range.").indent(1).off(off),
+        slider("lamp_size", "Lamp Shadow Softness", 0, 1, "%.2f", 1, "Controls shadow softness by changing the effective size of lamps. 0 creates hard-edged lamp shadows, "
+            "but crystals retain their own softness.").indent(1).off(off),
         slider("lamps_far", "Lamp Draw Distance", 100, 500, PCT, 100, "Controls how far away visible lamps, flames, glows and "
             "crystals are drawn.").any_card(),
         // Effect Lighting: its switch here, the rest in its own window (the "effect_lights" layout; panel.cpp's effects_window).
@@ -1055,7 +1055,7 @@ std::vector<std::vector<Row>> all_rows(const Values &v) {
             const std::string up = under && (under->off || c.num(under->key.c_str()) == 0) ? under->label
                 : (from == "bounce" || reflections) && !c.on("sun_bounce") ? std::string(tr("Global Illumination (GI)"))
                 : effect ? (c.on("effect_light") ? std::string() : std::string(tr("Effect Lighting")))
-                : from == "lamps" && !c.on("lamps_own") ? std::string(tr("Ray-Traced Lamps")) : std::string();
+                : from == "lamps" && !c.on("lamps_own") ? std::string(tr("Lamps")) : std::string();
             r.needs = c.vr && !r.vr_why.empty() ? r.vr_why
                 : away ? tr("Requires XIris VR.")
                 : graphics_off ? f(tr("Requires %s"), tr("XIris Graphics"))
@@ -1167,7 +1167,7 @@ namespace {
 const std::unordered_map<std::string, const char *> OLD_NAMES = {
     { "hdr_white", "Brightness (Paper White)" }, { "sun_tilt", "Sun & Moon Path Tilt" }, { "sun_size", "Sun & Moon Size" },
     { "paint_shade", "Baked Shading" }, { "bounce_lamp_strength", "Lamp GI Intensity" }, { "lamp_size", "Lamp Size" },
-    { "lamps_own", "Realistic Light Sources (Trial)\nFlame-First Lamps (Trial)\nCrystal Lighting\nCrystals Give Light" }, { "lamps_body", "Lanterns Glow From Within" }, { "spell_most", "Most Effect Lights" },
+    { "lamps_own", "Ray-Traced Lamps\nRealistic Light Sources (Trial)\nFlame-First Lamps (Trial)\nCrystal Lighting\nCrystals Give Light" }, { "lamps_body", "Lanterns Glow From Within" }, { "spell_most", "Most Effect Lights" },
     { "material_maps", "Material Maps (Trial)" }, { "traced_water", "Enhanced Water Rendering (Trial)\nWater (Trial)" },
     { "cel_fade", "Line Distance" }, { "dlss5_automask", "NVIDIA's Skin Mask" }, { "dlss5_mix", "XIris's Mixing" },
     { "dlss5_keep", "Keep XIris's Lighting" }, { "dlss5_colors", "DLSS 5 Colors" }, { "dlss5_lights", "Keep Bright Lights" },

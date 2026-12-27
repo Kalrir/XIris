@@ -437,7 +437,8 @@ uint32_t lamps_in_range_most_=0,lamps_lit_then_=0,lamps_over_frames_=0;
 // 2 a light of our own for a lamp the game gave none. And the lamps' flames behind those two rules:
 // since the last 600-frame line, the fewest and most of each in a frame.
 uint8_t frame_lamp_kinds_[look::max_lamps]{};
-bool frame_lamp_meters_[look::max_lamps]{};   // (Ray-Traced Lamps off: a lamp's light, in the light meters alone; the game draws it as before)
+bool frame_lamp_meters_[look::max_lamps]{};   // (Lamps off: a lamp's light, in the light meters alone; the game draws it as before)
+bool frame_lamp_zone_[look::max_lamps]{};     // (a light of the zone's with no lamp at it: as the game has it, whatever the lamps' dials say)
 char frame_lamp_names_[look::max_lamps][32]{};   // each one's label name (Lights Only's labels)
 char slot_lamp_names_[look::max_lamps][32]{};    // ... and each of the slot's lights, effects' too (effect_lights_slot)
 uint32_t lamps_moved_least_=UINT32_MAX,lamps_moved_most_=0,lamps_added_least_=UINT32_MAX,lamps_added_most_=0;
@@ -479,11 +480,12 @@ std::unordered_map<uint32_t,LightSeen> lights_seen_;
 std::vector<SeenPicture> seen_pictures_;
 std::vector<DirectX::XMFLOAT3> seen_lights_;
 uint64_t lights_seen_inputs_=0;
-// ... and which of them are a lamp's, for Ray-Traced Lamps off (look_lamps_frame).
+// ... and which of them are a lamp's, and which the zone's own (look_lamps_frame).
 std::unordered_map<uint32_t,LightSeen> lamp_lights_;
 std::vector<SeenPicture> lamp_pictures_;
 std::vector<DirectX::XMFLOAT3> lamp_lights_at_;
 uint64_t lamp_lights_inputs_=0;
+std::unordered_set<uint32_t> lamp_lights_said_;   // (those the log has told of: Show Light Sources)
 std::vector<UnlitNear> unlit_lights_;   // (unlit_tint's, filled at each look-up)
 std::unordered_map<uint32_t,LampLight> zone_lights_;
 std::unordered_set<uint64_t> lamp_kinds_;                // the kinds that are a light source's (once one, it stays one in this zone)
@@ -1053,7 +1055,7 @@ static const CrystalModel *crystal_model(uint32_t model) {
 void look_lamps_frame(bool own,bool surface) {
     frame_lamp_count_=0; frame_lamps_frame_=r_.frame; frame_lamp_lookup_.clear();
     lamps_lit_=own;
-    // Our own lights are the zone's lights with nothing to see at them and the effects', whatever Ray-Traced Lamps says; with it
+    // Our own lights are the zone's lights with nothing to see at them and the effects', whatever Lamps says; with it
     // on (`lamps`), the lamps too, and with Light Unlit Lanterns (`dark`) those the game leaves dark.
     const bool lamps=own && look_used_.lamps_own,dark=lamps && look_used_.lamps_dark;
     lamps_marked_=surface && scenery_ && scenery_->color.cut_ready();
@@ -1106,7 +1108,7 @@ void look_lamps_frame(bool own,bool surface) {
         const double passed=lamp_eased_at_.QuadPart ? double(now.QuadPart-lamp_eased_at_.QuadPart)/double(rate.QuadPart) : 1.0;
         lamp_eased_at_=now;
         const float ease=1.f-expf(-float((std::min)((std::max)(passed,0.0),1.0))/0.3f);
-        struct Near { float score; look::Lamp lamp; DirectX::XMFLOAT3 point; uint8_t kind; char what[32]{}; uint32_t key=UINT32_MAX; bool meters=false; };   // point: where the game has it; key: the game's light; what: its label's name (Lights Only)
+        struct Near { float score; look::Lamp lamp; DirectX::XMFLOAT3 point; uint8_t kind; char what[32]{}; uint32_t key=UINT32_MAX; bool meters=false,zone=false,flame=false; };   // (flame: lit from its lamp's flame)   // point: where the game has it; key: the game's light; what: its label's name (Lights Only)
         static thread_local std::vector<Near> nearest;   // (`near` is a macro of windows.h)
         nearest.clear();
         frame_lamps_dimmed_=0;
@@ -1660,7 +1662,7 @@ void look_lamps_frame(bool own,bool surface) {
             for (Near &e:nearest) for (const LampLight *z:lights_with_flame_) if (d2(z->at,e.point)<=kMoved) {
                 const DirectX::XMFLOAT3 &at=flames[size_t(z->flame)].at;
                 e.lamp.at[0]=at.x; e.lamp.at[1]=at.y; e.lamp.at[2]=at.z; e.lamp.size=width_of(flames[size_t(z->flame)]);
-                e.kind=1; ++moved;
+                e.kind=1; e.flame=true; ++moved;
                 break;
             }
             const size_t added_from=nearest.size();
@@ -2144,16 +2146,17 @@ void look_lamps_frame(bool own,bool surface) {
             snprintf(nearest.back().what,sizeof nearest.back().what,"crystal");
             ++added;
         }
-        // Ray-Traced Lamps off: a light of the game's at a lamp, flame, crystal or other glowing thing the game draws is that lamp's,
-        // and stays as the game draws it (the meters take it as before); any other is the zone's own light, still ours. A lantern
-        // the game leaves dark is no such lamp.
-        if (own && !lamps) {
+        // A light of the game's at a lamp, flame, crystal or other glowing thing the game draws is that lamp's; any other is the
+        // zone's own light (`zone`), hung in the open to light a room or a cave: ours to trace, at the game's own strength and
+        // reach, whatever the lamps' dials say. Lamps off: a lamp's light stays as the game draws it (the meters take it as
+        // before), and a lantern the game leaves dark is no lamp. Until the zone's pictures are known, every light is a lamp's.
+        if (own) {
             const bool known=registry && registry->flames_confirmed();
             uint64_t inputs=1469598103934665603ull;
             for (const uint64_t v:{uint64_t(known),uint64_t(known ? registry->flames_version() : 0),uint64_t(zone_lights_.size()),uint64_t(bounce_lamp_epoch_)}) inputs=(inputs^v)*1099511628211ull;
             if (lamp_lights_inputs_!=inputs) {
                 lamp_lights_inputs_=inputs;
-                lamp_lights_.clear(); lamp_pictures_.clear(); lamp_lights_at_.clear();
+                lamp_lights_.clear(); lamp_pictures_.clear(); lamp_lights_at_.clear(); lamp_lights_said_.clear();
                 if (known) {
                     for (const LampFlame &f:registry->flames())
                         if (f.lamp || f.glow_kind>=0 || f.glow==GlowCrystal || f.glow==GlowWindow) lamp_pictures_.push_back({f.at,f.lamp ? SeenAs::Lamp : SeenAs::Glow});
@@ -2161,12 +2164,18 @@ void look_lamps_frame(bool own,bool surface) {
                 }
             }
             for (Near &e:nearest) {
-                if (e.key==UINT32_MAX) { e.meters=true; continue; }   // (a crystal NPC's)
+                if (e.key==UINT32_MAX) { e.meters=!lamps; continue; }   // (a lamp of our own, a crystal NPC's)
                 const auto [i,fresh]=lamp_lights_.try_emplace(e.key);
-                if (fresh || d2(i->second.at,e.point)>0.05f*0.05f) i->second={e.point,known && light_seen(e.point,lamp_lights_at_,lamp_pictures_)};
-                if (i->second.seen || e.kind==1) { e.meters=true; e.kind=0; e.lamp.at[0]=e.point.x; e.lamp.at[1]=e.point.y; e.lamp.at[2]=e.point.z; }
+                if (fresh || d2(i->second.at,e.point)>0.05f*0.05f) i->second={e.point,!known || light_seen(e.point,lamp_lights_at_,lamp_pictures_)};
+                const bool lamp=i->second.seen || e.flame || strcmp(e.what,"game light");   // (its flame's, or a lamp took it: its label says)
+                // (Show Light Sources: each of the game's lights once, and what it was taken for)
+                if (look_used_.lamps_balls && lamp_lights_said_.insert(e.key).second)
+                    log("native: lamps you see: list: the game's light at %.1f %.1f %.1f, reach %.1f: %s",e.point.x,e.point.y,e.point.z,e.lamp.reach,
+                        !lamp ? "the zone's own (no lamp or glow at it)" : i->second.seen ? "a lamp's (a lamp or a glowing thing stands by it)" : e.flame ? "a lamp's (lit from its flame)" : e.what);
+                if (!lamp) { e.zone=true; snprintf(e.what,sizeof e.what,"zone light"); }
+                else if (!lamps) { e.meters=true; e.kind=0; e.lamp.at[0]=e.point.x; e.lamp.at[1]=e.point.y; e.lamp.at[2]=e.point.z; }
             }
-            if (!(look_used_.sun_bounce && look_used_.bounce_lamp_strength>0.f))
+            if (!lamps && !(look_used_.sun_bounce && look_used_.bounce_lamp_strength>0.f))
                 nearest.erase(std::remove_if(nearest.begin(),nearest.end(),[](const Near &e) { return e.meters; }),nearest.end());
         }
         lamps_moved_least_=(std::min)(lamps_moved_least_,moved); lamps_moved_most_=(std::max)(lamps_moved_most_,moved);
@@ -2176,7 +2185,7 @@ void look_lamps_frame(bool own,bool surface) {
         // light meters, which keep what they saw, are given the same lamps wherever the camera looks.)
         for (Near &e:nearest) {
             const float dx=e.lamp.at[0]-light_centre_.x,dy=e.lamp.at[1]-light_centre_.y,dz=e.lamp.at[2]-light_centre_.z;
-            e.score=sqrtf(dx*dx+dy*dy+dz*dz)-e.lamp.reach*(own && !e.meters ? look_used_.lamp_reach : 1.f);
+            e.score=sqrtf(dx*dx+dy*dy+dz*dz)-e.lamp.reach*(own && !e.meters && !e.zone ? look_used_.lamp_reach : 1.f);
         }
         const auto nearer=[](const Near &a,const Near &b) { return a.score<b.score; };
         size_t count=0;
@@ -2195,7 +2204,7 @@ void look_lamps_frame(bool own,bool surface) {
             frame_lamps_[i]=nearest[i].lamp;
             frame_lamp_kinds_[i]=nearest[i].kind;
             memcpy(frame_lamp_names_[i],nearest[i].what,sizeof frame_lamp_names_[i]);
-            frame_lamp_meters_[i]=nearest[i].meters;
+            frame_lamp_meters_[i]=nearest[i].meters; frame_lamp_zone_[i]=nearest[i].zone;
             if (!nearest[i].meters) frame_lamp_lookup_.add(nearest[i].point);
         }
         frame_lamp_lookup_.finish();
@@ -2237,6 +2246,8 @@ void look_lamps_slot(look::Slot &slot) {
             slot.lamp[i]=frame_lamps_[i];
             // (a crystal's light keeps its own width, the crystal's: the shaders' lamp_stop ends its rays at its edge)
             if (slot.lamp_direct>0 && frame_lamp_meters_[i]) slot.lamp_peak[i]=look::peak_meters;
+            // (a zone's light: the game's reach; its shadow's edge soft where lamps' are, by a width of its own)
+            else if (frame_lamp_zone_[i]) { slot.lamp_peak[i]=look::peak_zone; if (slot.lamp_direct>0 && look_used_.lamp_size>0) slot.lamp[i].size=look::zone_light_size; }
             else if (slot.lamp_direct>0) { slot.lamp[i].reach*=look_used_.lamp_reach; slot.lamp[i].size=copysignf((std::max)(look_used_.lamp_size,fabsf(frame_lamps_[i].size)),frame_lamps_[i].size); }
             slot.lamp_kinds[i/16]|=uint32_t(frame_lamp_kinds_[i]&3)<<(2*(i%16));
             memcpy(slot_lamp_names_[i],frame_lamp_names_[i],sizeof slot_lamp_names_[i]);
