@@ -648,6 +648,10 @@ class Helper {
     bool wait_own(uint64_t value);
     void collect(unsigned ring);
     void retire();
+    // What this process holds on the graphics card now, in MB, by Direct3D's own count. (Windows' counter for a process,
+    // which the Task Manager shows, adds every shared picture each time it is opened and never takes it off again.)
+    double card_mb();
+    ComPtr<IDXGIAdapter3> card_;
     void drain_debug();
     bool stopping() const { return InterlockedCompareExchange(&c_->stop, 0, 0) != 0; }
 
@@ -1531,6 +1535,8 @@ HRESULT Helper::start() {
     step(hr, "the device");
     if (SUCCEEDED(hr))
         hr = D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&dev_));
+    if (SUCCEEDED(hr))
+        adapter.As(&card_);   // (only for the log: card_mb)
     if (SUCCEEDED(hr) && c_->debug && SUCCEEDED(dev_.As(&info_))) {
         info_->SetMessageCountLimit(4096);
         InterlockedExchange(&c_->debug_active, LONG(c_->debug));
@@ -2365,7 +2371,7 @@ bool Helper::follow_bounce(bool whole) {
             return false;   // (looked at again at the next pass)
         close_bounce();
         if (log())
-            fprintf(log_, "bounce: its memory let go (nothing has wanted it for a while)\n"), fflush(log_);
+            fprintf(log_, "bounce: its memory let go (nothing has wanted it for a while); %.0f MB on the card now\n", card_mb()), fflush(log_);
     }
     if (!asked || bounce_step_ == kBounceSteps ||
         (bounce_refused_ == asked && GetTickCount64() - bounce_refused_at_ < kBounceRetryMs))
@@ -2389,7 +2395,7 @@ bool Helper::follow_bounce(bool whole) {
     write64(c_->bounce_opened, bounce_number_);
     InterlockedExchange(&c_->bounce_state, PartReady);
     if (log())
-        fprintf(log_, "bounce: its memory made again\n"), fflush(log_);
+        fprintf(log_, "bounce: its memory made again; %.0f MB on the card now\n", card_mb()), fflush(log_);
     return false;
 }
 
@@ -4063,8 +4069,6 @@ bool Helper::generations() {
             }
         seen_ = 0;
         write64(c_->acknowledged, 0);
-        if (log())
-            fprintf(log_, "pictures: let go (nothing has wanted them for a while)\n"), fflush(log_);
         return true;
     }
     Generation g{};
@@ -4135,7 +4139,8 @@ bool Helper::generations() {
     open_.push_back(std::move(opened));
     write64(c_->acknowledged, g.number);
     if (log())   // (with the renderer's own lines, says which side holds new pictures back)
-        fprintf(log_, "pictures: generation %llu (0x%08X) acknowledged\n", (unsigned long long)g.number, g.before), fflush(log_);
+        fprintf(log_, "pictures: generation %llu (0x%08X) acknowledged; %.0f MB on the card now\n", (unsigned long long)g.number, g.before,
+                card_mb()), fflush(log_);
     return true;
 }
 
@@ -4828,8 +4833,17 @@ void Helper::retire() {
                 scene_.give_back(open_[i].right->sun_views);
 #endif
             open_.erase(open_.begin() + long(i));
+            if (open_.empty() && log())
+                fprintf(log_, "pictures: let go (nothing has wanted them for a while); %.0f MB on the card now\n", card_mb()), fflush(log_);
         } else
             ++i;
+}
+
+double Helper::card_mb() {
+    DXGI_QUERY_VIDEO_MEMORY_INFO held{};
+    if (card_)
+        card_->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &held);
+    return double(held.CurrentUsage) / 1048576.0;
 }
 
 void Helper::drain_debug() {

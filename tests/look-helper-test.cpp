@@ -575,6 +575,22 @@ bool helper_said(long from, const char *line) {
     }
     return text.find(line) != std::string::npos;
 }
+// What the helper last said it holds on the graphics card, in MB (its line for each new set of pictures, the older set not
+// gone yet); 0: it did not say.
+double helper_card_mb(long from) {
+    std::string text;
+    if (FILE *f = _wfsopen(helper_log_path().c_str(), L"rb", _SH_DENYNO)) {
+        if (!std::fseek(f, from, SEEK_SET)) {
+            char part[4096];
+            for (size_t n; (n = std::fread(part, 1, sizeof part, f)) > 0;)
+                text.append(part, n);
+        }
+        std::fclose(f);
+    }
+    const char *const said = " acknowledged; ";
+    const size_t at = text.rfind(said);
+    return at == std::string::npos ? 0 : std::atof(text.c_str() + at + std::strlen(said));
+}
 // --golden-write <folder> / --golden <folder>: each picture of the reference set (tests 12 to 16's sun frames drawn as
 // the picture, test 27's whole look) written there by name, or compared byte for byte with what an earlier build wrote
 // there (a change that must leave the picture alone). The pictures written or compared, those that differ and their
@@ -4399,6 +4415,39 @@ void whole_look_test(Gpu &gpu) {
         traced("traced", 1 | 2);
     if (fsr_beside_helper())
         traced("traced-fsr", 1 | 2 | look::GenerationFsr);
+    // Path tracing switched on and off, again and again: the helper's memory on the card stays where it is. The first
+    // rounds make what is made once and kept.
+    const auto on_and_off = [&](const char *name, uint32_t before) {
+        constexpr unsigned kRounds = 8, kFirst = 2;
+        const long from = helper_log_end();
+        double settled = 0, now = 0;
+        bool ran = true;
+        for (unsigned round = 0; round < kRounds && ran; ++round) {
+            for (const uint32_t on : {2u, 0u}) {
+                LookLink::Textures d;
+                ran = ran && generation(look::SrDlaa, d, before | on) && d.before;
+                for (unsigned f = 0; f < 4 && ran; ++f) {
+                    halton_shift(f, shift);
+                    upload(d, shift, 1.f);
+                    look::Slot s = slot_of(all, 2, shift, d.generation, 1, f == 0);
+                    s.traced = on ? 1u : 0u;
+                    s.traced_set[look::TracedBounce] = 1, s.traced_set[look::TracedBounces] = 1;
+                    ran = job(d, s);
+                }
+                gpu.wait(gpu.value);
+            }
+            now = helper_card_mb(from);
+            if (round + 1 == kFirst)
+                settled = now;
+        }
+        printf("%s: the helper holds %.0f MB after %u times, %.0f MB after %u\n", name, settled, kFirst, now, kRounds);
+        check(ran, (std::string(name) + ": every picture made").c_str());
+        check(settled > 0 && now < settled + 16, (std::string(name) + ": the helper's memory does not climb").c_str());
+    };
+    if (!g_nvidia_dir.empty())
+        on_and_off("path tracing on and off", 1);
+    if (fsr_beside_helper())
+        on_and_off("path tracing on and off, fsr", 1 | look::GenerationFsr);
     // Bounce light let go for want of use and wanted again (version 63): the meters are measured anew, all of them in the
     // first job on the new pictures, and only that hand-off says they are lit.
     {
