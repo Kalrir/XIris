@@ -192,6 +192,7 @@ constexpr uint32_t bounce_meters = bounce_meters_before(bounce_grids);
 constexpr uint32_t bounce_light_tile = 8, bounce_reach_tile = 16;
 // On arriving in a zone (or at another spacing) every meter is measured anew, a sixteenth of every grid's z layers a job,
 // so no frame carries it all; the renderer reads the meters once all sixteen are done (Control::bounce_ready).
+// (In pictures just made, the lighting switched on or back on, one job measures them all.)
 constexpr uint32_t bounce_arrivals = 16;
 // The grids always lit; the coarser ones only while the land drawn reaches past the grid inside them.
 constexpr uint32_t bounce_grids_least = 3;

@@ -811,6 +811,7 @@ class Helper {
     bool bounce_lit_ = false;                  // every row has been lit since then
     uint32_t bounce_arrived_ = 0;              // ... of the bounce_arrivals jobs that measure every meter on arriving, those done
     bool bounce_wiped_ = false;                // the pictures are empty (no scenery came yet)
+    bool bounce_new_ = false;                  // its memory was just made: every meter in one job (bounce_pass)
     uint32_t bounce_turn_ = 0;                 // the jobs that lit a turn's rows so far
     int32_t bounce_first_[kBounceTurns][bounce_grids][3]{};   // per turn: the grids' first cells when its rows were last lit
     uint32_t bounce_grids_lit_ = bounce_grids_least;          // the grids lit (Slot::bounce)
@@ -2327,7 +2328,7 @@ HRESULT Helper::open_bounce_step(const char *&what) {
         }
     }
     if (SUCCEEDED(hr))
-        ++bounce_step_;
+        bounce_new_ = ++bounce_step_ == kBounceSteps;
     return hr;
 }
 
@@ -2341,7 +2342,7 @@ void Helper::close_bounce() {
     bounce_leaving_ = false;
     bounce_epoch_ = UINT64_MAX - 1;
     bounce_spacing_ = 0;
-    bounce_lit_ = bounce_wiped_ = false;
+    bounce_lit_ = bounce_wiped_ = bounce_new_ = false;
     bounce_arrived_ = 0;
 }
 
@@ -2819,9 +2820,11 @@ bool Helper::bounce_pass(ID3D12GraphicsCommandList2 *list, const Slot &slot, uns
         j.view[0] = slot.bounce_view;
     }
     // This job's z layers: on arriving, a sixteenth of every grid's (every meter new) until all are lit; then one turn's.
-    const bool arriving = !bounce_lit_;
+    // In memory just made (the lighting switched on, or back on after a while), all of them at once: the player is looking,
+    // and until all are lit ray tracing's picture is too dark and path tracing's, read from empty meters, too bright.
+    const bool arriving = !bounce_lit_, whole = arriving && bounce_new_;
     const uint32_t turn = bounce_turn_ % kBounceTurns;
-    const uint32_t first_layer = arriving ? bounce_arrived_ : turn, step = arriving ? bounce_arrivals : kBounceTurns;
+    const uint32_t first_layer = whole ? 0 : arriving ? bounce_arrived_ : turn, step = whole ? 1 : arriving ? bounce_arrivals : kBounceTurns;
     if (scene_.instances() != bounce_casters_) {   // the scenery changed: each turn's meters measure once more, over sixteen jobs
         bounce_casters_ = scene_.instances();
         bounce_settle_ = kBounceSettle;
@@ -2924,9 +2927,12 @@ bool Helper::bounce_pass(ID3D12GraphicsCommandList2 *list, const Slot &slot, uns
         list->SetPipelineState(bounce_pso_.Get());
         list->SetComputeRootUnorderedAccessView(3, bounce_spots_->GetGPUVirtualAddress());
         list->Dispatch(bounce_count[0][0] * bounce_count[0][1], kBounceLayers / step, grids);
-        std::memcpy(bounce_first_[first_layer % kBounceTurns], slot.bounce_first, sizeof bounce_first_[0]);
+        for (uint32_t t = first_layer % kBounceTurns; t < kBounceTurns; t += step)
+            std::memcpy(bounce_first_[t], slot.bounce_first, sizeof bounce_first_[0]);
         if (arriving) {
-            if (++bounce_arrived_ == bounce_arrivals) {   // every meter lit: the renderer may read them from this hand-off on
+            bounce_arrived_ = whole ? bounce_arrivals : bounce_arrived_ + 1;
+            bounce_new_ = false;
+            if (bounce_arrived_ == bounce_arrivals) {   // every meter lit: the renderer may read them from this hand-off on
                 bounce_lit_ = true;
                 for (auto &jobs : bounce_grid_jobs_)
                     jobs = kBounceTurns;   // (every lit grid's meters measured)
@@ -4254,7 +4260,7 @@ bool Helper::record(Opened &g, const Slot *slot, uint32_t width, uint32_t height
     }
     if (slot)
         scene_.want_maps(map_sun_pso_ && (!sun_pso_ || slot->sun_maps));
-    const auto meters = std::make_tuple(bounce_epoch_, bounce_spacing_, bounce_lit_, bounce_wiped_, bounce_arrived_, bounce_turn_,
+    const auto meters = std::make_tuple(bounce_epoch_, bounce_spacing_, bounce_lit_, bounce_wiped_, bounce_new_, bounce_arrived_, bounce_turn_,
                                         bounce_casters_, bounce_settle_);   // (put back for a retry below)
     bounce_done = slot && slot->bounce && bounce_pass(list, *slot, r);
 #endif
@@ -4327,7 +4333,7 @@ bool Helper::record(Opened &g, const Slot *slot, uint32_t width, uint32_t height
 #endif
 #ifdef XI12_SUN
             // The spoiled list's meters never ran: the copy measures the same rows, not the next ones.
-            std::tie(bounce_epoch_, bounce_spacing_, bounce_lit_, bounce_wiped_, bounce_arrived_, bounce_turn_, bounce_casters_,
+            std::tie(bounce_epoch_, bounce_spacing_, bounce_lit_, bounce_wiped_, bounce_new_, bounce_arrived_, bounce_turn_, bounce_casters_,
                      bounce_settle_) = meters;
 #endif
             Slot copy = *slot;

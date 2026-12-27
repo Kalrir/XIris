@@ -24,6 +24,7 @@ struct Part {
     bool used;
 };
 constexpr unsigned kParts = 13;
+constexpr uint32_t kBouncePart = 1u << 6;   // bounce light's place in parts_of
 void parts_of(const look::Slot &s, Part (&parts)[kParts]) {
     const Part all[kParts] = {{"upscaling", s.sr != 0}, {"shadow maps", s.sun && s.sun_maps}, {"traced shadows", s.sun && !s.sun_maps},
                               {"our sunlight", s.sun_own != 0}, {"lamps", look::lamps_drawn(s)}, {"light shafts", s.shaft_strength > 0},
@@ -264,6 +265,7 @@ bool LookLink::make_bounce() {
         return false;
     }
     bounce_resting_ = false;
+    used_parts_ &= ~kBouncePart;   // (every meter is measured in the next hand-off with it: a first run, on a slow card a long one)
     look::write64(control_->bounce_pictures, bounce_number_);
     SetEvent(wake_);
     return true;

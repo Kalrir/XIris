@@ -4399,8 +4399,8 @@ void whole_look_test(Gpu &gpu) {
         traced("traced", 1 | 2);
     if (fsr_beside_helper())
         traced("traced-fsr", 1 | 2 | look::GenerationFsr);
-    // Bounce light let go for want of use and wanted again (version 63): the meters are measured anew over sixteen jobs, and
-    // only a hand-off after the change says they are lit.
+    // Bounce light let go for want of use and wanted again (version 63): the meters are measured anew, all of them in the
+    // first job on the new pictures, and only that hand-off says they are lit.
     {
         LookLink::Textures d;
         check(generation(0, d), "meters again: pictures acknowledged");
@@ -4420,11 +4420,8 @@ void whole_look_test(Gpu &gpu) {
             Sleep(1);
         check(back() && !link.bounce_ready(), "meters again: bounce light open, no meter lit yet");
         const uint32_t first = uint32_t(link.handed()) + 1;
-        bool lit_again = true;
-        for (uint32_t k = 0; k < look::bounce_arrivals; ++k)
-            lit_again = job(d, slot_of(all, 2, shift, d.generation, 0, false)) && lit_again;
-        const uint32_t since = link.bounce_ready();
-        check(lit_again && since && int32_t(since - first) >= 0, "meters again: lit after sixteen jobs on the new pictures");
+        const bool lit_again = job(d, slot_of(all, 2, shift, d.generation, 0, false));
+        check(lit_again && link.bounce_ready() == first, "meters again: lit by the first job on the new pictures");
         // Lamp Intensity at 0 % (look_lamp_direct's 0.0001: the game's lamp light stays out): the picture without our lamps,
         // within one step of its 8 bits. (Contact shading off: it reads the lamp surface wherever the dial is above 0.)
         LookOn plain = all;
