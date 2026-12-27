@@ -1,6 +1,7 @@
 #include "owned_actor_animation.hpp"
 #include "../scene/animation_input.hpp"
 #include <cmath>
+#include <iterator>
 
 namespace xi12::native {
 using namespace scene;
@@ -84,8 +85,8 @@ bool OwnedActorAnimation::capture(uint32_t actor, uint32_t model, uint32_t manag
     }
     RigData replacement{};
     const RigData *rig = &rig_;
-    if (source_rig_ != raw_rig) {
-        const auto bones = read<uint16_t>(raw_rig + 0x32);
+    // (taken again also when another skeleton stands at its address: the bones above were checked against that one's count)
+    if (const auto bones = read<uint16_t>(raw_rig + 0x32); source_rig_ != raw_rig || rig_.bones != bones) {
         if (!bones || bones > 128)
             return refuse("skeleton bone count outside 1..128");
         const auto *bind = reinterpret_cast<const uint8_t *>(raw_rig + 0x34);
@@ -150,6 +151,9 @@ bool OwnedActorAnimation::capture(uint32_t actor, uint32_t model, uint32_t manag
     if (rig == &replacement) { rig_ = std::move(replacement); source_rig_ = raw_rig; }
     std::swap(input_, input);
     clocks_.swap(clocks);
+    // A clip only the map still holds goes: a character would keep every attack, cast and emote it has shown. This
+    // capture's and the one before's (scratch_) are held, so a steady pose copies nothing.
+    for (auto i = clips_.begin(); i != clips_.end();) i = i->second.use_count() <= 1 ? clips_.erase(i) : std::next(i);
     ready_ = true;
     return true;
 }
