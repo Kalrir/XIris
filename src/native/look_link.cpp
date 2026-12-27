@@ -394,10 +394,12 @@ void LookLink::check(uint64_t own_done) {
     if (const uint64_t past = (std::max)(done_->GetCompletedValue(), between_->GetCompletedValue()); past > last_n_) {
         const uint64_t done = past;
         // A helper that ends releases the shared fence to its maximum before its process object is signalled
-        // (seen offline); UINT64_MAX is also what a lost device of ours reads.
+        // (seen offline: 0.1 s before on a quiet PC, seconds on a busy one); UINT64_MAX is also what a lost device of ours reads.
         if (WaitForSingleObject(process_, 200) == WAIT_OBJECT_0) {
             GetExitCodeProcess(process_, &code);
             fail("the helper ended (exit code %lu)", code);
+        } else if (done == UINT64_MAX && dev_ && dev_->GetDeviceRemovedReason() == S_OK) {   // (no hand-off's number: only its end)
+            fail("the helper ended (Windows is still closing it: no exit code yet)");
         } else {
             fail("its done fence is past the last hand-off (%llu of %llu)", static_cast<unsigned long long>(done),
                  static_cast<unsigned long long>(last_n_));

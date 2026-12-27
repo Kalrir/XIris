@@ -4740,7 +4740,7 @@ int wmain(int argc, wchar_t **argv) {
         gpu.wait(gpu.value);
         Sleep(200);
         link.poll();   // the helper's debug-layer count, if any
-        link.stop();
+        link.stop(15000);   // (the game waits a second and then ends the helper: a busy PC takes longer over a clean exit)
         DWORD code = 99;
         check(process && WaitForSingleObject(process, 15000) == WAIT_OBJECT_0 && GetExitCodeProcess(process, &code) && code == 0,   // (seconds under other games' load)
               "stop: the helper exits with code 0");
