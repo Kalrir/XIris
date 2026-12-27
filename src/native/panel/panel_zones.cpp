@@ -1,6 +1,7 @@
 #include "panel_zones.hpp"
 #include "panel_i18n.hpp"
 #include "../look_settings.hpp"
+#include "../zone_here.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -14,21 +15,23 @@ struct ZoneName { int zone; const char *en, *ja; };
 constexpr ZoneName NAMES[] = {
 #include "zone_names.inl"
 };
-// Every zone whose own files light it with a fixed light in place of the sun and moon (in one weather at least), but
-// Al'Taieu (33) and Reisenjima Sanctorium (293), which are open ground.
+// Every zone whose own files light it with a fixed light in place of the sun and moon (in one weather at least).
+// Al'Taieu among them is not indoors: the renderer's own list of exceptions says so (native::kZoneRules).
 constexpr int INDOORS[] = {
-    9, 10, 11, 12, 13, 14, 16, 17, 18, 19, 20, 21, 22, 23, 26, 27, 28, 32, 34, 35, 36, 37, 38, 62,
+    9, 10, 11, 12, 13, 14, 16, 17, 18, 19, 20, 21, 22, 23, 26, 27, 28, 32, 33, 34, 35, 36, 37, 38, 62,
     63, 64, 68, 69, 72, 73, 74, 75, 76, 77, 78, 86, 93, 129, 131, 133, 143, 144, 148, 150, 152, 153, 154, 155,
     157, 158, 159, 160, 162, 163, 164, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175, 176, 177, 178, 179, 180, 181, 182,
     183, 184, 189, 192, 193, 194, 195, 196, 197, 200, 201, 202, 203, 204, 207, 208, 209, 211, 212, 213, 222, 242, 251, 255,
-    258, 259, 268, 269, 270, 271, 272, 273, 274, 275, 276, 277, 279, 281, 283, 284, 290, 298 };
+    258, 259, 268, 269, 270, 271, 272, 273, 274, 275, 276, 277, 279, 281, 283, 284, 290, 293, 298 };
 std::string lower(std::string s) {
     for (char &c : s) if (c >= 'A' && c <= 'Z') c = char(c - 'A' + 'a');
     return s;
 }
 }
 
-bool zone_indoors(int zone) { return zone == MOG_HOUSE || std::find(std::begin(INDOORS), std::end(INDOORS), zone) != std::end(INDOORS); }
+bool zone_indoors(int zone) {
+    return zone == MOG_HOUSE || (std::find(std::begin(INDOORS), std::end(INDOORS), zone) != std::end(INDOORS) && !native::zone_rule(zone).open);
+}
 
 const char *zone_name(int zone) {
     if (zone == CAVES) return tr("Caves & Indoors");

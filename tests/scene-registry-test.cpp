@@ -2438,10 +2438,20 @@ int main(int argc,char **argv) {
             ZoneLightKind k=zone_light_kind(uintptr_t(object)); CHECK(k.known && !k.blending && k.fixed==1.f && k.from && k.to && k.zone==-1);
             const int32_t altaieu=33; memcpy(object+0x1b4,&altaieu,4);
             CHECK(zone_light_kind(uintptr_t(object),0x1b4).zone==33 && zone_light_kind(uintptr_t(object)).zone==-1);
-            for (const auto &[raw,zone,room] : { std::tuple{103,103,false}, {255,255,false}, {256,256,true}, {292,292,true}, {618,618,true}, {199,199,true}, {214,214,true}, {219,219,true}, {745,301,true}, {700,256,false}, {742,298,false} }) {
-                ZoneLightKind at; at.known=true; at.zone=raw; CHECK(zone_number(at)==zone && zone_is_room(at)==room);   // (a Mog House's room, not Adoulin)
+            // Which zone it is, over all the game's numbers: a zone by its own, 700 and up by its file, a Mog House's room no zone
+            // and none of a zone's lamps, windows or rules (Jeuno's 256 is not Western Adoulin), but the three rooms that have lamps.
+            for (int raw=-1; raw<800; ++raw) {
+                ZoneLightKind at; at.known=true; at.zone=raw;
+                const ZoneHere here=zone_here(at);
+                const bool own=raw==199 || raw==214 || raw==219,numbered=(raw>=256 && raw<700) || raw==745;
+                CHECK(here.room==(own || numbered) && here.number==(numbered ? -1 : raw>=700 ? raw-444 : raw));
+                if (numbered) CHECK(lamp_places_in(here.number).empty() && !zone_rule(here.number).open && !zone_rule(here.number).dry);
+                if (own) CHECK(!lamp_places_in(here.number).empty());
             }
-            CHECK(zone_number({})==-1 && !zone_is_room({}));
+            CHECK(zone_here(700).number==256 && zone_here(701).number==257 && lamp_places_in(256).size()==165 && lamp_places_in(257).size()==257);
+            for (const WindowSide &w:kWindowSides) CHECK(w.zone!=zone_here(256).number);
+            CHECK(zone_here(ZoneLightKind{}).number==-1 && !zone_here(ZoneLightKind{}).room);
+            CHECK(zone_rule(zone_here(33).number).open && zone_rule(zone_here(251).number).dry && !zone_rule(103).open && !zone_rule(103).dry);
             copy[0]=0x04; k=zone_light_kind(uintptr_t(object)); CHECK(k.known && !k.blending && k.fixed==0.f);   // (bit 2: a blended copy)
             put(object,0x10,blender);
             k=zone_light_kind(uintptr_t(object)); CHECK(!k.blending && k.fixed==0.f);   // a blender, nothing outgoing: settled

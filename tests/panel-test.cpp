@@ -7,6 +7,7 @@
 #include "panel/panel_rows.hpp"
 #include "panel/panel_zones.hpp"
 #include "panel/report.hpp"
+#include "zone_here.hpp"
 #include "look_settings.hpp"   // (DLSS 5's tops: the sliders stop where the renderer does)
 #include "imgui.h"
 #include "imgui_internal.h"   // (a button pressed by its name: ActivateItemByID)
@@ -1377,6 +1378,10 @@ int main() {
             CHECK(sent.empty());
             // Caves & Indoors goes over the normal settings in every indoor zone and Mog House, a zone's own over both.
             CHECK(zone_indoors(173) && zone_indoors(195) && zone_indoors(MOG_HOUSE) && !zone_indoors(33) && !zone_indoors(103) && !zone_indoors(256) && !zone_indoors(0) && !zone_indoors(CAVES));
+            // The zones the renderer takes for open ground under a fixed light are the panel's too: Al'Taieu, and not Reisenjima
+            // Sanctorium, a roofed hall.
+            for (const auto &r : xi12::native::kZoneRules) CHECK(zone_name(r.zone) && !(r.open && zone_indoors(r.zone)));
+            CHECK(zone_indoors(293) && zone_indoors(251));
             write(characters / L"Quin.txt", "format=5\nsun=1\n");
             write(characters / L"Quin.txt.zones", "format=5\n[173]\nnight=0.8\n[10001]\nlighting=3\nnight=0.5\ncel=1\n[10002]\ncel=0\n");
             const auto quin = characters / L"Quin.txt.zones";

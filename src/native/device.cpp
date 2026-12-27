@@ -1846,7 +1846,7 @@ namespace xi12::native
         // The zone's water map: with any lighting of ours, by what is chosen and not by what this frame uses, so a window
         // left and come back to (its look paused meanwhile) does not read the zone again. None in the Hall of the Gods
         // (look_frame.inl).
-        bool water_map_wanted() const { return look_.sun && environment_.zone_kind().zone!=251; }
+        bool water_map_wanted() const { return look_.sun && !zone_rule(zone_here(environment_.zone_kind()).number).dry; }
         void begin_scene_actor_snapshot(const ZoneLight &light) {
             if (scenery_) { scenery_->registry.invisible_body = invisible_body_enabled(); scenery_->registry.water_wanted = water_map_wanted(); }
             if (scenery_ && scenery_->registry.schedule_actor_pose && scenery_->snapshot_frame != r_.frame) {
@@ -4544,8 +4544,8 @@ namespace xi12::native
                 char name[29];
                 const uint32_t id = environment_.local_name(name);
                 xi12::panel::in_world(id, name);
-                const auto kind = environment_.zone_kind();
-                xi12::panel::in_zone(zone_is_room(kind) ? xi12::panel::MOG_HOUSE : zone_number(kind));
+                const ZoneHere here = zone_here(environment_.zone_kind());
+                xi12::panel::in_zone(here.room ? xi12::panel::MOG_HOUSE : here.number);
             }
             ImDrawData *d = xi12::panel::frame(backbuffer_->width(), backbuffer_->height(), game_time_.draw_frame());
             if (!d) return;
