@@ -24,6 +24,7 @@
 #include "look_settings.hpp"
 #include "lamp_labels.hpp"
 #include "helper_start_note.hpp"
+#include "idle_pictures.hpp"
 #include "panel/panel.hpp"
 #include "imgui.h"
 #include "look_passes.hpp"
@@ -351,11 +352,7 @@ namespace xi12::native
 			stereo_scene_depth_.Reset();
 			shutdown_diagnostics::checkpoint("vr-closed");
 			presenter_.stop();   // (its thread presents on the swap chain)
-			for (auto &t : framegen_real_) t.Reset();
-			for (auto &set : framegen_made_) for (auto &t : set) t.Reset();
-			framegen_skip_cpu_ = nullptr; framegen_skip_readback_.Reset(); framegen_skip_src_.Reset();
-			for (auto &l : framegen_layer_) framegen_layer_free(l);
-			for (auto &l : framegen_menu_layer_) framegen_layer_free(l);
+			framegen_pictures_drop();
 			if (r_.swap) { r_.swap->Release(); r_.swap = nullptr; }
 			shutdown_diagnostics::checkpoint("swap-released");
 		}
@@ -2805,6 +2802,7 @@ namespace xi12::native
 				said_far=scenery_->registry.far_distance;
 				log("native: draw distance %.0f units (0: the game's own); the game's camera reaches %.0f",double(said_far),double(camera_far_));
 			}
+			scenery_->registry.sun_maps=look_used_.sun_maps!=0;
 			scenery_->registry.lamp_glass_on=look_used_.look && look_used_.lamps_own && look_used_.lamps_body;   // (lamps_body: a lantern's glass lit evenly)
 #ifdef XI12_SCENE_DEBUG
 			if(scenery_ && scenery_->inspection.effect_generators>=0)

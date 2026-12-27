@@ -367,6 +367,7 @@ RtAssets::SunStats RtAssets::publish_sun(const SceneRegistry &scene, RtService &
     frame->frame = scene.frame;
     static_assert(sizeof sampler == sizeof frame->sampler);
     memcpy(frame->sampler, &sampler, sizeof sampler);
+    frame->maps = scene.sun_maps ? 1u : 0u;
     // In the walk's order (the registry's, the same every frame while it holds the same pieces), so a camera move alone
     // changes nothing the helper builds from. Only the records whose inputs are not those the slot's were made from are
     // written (SunRecords).

@@ -4,6 +4,7 @@
 #include "vr/vr_settings.hpp"
 #include "panel/panel_rows.hpp"
 #include "helper_start_note.hpp"
+#include "idle_pictures.hpp"
 #include <algorithm>
 #include <windows.h>
 #include <cmath>
@@ -1956,6 +1957,57 @@ int main() {
         std::vector<std::string> said_old, said_now;
         const LookOptions a = read(old, said_old), b = read(others, said_now);
         CHECK(a == b && look_values(a) == look_values(b) && said_old == said_now && !(b == look_start()));
+    }
+    {   // The helper's pictures once nothing wants them (idle_pictures.hpp): kept a while, then let go once.
+        IdlePictures idle;
+        const uint64_t keep = IdlePictures::keep_ms;
+        CHECK(!idle.due(true, true, 1000) && !idle.due(true, false, 2000) && !idle.due(true, false, 2000 + keep - 1));
+        CHECK(idle.due(true, false, 2000 + keep) && idle.due(true, false, 2000 + keep + 1));   // (until they are gone)
+        CHECK(!idle.due(false, false, 2000 + keep + 2) && !idle.due(false, false, 9000 + 9 * keep));   // gone: nothing to let go
+        CHECK(!idle.due(true, false, 9000 + 9 * keep));   // held again: a clock of its own
+        IdlePictures zero;   // (a PC just started: the clock at 0)
+        CHECK(!zero.due(true, false, 0) && !zero.due(true, false, keep - 1) && zero.due(true, false, keep + 1));
+        // What each lighting mode wants, as the frame uses it.
+        LookOptions rays = look_start();
+        rays.look = rays.sun = rays.sun_own = rays.sun_bounce = 1;
+        rays.sun_maps = rays.traced = rays.dlss = rays.framegen = rays.dlss5 = rays.hdr = rays.view = 0;
+        rays.helper = HelperOff;
+        const auto wants = [](const LookOptions &o, bool pictures, bool bounce) {
+            const LookOptions e = look_effective(o);
+            return wants_pictures(e) == pictures && wants_bounce(e) == bounce;
+        };
+        CHECK(wants(rays, true, true));
+        LookOptions maps = rays, gi_off = rays, none = rays, upscaled = rays, off = rays;
+        maps.sun_maps = 1;
+        CHECK(wants(maps, true, false));       // Shadow Maps: the helper goes on, bounce light does not
+        gi_off.sun_bounce = gi_off.traced = 0;
+        CHECK(wants(gi_off, true, false));
+        none.sun = 0;
+        CHECK(wants(none, false, false));      // Lighting Off, nothing else in the helper
+        upscaled.sun = 0; upscaled.dlss = DlssDlaa;
+        CHECK(wants(upscaled, true, false));   // ... with upscaling
+        off.look = 0;
+        CHECK(wants(off, false, false));       // XIris Graphics off
+        // A window switched to and from every few seconds (its look paused behind) for ten minutes: nothing is ever let go.
+        // Left behind for longer: once, however long, and wanted again as soon as it is back in front.
+        rays.render_background = 1;
+        BackgroundLook pause;
+        IdlePictures set, meters;
+        unsigned gone = 0;
+        const auto frame = [&](bool behind, uint64_t now, bool held) {
+            LookOptions next = rays;
+            pause.choose(next, behind, true);
+            const LookOptions e = look_effective(next);
+            const bool a = set.due(held, wants_pictures(e), now), b = meters.due(held, wants_bounce(e), now);
+            return a && b;
+        };
+        for (uint64_t s = 1; s <= 600; ++s) gone += frame(s / 7 % 2 != 0, s * 1000, true);   // (a frame a second)
+        CHECK(!gone);
+        frame(false, 601000, true);
+        bool held = true;
+        for (uint64_t s = 602; s <= 1200; ++s)
+            if (frame(true, s * 1000, held)) { ++gone; held = false; CHECK(s * 1000 == 602000 + keep); }
+        CHECK(gone == 1 && !frame(false, 1201000, true) && !set.since && !meters.since);
     }
     {   // helper-start.txt (helper_start_note.hpp): what the last game used, for the next one's start
         wchar_t folder[MAX_PATH];

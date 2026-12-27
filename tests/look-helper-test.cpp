@@ -934,8 +934,8 @@ struct Casters {
         return read(ring->alpha_built) == alpha_before + 1 && read(ring->asset_failures) == failures;
     }
     // A frame of placements, handed over once the helper has built its structure (the frame slot free again). `bias`:
-    // its texture levels' (its sampler's MipLODBias, as the renderer sends it).
-    bool frame(uint64_t number, const std::vector<xi12::rt::Placement> &placements, float bias = 0) {
+    // its texture levels' (its sampler's MipLODBias, as the renderer sends it). `maps`: its look draws shadow maps.
+    bool frame(uint64_t number, const std::vector<xi12::rt::Placement> &placements, float bias = 0, bool maps = false) {
         xi12::rt::FrameSlot *slot = nullptr;
         for (xi12::rt::FrameSlot &c : ring->frames)
             if (!slot && InterlockedCompareExchange(&c.state, xi12::rt::SlotWriting, xi12::rt::SlotFree) == xi12::rt::SlotFree)
@@ -947,6 +947,7 @@ struct Casters {
         sampler.MipLODBias = bias;
         static_assert(sizeof sampler == sizeof slot->sampler);
         std::memcpy(slot->sampler, &sampler, sizeof sampler);
+        slot->maps = maps;
         std::copy(placements.begin(), placements.end(), slot->placements);
         InterlockedExchange(&slot->state, xi12::rt::SlotReady);
         for (const double t0 = now_ms(); now_ms() - t0 < 5000; Sleep(1))
@@ -1130,8 +1131,9 @@ void own_upload(Gpu &gpu, const LookLink::Textures &t) {
 bool sun_frame(Gpu &gpu, LookLink &link, const LookLink::Textures &t, bool sun, std::vector<uint8_t> &out, float strength = 1.f,
                uint64_t scene_frame = 1, const float *to_light = kToLight, const float *shift = kShift, uint64_t pool = 0,
                const std::vector<look::Body> &bodies = {}, uint32_t view = 0, bool ngx = false, float turned = 0,
-               float depth_step = 1.f / 16777216.f, bool own = false) {
+               float depth_step = 1.f / 16777216.f, bool own = false, bool maps = false) {
     look::Slot slot{};
+    slot.sun_maps = maps ? 1 : 0;
     slot.mode = look::ModeCopy;
     if (ngx)   // DLSS, with the shift below
         slot.sr = 1;
@@ -1166,6 +1168,115 @@ bool sun_frame(Gpu &gpu, LookLink &link, const LookLink::Textures &t, bool sun, 
     if (!view && !own && !g_golden.empty())
         sun_golden(out);
     return true;
+}
+// Shadow Maps on a card with rays: the helper keeps the shapes without ray structures, from its first frame on (no hand-off
+// has said anything yet), and once the look goes over to rays the same helper makes them from what it holds.
+void lazy_structures_test(Gpu &gpu) {
+    LookLink link;
+    link.test_first_run(60000);
+    gpu.link = &link;
+    check(link.start(gpu.dev.Get(), gpu.fence.Get(), g_exe, g_debug, L"") && wait_ready(link, 15000), "maps to rays: helper Ready");
+    long state = 0;
+    unsigned result = 0, casters = 0, assets = 0;
+    for (const double t0 = now_ms(); now_ms() - t0 < 5000 && !state; Sleep(5)) {
+        link.poll();
+        link.sun_status(state, result, casters, assets);
+    }
+    xi12::rt::Control *scene = link.scene();
+    const auto done = [&] {
+        gpu.wait(gpu.value);
+        link.poll();
+        link.stop();
+        gpu.link = nullptr;
+    };
+    const unsigned both = look::SunRays | look::SunMaps;
+    if (state != look::PartReady || !scene || (link.sun_features() & both) != both) {
+        printf("maps to rays: skipped (state %ld, features %u: not a card with both)\n", state, link.sun_features());
+        return done();
+    }
+    std::wstring golden;   // (not the reference build's frames)
+    golden.swap(g_golden);
+    {
+        Casters sender(gpu, link);
+        const auto read = Casters::read;
+        // Test 13's shape of two poses: pose 0 the square, pose 1 the square moved along x.
+        struct Posed { Vertex v[4]; uint32_t i[6]; float pose[2][4][3]; };
+        Posed posed{};
+        const uint32_t indices[6] = {0, 1, 2, 0, 2, 3};
+        const float corner[4][2] = {{kX0, kY0}, {kX1, kY0}, {kX1, kY1}, {kX0, kY1}};
+        std::memcpy(posed.i, indices, sizeof posed.i);
+        for (unsigned k = 0; k < 2; ++k)
+            for (unsigned v = 0; v < 4; ++v) {
+                posed.pose[k][v][0] = corner[v][0] + (k ? kPoseShift : 0.f);
+                posed.pose[k][v][1] = corner[v][1];
+                posed.pose[k][v][2] = -5;
+            }
+        const auto send = [&](uint32_t serial) {
+            const LONG built = read(scene->assets_built);
+            if (!sender.buffer(serial, &posed, sizeof posed) || !sender.slot([&](xi12::rt::AssetSlot &a) {
+                    a.serial = serial, a.geometry_count = 1, a.pose_count = 2, a.epoch = 1;
+                    a.bounds[2] = -5, a.bounds[3] = 100;
+                    a.geometry[0] = {0, 4, uint32_t(sizeof(Vertex)), uint32_t(offsetof(Posed, i)), 6, 0, 0, 0,
+                                     uint32_t(offsetof(Posed, pose)), xi12::rt::no_texture};
+                }))
+                return false;
+            for (const double t0 = now_ms(); now_ms() - t0 < 5000 && read(scene->assets_built) == built; Sleep(5))
+                link.poll();
+            return read(scene->assets_built) == built + 1 && !read(scene->asset_failures);
+        };
+        InterlockedExchange64(&scene->scene_epoch, 1);
+        check(send(1) && sender.frame(1, {placed(1, 0)}, 0, true) && !read(scene->structures_built) && !read(scene->tlas_built),
+              "maps to rays: a zone started under shadow maps makes no ray structure, before any hand-off too");
+        look::Generation g{};
+        g.colour_format = DXGI_FORMAT_B8G8R8A8_UNORM;
+        g.render_width = g.result_width = kSunSize;
+        g.render_height = g.result_height = kSunSize;
+        g.result_format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        g.sun = 1;
+        LookLink::Textures t;
+        const bool published = link.publish(g, t) && t.sun_term && t.sun_depth;
+        const char *why = nullptr;
+        for (const double t0 = now_ms(); published && now_ms() - t0 < 15000 && !link.usable(t.generation, why); Sleep(1))
+            link.poll();
+        const bool acknowledged = published && link.usable(t.generation, why);
+        check(acknowledged, "maps to rays: pictures acknowledged");
+        if (acknowledged) {
+            upload_texture(gpu, t.colour.Get(), DXGI_FORMAT_B8G8R8A8_UNORM, kSunSize, kSunSize,
+                           [](uint32_t, uint32_t, uint8_t *px) { px[0] = px[1] = px[2] = 200, px[3] = 255; });
+            upload_texture(gpu, t.depth.Get(), DXGI_FORMAT_R32_FLOAT, kSunSize, kSunSize,
+                           [](uint32_t, uint32_t, uint8_t *px) { const float v = sun_wall_depth(); std::memcpy(px, &v, 4); });
+            upload_texture(gpu, t.sun_term.Get(), DXGI_FORMAT_R8G8B8A8_UNORM, kSunSize, kSunSize,
+                           [](uint32_t, uint32_t, uint8_t *px) { px[0] = px[1] = px[2] = 50, px[3] = 0; });
+            upload_texture(gpu, t.sun_depth.Get(), DXGI_FORMAT_R32_FLOAT, kSunSize, kSunSize, [](uint32_t x, uint32_t y, uint8_t *px) {
+                const float v = sun_block(x, y) ? 2.f : sun_wall_depth();
+                std::memcpy(px, &v, 4);
+            });
+            std::vector<uint8_t> px;
+            const auto drawn = [&](uint64_t frame, uint32_t pose, bool maps) {
+                return sender.frame(frame, {placed(1, pose)}, 0, maps) &&
+                       sun_frame(gpu, link, t, true, px, 1.f, frame, kToLight, kShift, 0, {}, 0, false, 0, 1.f / 16777216.f, false, maps);
+            };
+            check(drawn(2, 0, true) && drawn(3, 1, true) && send(2) && drawn(4, 1, true) && !read(scene->structures_built) &&
+                      !read(scene->tlas_built),
+                  "maps to rays: hand-offs with shadow maps, and a shape that comes meanwhile, make none either");
+            // Over to rays: the shape the frame names gets its structures in the pass that reads the frame, so the first
+            // traced hand-off has its shadow; the other, which no frame names, goes without.
+            const LONG sent = read(scene->assets_built);
+            unsigned wrong = drawn(5, 1, false) ? sun_wrong(px, kPoseShift, 150) : ~0u;
+            printf("maps to rays: %ld structures made for the first traced frame, %u pixels wrong\n", read(scene->structures_built), wrong);
+            check(!wrong && read(scene->structures_built) == 1 && read(scene->assets_built) == sent,
+                  "maps to rays: the first traced frame's shape made then, nothing sent again, its shadow exact");
+            wrong = drawn(6, 0, false) ? sun_wrong(px, 0, 150) : ~0u;
+            check(!wrong && read(scene->structures_built) == 1, "maps to rays: its other pose was made with it");
+            check(send(3) && read(scene->structures_built) == 2, "maps to rays: under rays a new shape gets its structures as it arrives");
+            check(drawn(7, 0, true) && drawn(8, 0, true) && drawn(9, 1, false) && !sun_wrong(px, kPoseShift, 150) &&
+                      read(scene->structures_built) == 2 && !read(scene->asset_failures),
+                  "maps to rays: there and back again, nothing made twice");
+        }
+        gpu.wait(gpu.value);
+    }
+    g_golden.swap(golden);
+    done();
 }
 void sun_test(Gpu &gpu) {
     LookLink link;
@@ -4192,6 +4303,33 @@ void whole_look_test(Gpu &gpu) {
         traced("traced", 1 | 2);
     if (fsr_beside_helper())
         traced("traced-fsr", 1 | 2 | look::GenerationFsr);
+    // Bounce light let go for want of use and wanted again (version 63): the meters are measured anew over sixteen jobs, and
+    // only a hand-off after the change says they are lit.
+    {
+        LookLink::Textures d;
+        check(generation(0, d), "meters again: pictures acknowledged");
+        fixed(0, shift);
+        upload(d, shift, 1.f);
+        check(link.bounce_ready() != 0, "meters again: lit before");
+        gpu.wait(gpu.value);
+        link.let_bounce_go();
+        check(link.make_bounce(), "meters again: the two pictures made again");
+        const auto back = [&] {
+            unsigned code = 0;
+            link.poll();
+            link.bounce_status(state, code);
+            return state == look::PartReady;
+        };
+        for (const double t0 = now_ms(); !back() && now_ms() - t0 < 15000;)
+            Sleep(1);
+        check(back() && !link.bounce_ready(), "meters again: bounce light open, no meter lit yet");
+        const uint32_t first = uint32_t(link.handed()) + 1;
+        bool lit_again = true;
+        for (uint32_t k = 0; k < look::bounce_arrivals; ++k)
+            lit_again = job(d, slot_of(all, 2, shift, d.generation, 0, false)) && lit_again;
+        const uint32_t since = link.bounce_ready();
+        check(lit_again && since && int32_t(since - first) >= 0, "meters again: lit after sixteen jobs on the new pictures");
+    }
     gpu.wait(gpu.value);
     link.poll();
     link.stop();
@@ -4838,6 +4976,62 @@ int wmain(int argc, wchar_t **argv) {
         for (uint32_t f = 1; f <= 6 && all; ++f)
             all = trips.frame(f, look::ModeCopy);
         check(trips.drain() && all, "first use: 6 frames after, each result the exact copy");
+        // Pictures nobody has used for a while are let go on both sides and made again when wanted (version 63), the
+        // helper working on throughout: first bounce light's alone, under the same pictures, then the shared set too.
+        if (link.sun_features() & look::SunRays) {
+            const auto until = [&](auto done) {
+                const double from_ms = now_ms();
+                while (!done() && now_ms() - from_ms < 15000) {
+                    link.poll();
+                    Sleep(1);
+                }
+                return done();
+            };
+            const auto ready = [&] {
+                link.bounce_status(bounce, result);
+                return bounce == look::PartReady;
+            };
+            const uint64_t set = trips.tex.generation;
+            check(!link.bounce_resting(), "let go: bounce light held before");
+            link.let_bounce_go();
+            check(!ready() && link.bounce_resting() && !link.bounce_light() && !link.bounce_reach() && !link.bounce_unmade(),
+                  "let go: bounce light's pictures gone from the renderer's side at once, and not as a failure");
+            all = true;
+            for (uint32_t f = 7; f <= 12 && all; ++f)
+                all = trips.frame(f, look::ModeCopy);
+            check(trips.drain() && all, "let go: 6 frames without them, each result the exact copy");
+            check(until([&] { return said("bounce: its memory let go"); }), "let go: the helper's own memory for bounce light went too");
+            t0 = now_ms();
+            check(link.make_bounce() && link.bounce_light() && link.bounce_reach() && !link.bounce_resting(), "let go: the two pictures made again");
+            const double made_ms = now_ms() - t0;
+            all = true;
+            uint32_t f = 13;
+            for (; f <= 200 && all && !ready(); ++f)   // (frames meanwhile: the helper opens them between hand-offs)
+                all = trips.frame(f, look::ModeCopy);
+            printf("let go: bounce light back in %.0f ms (%.0f of them the renderer's own), %u frames handed off meanwhile\n", now_ms() - t0,
+                   made_ms, f - 13);
+            check(trips.drain() && all && until(ready), "let go: bounce light ready again, every frame meanwhile the exact copy");
+            check(link.acknowledged(set), "let go: under the same shared pictures (no new generation)");
+            // Let go and wanted again before the helper has looked: never ready with the old memory for the new pictures.
+            link.let_bounce_go();
+            check(link.make_bounce() && until(ready), "let go: let go and made again at once, ready for the new pictures");
+            // Now the shared set as well.
+            gpu.wait(gpu.value);
+            link.let_bounce_go();
+            link.let_pictures_go();
+            const char *why = nullptr;
+            check(until([&] { return said("pictures: let go"); }) && !link.usable(set, why) && link.state() == LookLink::Ready,
+                  "let go: the helper let the shared pictures go, and works on");
+            t0 = now_ms();
+            check(link.make_bounce() && trips.generation(320, 180, 0, 0, 0, look::GenerationBounce | look::GenerationViews | 2),
+                  "let go: new shared pictures acknowledged");
+            printf("let go: everything back in %.0f ms\n", now_ms() - t0);
+            check(ready(), "let go: bounce light opened with them, before they were acknowledged");
+            all = true;
+            for (f = 1; f <= 6 && all; ++f)
+                all = trips.frame(f, look::ModeCopy);
+            check(trips.drain() && all && link.state() == LookLink::Ready, "let go: 6 frames after, each result the exact copy");
+        }
         gpu.wait(gpu.value);
         link.poll();
         // (its process gone before the next test's helper starts: that one opens the same log, which this one holds)
@@ -5221,6 +5415,9 @@ int wmain(int argc, wchar_t **argv) {
 
     // 12 to 26. The ray-traced sun (below the owner test's number for history's sake: it runs first).
     sun_test(gpu);
+
+    // Shadow Maps to Ray Tracing in one helper.
+    lazy_structures_test(gpu);
 
     // 27. The whole look.
     whole_look_test(gpu);

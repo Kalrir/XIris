@@ -1884,6 +1884,7 @@ SceneObject &SceneRegistry::observe_body(uintptr_t e, uintptr_t actor, bool moun
             o.shared_pose.reset(); o.owned_pose_model = o.owned_assets_model = 0;
             o.owned_assets_owner = o.owned_assets_revision = 0;
             o.owned_pose_frame = o.owned_pose_tick = UINT64_MAX;
+            if (!actor) drop_unloaded_copy(o);
         }
         o.asset_producer = "logical appearance input + resident handoff model / owned CPU geometry copy";
         o.actor = actor;
@@ -2500,7 +2501,7 @@ const char *SceneRegistry::actor_cause(const SceneObject &o) const {
     if (!o.actor) return o.owned_pose && o.owned_assets ?
         (vr_keep_unloaded_characters ? "unloaded by the game: VR keep-unloaded extra enabled; retained geometry available to eyes and lighting; main view absent" :
             "unloaded by the game: main and eye views absent; retained geometry available to lighting only") :
-        "no model loaded by the game (outside its model budget) and no copy taken yet";
+        "no model loaded by the game (outside its model budget): no copy kept";
     if (!o.native_ready) return o.pose_cause && o.owned_pose_tick != o.actor_ticks ? o.pose_cause : "the game's body is not ready yet";
     if (!o.owned_pose || o.owned_pose_tick != o.actor_ticks) return o.pose_cause ? o.pose_cause : "pose not captured this tick";
     if (!o.owned_assets || !o.owned_assets_model || o.owned_assets_model != o.owned_pose_model) return o.assets_cause ? o.assets_cause : "assets not captured";
@@ -2625,7 +2626,17 @@ void SceneRegistry::resource_retired(uintptr_t actor) {
         o->native_ready = false; o->native_ready_model = 0;
         o->owned_materials->release();
         o->shared_pose.reset(); o->owned_pose_model = o->owned_assets_model = 0; o->owned_assets_owner = o->owned_assets_revision = 0; o->owned_pose_frame = o->owned_pose_tick = UINT64_MAX;
+        drop_unloaded_copy(*o);
     }
+}
+// The game has unloaded this body. Nothing draws our copy of it then unless the VR extra keeps unloaded characters, and a
+// body loaded again is copied afresh (its model's identity is gone), yet the copy stayed until the character left the
+// zone's list: its vertices, and the game's textures and buffers it holds. The cloth's own state stays: a few kilobytes,
+// which the same cloth goes on from when the body comes back.
+void SceneRegistry::drop_unloaded_copy(SceneObject &o) {
+    if (!actor_consumers || vr_keep_unloaded_characters) return;
+    o.owned_animation.reset(); o.owned_pose.reset(); o.owned_assets.reset(); o.owned_deformation.reset();
+    o.actorless_continuity = false;
 }
 #ifdef XI12_SCENE_DEBUG
 void SceneRegistry::actor_geometry(uintptr_t actor, uintptr_t model, std::shared_ptr<SceneGeometry> geometry, uint64_t material) {
