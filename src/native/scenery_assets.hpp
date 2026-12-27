@@ -107,10 +107,11 @@ struct SceneryAsset {
     // revision: the shape (buffers, counts, flags); texture_revision: the texture bindings (scenery_asset_revision).
     uint64_t revision = 0, texture_revision = 0, sampled_snapshot = 0;
     std::vector<Microsoft::WRL::ComPtr<IDirect3DResource8>> source_buffers; // pin identities across replacement
-    unsigned kind = 0, groups = 0, parts = 0;
+    unsigned kind = 0;
     char name[17]{};   // the model's name as the game holds it
-    uint64_t plain_primitives = 0, bump_primitives = 0;
 #ifdef XI12_SCENE_DEBUG
+    unsigned groups = 0, parts = 0;
+    uint64_t plain_primitives = 0, bump_primitives = 0;
     std::array<uint8_t, 32> header_bytes{}; // raw diagnostic window, never a layout/admission/discovery key
 #endif
     const char *reason = "unread asset";
@@ -125,10 +126,9 @@ struct SceneryAsset {
 // submesh rejects the entire asset; no partially owned placement can be suppressed.
 std::shared_ptr<SceneryAsset> read_scenery_asset(uintptr_t asset, const WorldCasterLayout &world, const SceneryLayout &layout,
     bool plain_stream = false);
-// The asset's shape revision, with the revision of its texture bindings in `textures`; the second form mixes both.
+// The asset's shape revision, with the revision of its texture bindings in `textures`.
 uint64_t scenery_asset_revision(uintptr_t asset, const WorldCasterLayout &world, const SceneryLayout &layout, uint64_t &textures,
     bool plain_stream = false);
-uint64_t scenery_asset_revision(uintptr_t asset, const WorldCasterLayout &world, const SceneryLayout &layout, bool plain_stream = false);
 // Only the texture bindings changed (same shape revision): rebinds the read surfaces' textures and the slots still
 // waiting, in place. False when the parts no longer match the read surfaces (read the asset again).
 bool refresh_scenery_textures(SceneryAsset &asset, const WorldCasterLayout &world, const SceneryLayout &layout);

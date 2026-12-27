@@ -20,15 +20,20 @@
 #include "vr_cursor_discovery.hpp"
 #include "lamps.hpp"
 #include "lamp_seen.hpp"
+#include "file_layout.hpp"
 #include "memory_reader.hpp"
 #include "game.hpp"
 #include "material_maps.hpp"
 #include "xi.hpp"
 #include <cstdio>
 #include <cstdlib>
+#include <malloc.h>
+#include <atomic>
+#include <future>
 #include <memory>
 #include <fstream>
 #include <limits>
+#include <stdexcept>
 namespace xi12 {
 void log(const char *, ...) {}
 // This offline target links the real private-state serializer, never a configured live-client hook.
@@ -44,6 +49,7 @@ HitchTimes g_hitch;
 HitchScope::HitchScope(double &s) : slot(s) {}
 HitchScope::~HitchScope() {}
 }
+extern unsigned fail_at;   // (the allocation to refuse: with `operator new`, below)
 namespace xi12::native {
 // A listed lamp's generator as the game runs it (LampRegistry::meet): the lamp is marked as run, and the list's version
 // stands, so nothing worked out from the list is worked out again.
@@ -59,6 +65,66 @@ struct LampRegistryTest {
         lamps->meet(at);
         return lamps->flames_[0].ran && lamps->flames_version()==version;
     }
+    // Flames of the game's, as a confirmed list; each call is a new version of it.
+    static void list_flames(LampRegistry &lamps,const std::vector<DirectX::XMFLOAT3> &places) {
+        lamps.flames_.clear(); lamps.setup_checked_=3; ++lamps.flames_version_;
+        for(const auto &at:places) { LampFlame f; f.at=at; lamps.flames_.push_back(f); }
+    }
+    // The game's own op stream behind the hook: what we hold as it runs (its records then go, so that nothing is read of the lamp after).
+    static inline size_t held=0; static inline int32_t running=-1; static inline unsigned calls=0;
+    static uint32_t __fastcall game_call(uintptr_t,void *,uintptr_t) {
+        ++calls; running=LampRegistry::running_flame_; held=LampRegistry::active_->sources_.size();
+        LampRegistry::active_->sources_.clear(); return 7;
+    }
+    // A point light and a placed picture the game runs, with each allocation refused in turn: nothing is thrown out, the
+    // game's own call is made, the lamp is not met; with memory again it is, and is counted once. Returns how many were refused, 0: wrong.
+    static unsigned no_memory(bool light) {
+        struct Resource { uint8_t bytes[0x60]; } generator{},folder{},file{};
+        const auto put=[](Resource &r,size_t at,uint32_t v) { memcpy(r.bytes+at,&v,4); };
+        const auto name=[](const char (&t)[5]) { uint32_t v; memcpy(&v,t,4); return v; };
+        const auto at=[](const void *p) { return uint32_t(uintptr_t(p)); };
+        uint32_t to_folder=at(&folder),to_file=at(&file),setup[16]{},nothing[16]{},element[8]{};
+        setup[0]=1|(9<<8);                                   // the setup block: 9 words
+        setup[3]=name("fire"); const float place[3]{1,2,3}; memcpy(&setup[5],place,12);
+        reinterpret_cast<uint8_t *>(setup)[33]=light ? 0x47 : 0x0e;   // it makes a point light, or a picture sheet
+        put(generator,0x20,name("lamp")); put(folder,0x20,name("fold")); put(file,0x20,name("f_ya"));
+        put(generator,0x28,at(&to_folder)); put(folder,0x28,at(&to_file));
+        put(generator,0x3c,at(setup)); put(generator,0x40,at(nothing));
+        element[0]=light ? 0x1234 : 0x4321; element[2]=5;
+        unsigned refused=0; bool right=true;
+        for(unsigned n=1;right;++n) {
+            const auto lamps=std::make_unique<LampRegistry>();
+            lamps->layout_.stream=0x40; lamps->layout_.key=8; lamps->layout_.point_vtable=0x1234;
+            LampRegistry::active_=lamps.get(); LampRegistry::interpreter_original_=uintptr_t(&game_call);
+            const auto run=[&] { const unsigned before=calls; return LampRegistry::interpret(at(&generator),nullptr,at(element))==7 && calls==before+1; };
+            fail_at=n; right=run(); const bool all=fail_at!=0; fail_at=0;
+            if(!all) { right=right && held==0 && running==-1; ++refused; right=run() && right; }
+            right=right && (light ? held==1 && lamps->setup_checked_==1 : held==0 && running==0 && lamps->flames_.size()==1) && lamps->files_.size()==1;
+            LampRegistry::active_=nullptr; LampRegistry::interpreter_original_=0;
+            if(all) break;
+        }
+        return right ? refused : 0;
+    }
+    // The flames learned in a frame go to the file together, at the frame's begin, a new scene and the end.
+    static bool learned_together() {
+        const auto path=layout::folder(dll_dir(),L"cache")+L"lamp-places.txt";
+        DeleteFileW(path.c_str());
+        const auto lines=[&] { std::ifstream f(path.c_str()); std::vector<std::string> all; for(std::string l;std::getline(f,l);) all.push_back(l); return all; };
+        const auto lamps=std::make_unique<LampRegistry>();
+        const auto learn=[&](float x) { lamps->zone_key_=0xabc; LampFlame f; f.shown=0x12; f.sheet=true; f.at={x,2,3}; f.own_range=4; f.own_power=.5f; f.own_colour[0]=1; f.own_always=true; lamps->keep(f); };
+        learn(1); learn(2); learn(3);
+        bool right=lines().empty();
+        lamps->installed_=true; lamps->begin(0,1,{},{},{}); lamps->installed_=false;
+        const auto first=lines();
+        right=right && first.size()==3 && first[0]=="0000000000000abc 00000012 1 0 1 2 3 4 0.5 1 0 0 1" && first[2]=="0000000000000abc 00000012 1 0 3 2 3 4 0.5 1 0 0 1";
+        learn(4); learn(5); right=right && lines().size()==3;
+        lamps->new_scene(); right=right && lines().size()==5;
+        learn(6); lamps->shutdown(); lamps->shutdown();
+        const auto last=lines();
+        right=right && last.size()==6 && last[5]=="0000000000000abc 00000012 1 0 6 2 3 4 0.5 1 0 0 1";
+        DeleteFileW(path.c_str());
+        return right;
+    }
 };
 }
 using namespace xi12::native;
@@ -71,9 +137,16 @@ int __cdecl plus_hook(int x) { return plus_original(x)+100; }
 // Every `new` of this program is counted: what runs for each character each frame must take nothing from the heap.
 // `fail_at`: that many from now, one is refused, as in a 32-bit game with no memory left.
 unsigned allocations=0,fail_at=0;
-void *operator new(size_t size) { ++allocations; if (fail_at && !--fail_at) throw std::bad_alloc(); if (void *p=malloc(size?size:1)) return p; throw std::bad_alloc(); }
-void operator delete(void *p) noexcept { free(p); }
-void operator delete(void *p,size_t) noexcept { free(p); }
+// `heap_live`, `heap_peak`: the bytes held now, and the most since `heap_peak` was last set.
+std::atomic<size_t> heap_live{0},heap_peak{0};
+void *operator new(size_t size) {
+    ++allocations; if (fail_at && !--fail_at) throw std::bad_alloc();
+    void *p=malloc(size?size:1); if (!p) throw std::bad_alloc();
+    const size_t bytes=_msize(p),now=heap_live.fetch_add(bytes)+bytes; if (now>heap_peak) heap_peak=now;
+    return p;
+}
+void operator delete(void *p) noexcept { if (p) heap_live-=_msize(p); free(p); }
+void operator delete(void *p,size_t) noexcept { if (p) heap_live-=_msize(p); free(p); }
 bool __fastcall test_tint(uintptr_t,void *,D3DLIGHT8 *) { return true; }
 void *map_image(const char *path) {
     std::ifstream f(path,std::ios::binary); if (!f) return nullptr;
@@ -222,6 +295,13 @@ int main(int argc,char **argv) {
             CHECK(in_at(11.5f,5)==1 && in_at(-1.5f,5)==1 && in_at(-0.5f,5)==2 && in_at(5,-1.5f)==1);   // (the water reaches x -2 to 11)
             CHECK(in_at(10.5f,5)==2 && in_at(5,5)==WaterMap::kInside && in_at(12.5f,5)==0 && in_at(20.5f,5)==0);
         }
+        {   // What the build is finished with goes before the edges are worked out, which ask for as much again: 28 bytes a
+            // square at the most (30 and more while the bodies' arrays were kept).
+            const std::vector<SceneViewWater> wide{{{0,3,0},{400,3,0},{0,3,400},2.f},{{400,3,0},{400,3,400},{0,3,400},2.f}};
+            const size_t before=heap_live; heap_peak=before;
+            const WaterMap lake=water_map_build(wide);
+            CHECK(lake.at(200,200)==2.f && lake.at(410,200)==WaterMap::kNone && heap_peak-before<28*lake.level.size());
+        }
         for(const auto &f:square(5.f)) faces.push_back(f);                        // two levels over one place: the lower water's (+y is down)
         map=water_map_build(faces);
         CHECK(map.levels==2 && map.at(5,5)==5.f);
@@ -337,6 +417,45 @@ int main(int argc,char **argv) {
         light.player=0; CHECK(!r.begin_guarded(&light,15) && r.read_faults==4);   // (still waiting: frame 16 is next)
         CHECK(r.begin_guarded(&light,16) && r.read_run==0);                 // a read that went through: the count starts over
     }
+    {   // A pool count no memory holds (a length_error, not a bad_alloc) drops the scene too; so does one of our own work in the game's calls.
+        const auto held=std::make_unique<SceneRegistry>(); auto &r=*held; r.view_requested=true;
+        r.layout.placement_step=1; r.layout.pool_step=16; r.layout.pool_count=4; r.layout.pool_data=8;
+        uint32_t pools[8]{1,0x80000000u,0x60}; ZoneLight light{}; light.player=1; light.renderer=uintptr_t(pools);
+        CHECK(!r.begin_guarded(&light,1) && r.read_faults==1 && !r.in_world);
+        r.within_game([]{ throw std::length_error("a size no memory holds"); }); CHECK(r.memory_short);
+    }
+    {   // A texture's record that comes after its model was read: a level surface of a model named as water is no longer
+        // the water's own (no picture) but the sea with one, as a fresh read has it.
+        WorldCasterLayout w{}; w.asset_group_count=4; w.asset_groups=8; w.group_step=8; w.mesh_step=16; w.cutout.texture_primary=4; w.cutout.texture_alternate=8;
+        SceneryLayout l{}; l.instance=4; l.texture=4;
+        uint32_t record[4]{},part[4]{1},group[2]{1,uint32_t(uintptr_t(part))},model[4]{1,1,uint32_t(uintptr_t(group))};
+        SceneryAsset sea; sea.source=uintptr_t(model); sea.covered=true; sea.kind=1; strcpy_s(sea.name,"sea1_h");
+        sea.surfaces.resize(1); auto &s=sea.surfaces[0]; s.level=s.water=true;
+        CHECK(refresh_scenery_textures(sea,w,l) && s.water && !s.sea);      // still without a record
+        part[1]=uint32_t(uintptr_t(record)); CHECK(refresh_scenery_textures(sea,w,l) && !s.water && s.sea);
+        strcpy_s(sea.name,"water2"); CHECK(refresh_scenery_textures(sea,w,l) && !s.water && !s.sea);
+        part[1]=0; CHECK(refresh_scenery_textures(sea,w,l) && s.water && !s.sea);
+        strcpy_s(sea.name,"rock"); s.water=false; CHECK(refresh_scenery_textures(sea,w,l) && !s.water && !s.sea);
+    }
+    {   // A swaying piece whose phase reads out of range at a full pass: not ours, and nothing of it points into the area
+        // lights that pass has emptied.
+        const auto held=std::make_unique<SceneRegistry>(); auto &r=*held; r.caster_copies=false;
+        r.layout.placement_step=96; r.layout.pool_step=16; r.layout.pool_count=4; r.layout.pool_data=8;
+        r.layout.placement_alpha_mode=4; r.layout.placement_lod=8; r.layout.placement_world=16;
+        r.layout.cutout.placement_phase=12; r.layout.cutout.asset_pose_count=4; r.layout.cutout.mesh_attributes=32; r.layout.asset_groups=8;
+        float model[4]{0,4}; const uint32_t kind=2; memcpy(model,&kind,4);
+        uint8_t piece[96]{}; piece[0]=2; const int16_t cutout=1; memcpy(piece+4,&cutout,2);
+        const auto phase=[&](float v) { memcpy(piece+12,&v,4); };
+        const uint32_t model_at=uint32_t(uintptr_t(model)); memcpy(piece+8,&model_at,4);
+        DirectX::XMStoreFloat4x4(reinterpret_cast<DirectX::XMFLOAT4X4 *>(piece+16),DirectX::XMMatrixIdentity());
+        uint32_t pools[8]{1,1,uint32_t(uintptr_t(piece))}; ZoneLight light{}; light.player=1; light.renderer=uintptr_t(pools);
+        phase(.5f); r.begin(&light,1); CHECK(r.objects.size()==1); auto &o=r.objects.begin()->second;
+        CHECK(o.family==SceneFamily::Wind && o.sampled_pose==2);
+        const auto ours=std::make_shared<SceneryAsset>(); ours->covered=true; const SceneryInputs area{};
+        o.lods.fill(ours); o.area_input=&area; o.owned=true;
+        phase(-.01f); r.begin(&light,2);
+        CHECK(r.objects.size()==1 && !o.owned && !o.area_input && !o.lods[0] && !o.lods[1] && !o.lods[2]);
+    }
     // A lamp's glass: of a piece's lantern-sized surfaces, the one nearest each lamp (within half a unit).
     {
         using V=std::vector<DirectX::XMFLOAT3>;
@@ -370,6 +489,35 @@ int main(int argc,char **argv) {
         CHECK(r.lamp_glass(o,lantern)==0);          // the lamp gone from it: no glass again
         r.lamp_glass_on=false; r.set_model_lamp_places({{10,0,0}});
         CHECK(r.lamp_glass(o,lantern)==0);          // with the lanterns' glow off, none
+        // No memory left, at each allocation in turn, inside the game's draw: nothing thrown out, the scene is to be read
+        // anew, and with the list's next version the glass and the lamp's place are found.
+        unsigned refused=0;
+        for(unsigned n=1;;++n) {
+            const auto own=std::make_unique<SceneRegistry>(); auto &low=*own; low.lamps=lamps.get(); low.lamp_glass_on=true;
+            SceneObject piece; piece.world=o.world; piece.view_origin={10,0,0};
+            LampRegistryTest::list_flames(*lamps,{{10,0,0}});
+            fail_at=n; const uint64_t glass=low.lamp_glass(piece,lantern); const bool all=fail_at!=0; fail_at=0;
+            if(all) { CHECK(glass==2 && !low.memory_short); break; }
+            ++refused; CHECK(low.memory_short && (glass==0 || glass==2));   // (2: only the places' list was refused)
+            LampRegistryTest::list_flames(*lamps,{{10,0,0}});
+            CHECK(low.lamp_glass(piece,lantern)==2 && low.lamp_piece_live(piece));
+        }
+        CHECK(refused>3);
+    }
+    {   // The game's sea sheets: two that differ only in height are two; one there is no memory for is as if not drawn.
+        const auto own=std::make_unique<SceneRegistry>(); auto &sea=*own;
+        const WaterSheet low{0.f,0,0,40,.1f},high{.1f,0,0,40,.1f};
+        CHECK(sea.note_water_sheet(low) && !sea.note_water_sheet(low) && sea.note_water_sheet(high) && sea.water_sheet_list.size()==2);
+        unsigned refused=0;
+        for(unsigned n=1;;++n) {
+            const auto held=std::make_unique<SceneRegistry>(); auto &r=*held; CHECK(r.note_water_sheet(low));
+            const auto made=r.water_sheets_generation; const WaterSheet next{-5.f,100,0,140,20};
+            fail_at=n; const bool noted=r.note_water_sheet(next); const bool all=fail_at!=0; fail_at=0;
+            if(all) { CHECK(noted && !r.memory_short); break; }
+            ++refused; CHECK(!noted && r.memory_short && r.water_sheet_list.size()==1 && r.water_sheets_generation==made && r.water_sheets.at(10,0)==0.f);
+            CHECK(r.note_water_sheet(next) && r.water_sheet_list.size()==2 && r.water_sheets.at(110,10)==-5.f);
+        }
+        CHECK(refused>2);
     }
     // Lamps the game leaves dark on copies of a lamp's model (Upper Jeuno's wall lanterns: 11 of 16 lit, 5 dark).
     {
@@ -519,6 +667,8 @@ int main(int argc,char **argv) {
                 CHECK(lamp_twin_settled(lit,part) ? lamp_twin_rank(true,true,true)<has : lamp_twin_rank(true,true,true)>=has);
             }
             CHECK(LampRegistryTest::first_run_keeps_version());   // (a lamp run for the first time: marked, and nothing worked out anew)
+            CHECK(LampRegistryTest::no_memory(true)>1 && LampRegistryTest::no_memory(false)>1);
+            CHECK(LampRegistryTest::learned_together());
         }
         // A draw moved by a world offset: in the effect pass (identity view, the world matrix placing it in the camera's
         // space) the offset turns with the camera; in a pass whose view is the camera, it is the offset itself.
@@ -937,6 +1087,33 @@ int main(int argc,char **argv) {
             CHECK(kept.capture(addr(actor),addr(model),addr(manager),0x123456) && kept.inputs().nodes[0].clip!=first);
             float now; memcpy(&now,kept.inputs().nodes[0].clip->bytes.data()+0x3a+48,sizeof now); CHECK(now==3.f);
             put(clip,0x3a+48,2.f); put(clip,0x18,uint32_t(0));
+        }
+        {   // A clip the character has left goes from what it remembers, once neither the capture nor the one before holds
+            // it; the one it goes on with is not copied again.
+            OwnedActorAnimation kept; CHECK(kept.capture(addr(actor),addr(model),addr(manager),0x123456));
+            const std::weak_ptr<const xi12::scene::ClipData> left=kept.inputs().nodes[0].clip;
+            auto other=clip; put(manager,12,addr(other));
+            CHECK(!left.expired() && kept.capture(addr(actor),addr(model),addr(manager),0x123456));
+            const auto *now=kept.inputs().nodes[0].clip.get();
+            for (unsigned i=0;i<2;++i) CHECK(kept.capture(addr(actor),addr(model),addr(manager),0x123456) && kept.inputs().nodes[0].clip.get()==now);
+            CHECK(left.expired());
+            put(manager,12,addr(clip));
+        }
+        {   // Another skeleton at a freed one's address: taken again by its bone count, as the head-look's bones are checked
+            // against the count the game's has now.
+            std::vector<uint8_t> grown(0x34+3*30+400),grown_mask(3,128),person(0x200);
+            put(grown,0x32,uint16_t(1)); for (unsigned b=0;b<3;++b) put(grown,0x34+b*30+14,1.f);
+            put(manager,8,addr(grown)); put(model,0x1c,addr(grown_mask));
+            OwnedActorAnimation taller; CHECK(taller.capture(addr(actor),addr(model),addr(manager),0x123456) && taller.evaluate()->matrices.size()==16);
+            put(grown,0x32,uint16_t(3));
+            const size_t points=0x34+3*30; put(grown,points,uint16_t(8));
+            put(grown,points+4+3*26,int16_t(1)); put(grown,points+4+4*26,int16_t(1)); put(grown,points+4+7*26,int16_t(2));   // (points 3, 4 and 7: their bones)
+            put(model,0xbc,.5f); put(actor,0x70,addr(person)); put(actor,0x848,9.f); put(model,0xb0,8.f);
+            const bool verified=owned_look_verified; owned_look_verified=true;
+            CHECK(taller.capture(addr(actor),addr(model),addr(manager),0x123456) && taller.inputs().look.active && taller.inputs().look.bone[2]==2);
+            CHECK(taller.inputs().mask.size()==3 && taller.evaluate()->matrices.size()==48);
+            owned_look_verified=verified; put(model,0xbc,-1.f); put(actor,0x70,uint32_t(0)); put(actor,0x848,0.f); put(model,0xb0,0.f);
+            put(manager,8,addr(rig)); put(model,0x1c,addr(mask));
         }
         CHECK(owned_animation.capture(addr(actor),addr(model),addr(manager),0x123456));
         float sentinel; memcpy(&sentinel,model.data()+0xbc,sizeof sentinel); CHECK(sentinel==-1.f);
@@ -1390,22 +1567,53 @@ int main(int argc,char **argv) {
             // at once when it is wanted in the middle of the zone, once, and gone when it no longer is.
             std::vector<uint8_t> wet_owner(0x100),wet_object(0xc0),wet_geometry(16),wet_cell(16);
             uint16_t wet_triangles[]{0x8000,1,2,0x8000};   // (surface type 9: water)
+            XMFLOAT3 wet_vertices[]{vertices[0],vertices[1],vertices[2]};
             uint32_t wet_cells[]{uint32_t(uintptr_t(wet_cell.data()))},renderer[8]{};
             put(wet_owner.data(),l.width,one);put(wet_owner.data(),l.height,one);put(wet_owner.data(),4,excluded);pointer(wet_owner.data(),l.grid,wet_cells);
             put(wet_object.data(),0,identity);put(wet_object.data(),0x40,identity);
-            pointer(wet_geometry.data(),0,vertices);pointer(wet_geometry.data(),4,normals);pointer(wet_geometry.data(),8,wet_triangles);put(wet_geometry.data(),12,one_triangle);
+            pointer(wet_geometry.data(),0,wet_vertices);pointer(wet_geometry.data(),4,normals);pointer(wet_geometry.data(),8,wet_triangles);put(wet_geometry.data(),12,one_triangle);
             put(wet_cell.data(),0,one);pointer(wet_cell.data(),4,wet_object.data());pointer(wet_cell.data(),8,wet_geometry.data());put(wet_cell.data(),12,zero);
             auto held=std::make_unique<SceneRegistry>(); auto &r=*held;   // (on the heap: main's stack is full)
             r.layout.placement_step=1;r.layout.pool_step=16;r.view_requested=true;r.view_layout=l;
             r.view_layout.collision_owner=uint32_t(uintptr_t(wet_owner.data())-uintptr_t(renderer));
             ZoneLight zone{};zone.player=1;zone.renderer=uintptr_t(renderer);
-            r.begin(&zone,1);CHECK(r.view_ready && r.view_grid.collisions.size()==1 && r.water_map.empty() && !r.water_read);
+            r.begin(&zone,1);CHECK(r.view_ready && r.water_map.empty() && !r.water_read);
+            // No camera lists here: the collision copy, which no query reads then, is not kept; the answers and the refresh stand.
+            CHECK(r.view_grid.collisions.empty() && r.view_grid.objects.empty() && r.view_grid.entries.empty() && r.view_grid.geometries.empty() && r.view_grid.cell_start.empty());
+            CHECK(!scene_view_query(r.view_grid,{0,-2,0}).list && scene_view_refresh(uintptr_t(wet_owner.data()),r.view_layout,r.view_grid));
             auto made=r.water_generation;
             // (the map is made on a thread of its own and taken at a later begin: none in the frame that reads the zone)
             r.water_wanted=true;r.begin(&zone,2);CHECK(r.view_ready && r.water_read && r.water_map.empty() && r.water_generation!=made);
             made=r.water_generation;r.water_making.wait();r.begin(&zone,3);CHECK(r.water_map.faces==1 && r.water_generation!=made);
             made=r.water_generation;r.begin(&zone,4);CHECK(r.water_generation==made && r.water_map.faces==1);
+            // The view read again inside the zone (another sub-area): the same water keeps its map, or the one being made; other water has its own made.
+            auto taken=r.view_snapshots;put(wet_owner.data(),4,other_area);r.begin(&zone,4);
+            CHECK(r.view_ready && r.view_snapshots!=taken && r.water_generation==made && r.water_map.faces==1 && !r.water_making.valid());
+            wet_vertices[0].x-=8;put(wet_owner.data(),4,excluded);r.begin(&zone,4);
+            CHECK(r.water_generation!=made && r.water_map.empty() && r.water_making.valid());
+            made=r.water_generation;put(wet_owner.data(),4,other_area);r.water_making.wait();r.begin(&zone,4);CHECK(r.water_map.faces==1 && r.water_map.origin_x==-27.f);
+            // One bad number from the game costs that frame alone: the snapshot stays in hand, and none is taken again.
+            r.view_layout.distance_scale=28;taken=r.view_snapshots;made=r.water_generation;
+            const float bad=std::numeric_limits<float>::quiet_NaN();memcpy(&renderer[7],&bad,4);r.begin(&zone,4);CHECK(!r.view_ready);
+            renderer[7]=0;r.begin(&zone,4);CHECK(r.view_ready && r.view_snapshots==taken && r.water_generation==made);
             r.water_wanted=false;r.begin(&zone,5);CHECK(r.view_ready && r.water_map.empty() && !r.water_read && r.water_generation!=made);
+            {   // A map let go while it is still being made: the game's thread does not wait for it, and the next is the new zone's.
+                std::promise<void> gate;const auto open=gate.get_future().share();const auto finished=std::make_shared<std::atomic<bool>>(false);
+                r.water_making=std::async(std::launch::async,[open,finished] { open.wait_for(std::chrono::seconds(2));*finished=true;WaterMap old;old.faces=99;return old; });
+                r.clear();CHECK(!*finished && r.water_spare.valid() && !r.water_making.valid());
+                r.water_wanted=true;r.begin(&zone,6);CHECK(!*finished && r.water_making.valid());
+                gate.set_value();r.water_spare.wait();r.water_making.wait();
+                r.begin(&zone,7);CHECK(r.water_map.faces==1 && !r.water_spare.valid());
+            }
+        }
+        {   // ... and a ride's, whose view is taken once: after a bad frame it is ready again.
+            uint32_t ride[16]{3};const auto held=std::make_unique<SceneRegistry>();auto &r=*held;
+            r.layout.placement_step=1;r.layout.pool_step=16;r.layout.pool_count=4;r.layout.pool_data=8;r.view_requested=true;
+            r.view_layout.collision_owner=4;r.view_layout.distance_scale=32;r.view_layout.general_distance=36;r.view_layout.camera_position=40;r.view_layout.selected_list=52;
+            ZoneLight zone{};zone.player=1;zone.renderer=uintptr_t(ride);
+            r.begin(&zone,1);CHECK(r.view_ready && r.view_distance_only);const auto taken=r.view_snapshots;
+            const float bad=std::numeric_limits<float>::quiet_NaN();memcpy(&ride[10],&bad,4);r.begin(&zone,2);CHECK(!r.view_ready);
+            ride[10]=0;r.begin(&zone,3);CHECK(r.view_ready && r.view_snapshots==taken);
         }
         l.own_flag=1;l.own_distance=4;l.placement_position=8;
         for(unsigned i=0;i<4;++i) {placement[i*32]=2;const XMFLOAT3 origin{0,0,0};put(placement.data(),i*32+8,origin);}
@@ -1472,6 +1680,30 @@ int main(int argc,char **argv) {
             shell.view_distance_squared=0; CHECK(!switched_off(shell));
             shell.view_distance_squared=25; CHECK(!switched_off(shell));
             shell.view_distance_squared=1; shell.view_own_distance=false; CHECK(!switched_off(shell));
+        }
+        {   // The lists copied anew in another order: the stand-ins follow. And no memory left, at each allocation in turn,
+            // inside the game's draw: nothing thrown out, none known that frame, the right ones the next.
+            const auto zone=[] {
+                auto held=std::make_unique<SceneRegistry>(); auto &r=*held;
+                r.view_grid.lists.push_back({{1,0,0,1}}); r.view_grid.lists.push_back({{0,1,1,0}});
+                for(uint32_t i=0;i<3;++i) {
+                    auto &p=r.objects[i+1]; p.owned=true; p.view_pool=0; p.view_index=i; p.world_bounds_any=true;
+                    const float x=i<2?0.f:10.f; p.world_bounds={{x,0,0},{x+4,4,4}};
+                }
+                return held;
+            };
+            const auto swapped=zone(); CHECK((swapped->stand_ins(1)==std::vector<uint8_t>{0,1,0,0}));
+            std::swap(swapped->view_grid.lists[0],swapped->view_grid.lists[1]); ++swapped->view_snapshots;
+            CHECK((swapped->stand_ins(1)==std::vector<uint8_t>{1,0,0,0}));
+            unsigned refused=0;
+            for(unsigned n=1;;++n) {
+                const auto held=zone(); auto &r=*held;
+                fail_at=n; const bool none=r.stand_ins(1).empty(); const bool all=fail_at!=0; fail_at=0;
+                if(all) { CHECK(!none && !r.memory_short); break; }
+                ++refused; CHECK(none && r.memory_short && r.stand_ins(1).empty());
+                ++r.frame; CHECK((r.stand_ins(1)==std::vector<uint8_t>{0,1,0,0}));
+            }
+            CHECK(refused>3);
         }
         selected.view_index=2;CHECK(!audit.selected_for_view(selected,0));audit.record_view_selection(selected,1);
         CHECK(audit.selected_for_view(selected,1) && !audit.selected_for_view(selected,0));
@@ -2385,6 +2617,7 @@ int main(int argc,char **argv) {
         const auto store=[](uint8_t *base,unsigned offset,uint32_t value){memcpy(base+offset,&value,4);};
         store(asset_memory,world.cutout.asset_kind,1); store(asset_memory,world.asset_topology,D3DPT_TRIANGLESTRIP);
         auto decoded=read_scenery_asset(uintptr_t(asset_memory),world,scenery); CHECK(decoded->covered && decoded->empty && !decoded->groups);
+        const auto revision=[&](bool plain=false) { uint64_t textures=0; const auto shape=scenery_asset_revision(uintptr_t(asset_memory),world,scenery,textures,plain); return std::pair{shape,textures}; };   // (the shape's, the texture bindings')
         uint8_t empty_placement[1024]{};
         SceneRegistry empty_registry; empty_registry.layout=world; empty_registry.scenery_layout=scenery;
         empty_registry.scenery_layout.pool_light_table=0; // This fixture has no authored local-light table.
@@ -2406,18 +2639,18 @@ int main(int argc,char **argv) {
         CHECK(empty_registry.objects.begin()->second.status==SceneStatus::Unsupported && empty_registry.objects.begin()->second.generation==empty_generation);
         store(asset_memory,world.asset_groups,uint32_t(uintptr_t(group_memory))); store(asset_memory,world.asset_group_count,1);
         store(group_memory,0,1); store(group_memory,4,uint32_t(uintptr_t(part_memory)));
-        const auto empty_revision=scenery_asset_revision(uintptr_t(asset_memory),world,scenery);
-        CHECK(empty_revision==scenery_asset_revision(uintptr_t(asset_memory),world,scenery));
+        const auto empty_revision=revision();
+        CHECK(empty_revision==revision());
         store(part_memory,world.mesh_triangles,1);
-        const auto nonempty_revision=scenery_asset_revision(uintptr_t(asset_memory),world,scenery);
+        const auto nonempty_revision=revision();
         CHECK(empty_revision!=nonempty_revision);
         uint8_t texture_record[128]{};
         store(part_memory,scenery.texture,uint32_t(uintptr_t(texture_record)));
-        const auto null_binding_revision=scenery_asset_revision(uintptr_t(asset_memory),world,scenery);
+        const auto null_binding_revision=revision();
         store(texture_record,world.cutout.texture_primary,1);
-        CHECK(null_binding_revision!=scenery_asset_revision(uintptr_t(asset_memory),world,scenery));
+        CHECK(null_binding_revision!=revision());
         store(texture_record,world.cutout.texture_primary,0); store(texture_record,world.cutout.texture_alternate,2);
-        CHECK(null_binding_revision!=scenery_asset_revision(uintptr_t(asset_memory),world,scenery));
+        CHECK(null_binding_revision!=revision());
         store(part_memory,scenery.texture,0); store(part_memory,world.mesh_triangles,0);
         decoded=read_scenery_asset(uintptr_t(asset_memory),world,scenery); CHECK(decoded->covered && decoded->empty && decoded->parts==1);
         // Kind 3 draws bump triangles only, as the game does: a part with plain triangles and no bump triangles (its strip's
@@ -2436,9 +2669,9 @@ int main(int argc,char **argv) {
             CHECK(decoded->covered && decoded->empty && decoded->plain_stream && decoded->kind==3);
             CHECK(refresh_scenery_textures(*decoded,world,scenery));
             store(part_memory,scenery.bump_vertices,0);   // the scenery reading's revision does read it
-            const auto plain=scenery_asset_revision(uintptr_t(asset_memory),world,scenery,true);
-            CHECK(plain!=scenery_asset_revision(uintptr_t(asset_memory),world,scenery));
-            store(part_memory,world.mesh_triangles,2); CHECK(plain!=scenery_asset_revision(uintptr_t(asset_memory),world,scenery,true));
+            const auto plain=revision(true);
+            CHECK(plain!=revision());
+            store(part_memory,world.mesh_triangles,2); CHECK(plain!=revision(true));
             uint64_t textures=0,plain_textures=0; scenery_asset_revision(uintptr_t(asset_memory),world,scenery,plain_textures,true);
             store(part_memory,scenery.bump_texture,uint32_t(uintptr_t(texture_record)));
             CHECK(scenery_asset_revision(uintptr_t(asset_memory),world,scenery,textures,true) && textures==plain_textures);
