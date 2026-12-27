@@ -17,6 +17,7 @@ D3D12_CPU_DESCRIPTOR_HANDLE motion_view_srv_{};   // this frame's check view, at
 uint64_t motion_kind_frame_=UINT64_MAX;
 uint64_t rings_frame_=UINT64_MAX;              // other programs' outlines: the frame the rings' mask was drawn in
 float ring_pixels_=0; uint32_t ring_samples_=0;   // and the largest ring asked for in it
+IdlePictures idle_rings_;                      // how long the outlines' pictures have gone unused
 uint64_t motion_frames_=0, motion_fresh_frames_=0, motion_replayed_[MotionKinds]{};
 uint64_t motion_bodies_=0, motion_bodies_moved_=0, motion_bodies_unseen_=0, motion_bodies_cpu_=0;
 // "motion stats N": the next N frames measured; with them the camera's largest steps and the fresh frames.
@@ -33,23 +34,30 @@ uint64_t motion_stats_frame_=UINT64_MAX, motion_stats_finished_unmeasured_=0;
 MotionFrame motion_stats_constants_{};
 
 bool motion_on() const { return look_used_.look && look_used_.motion; }
+// Whether anything reads this frame's motion picture. With XIris Graphics on, Lighting Off and no upscaling, mostly nothing
+// does: then it is not drawn, and what moved is not recorded (the camera still is: spell lights and names use it). Beside
+// the look's own readers: a statistics run, the headset's eyes, and other programs' outlines (their rings are recorded and
+// drawn with it; asked again at each draw, since a list can come in the middle of a frame).
+bool motion_read() const {
+    return look_reads_motion(look_used_) || motion_stats_open_ || look_in_eyes() || !motion_sink_.rings.empty() || actor_outlines().any();
+}
 MotionSink *motion_sink_now() { return motion_recording_ ? &motion_sink_ : nullptr; }
 // Recording happens only for our main view's draws into the world picture and its depth, in a frame whose camera was
 // captured.
 bool motion_records() const {
     return motion_on() && motion_now_.frame==r_.frame && world_picture_ && world_depth_ && rt_ && rt_->img==world_picture_ &&
-        ds_ && ds_->img==world_depth_;
+        ds_ && ds_->img==world_depth_ && motion_read();
 }
 
 // At the zone-light frame entry (after the sky, before any scenery): xf_[0]/xf_[1] are this frame's main camera, the
 // one our scenery and characters draw with.
 void motion_capture() {
-    if (!motion_on() || motion_now_.frame==r_.frame) return;
+    if (!game_time_.draw_frame() || !motion_on() || motion_now_.frame==r_.frame) return;
     motion_before_=motion_now_;
     motion_now_.frame=r_.frame; motion_now_.view=xf_[0]; motion_now_.projection=xf_[1];
     DirectX::XMFLOAT4X4 v,p; memcpy(&v,&xf_[0],64); memcpy(&p,&xf_[1],64);
     DirectX::XMStoreFloat4x4(&motion_now_.vp,DirectX::XMLoadFloat4x4(&v)*DirectX::XMLoadFloat4x4(&p));
-    motion_sink_.begin(r_.frame);
+    motion_sink_.begin(r_.frame-skipped_pictures_);
 }
 static void motion_load(const D3DMATRIX &m, double out[16]) { const float *f=&m._11; for (int i=0;i<16;++i) out[i]=f[i]; }
 static void motion_multiply(const double a[16], const double b[16], double out[16]) {
@@ -81,7 +89,11 @@ static bool motion_projection(const D3DMATRIX &m) {
 void motion_frame() {
     replay_flush();   // (spells' haze steps held: distort_replay.inl)
     motion_view_srv_={}; motion_fresh_now_=false;
-    if (!motion_on()) return;
+    // What a check view, a statistics run or an outline left behind goes once nothing uses it (the outlines' after a while:
+    // an outline comes and goes in play). The run's last finished picture is measured after this, in its own last frame.
+    motion_.drop_unused(look_used_.view && !look_helper_view(look_used_.view),look_used_.view==ViewError || motion_stats_left_,motion_stats_left_!=0,
+        !idle_rings_.due(motion_.has_rings(),!motion_sink_.rings.empty(),GetTickCount64()));
+    if (!motion_on() || !motion_read()) return;   // (read again later, it starts fresh: there was none last frame)
     if (!scenery_) return;   // (our scenery is off: native.m1_scenery)
     if (!motion_tried_) {
         motion_tried_=true; motion_broken_=!motion_.init(r_);
@@ -115,12 +127,12 @@ void motion_frame() {
     const bool invertible=motion_invert(now,from_now) && motion_invert(before,from_before);
     const char *fresh=motion_fresh_;
     if (!fresh && made) fresh="its pictures were made at a new size";
-    if (!fresh && motion_before_.frame+1!=r_.frame) fresh="the camera was not seen last frame";
-    if (!fresh && motion_made_frame_+1!=r_.frame) fresh="there was no motion picture last frame";
+    if (!fresh && motion_before_.frame!=previous_picture_) fresh="the camera was not seen last frame";
+    if (!fresh && motion_made_frame_!=previous_picture_) fresh="there was no motion picture last frame";
     if (!fresh && scenery_->registry.epoch!=motion_epoch_) fresh="a new zone";
     if (!fresh && (!motion_projection(Q) || !invertible)) fresh="last frame's camera cannot be rebuilt";
     double step[3]{};   // this frame's camera step, measured only against the frame just before in the same zone
-    const bool consecutive=motion_before_.frame+1==r_.frame && scenery_->registry.epoch==motion_epoch_;
+    const bool consecutive=motion_before_.frame==previous_picture_ && scenery_->registry.epoch==motion_epoch_;
     if (invertible && motion_projection(Q)) motion_multiply(from_now,before,relative);
     if (invertible && motion_projection(Q) && consecutive) {
         const double dx=from_now[12]-from_before[12],dy=from_now[13]-from_before[13],dz=from_now[14]-from_before[14];
@@ -153,7 +165,7 @@ void motion_frame() {
     f.jitter[2]=motion_.kept() ? motion_.kept_jitter()[0] : 0.f; f.jitter[3]=motion_.kept() ? motion_.kept_jitter()[1] : 0.f;
     if (fresh) motion_sink_.draws.clear();
     flush_ui();
-    if (!motion_.prepare(f,motion_sink_.draws,motion_now_.vp,motion_before_.vp,motion_sink_.cut_samplers)) {   // uploads first: one may submit the list
+    if (!motion_.prepare(f,motion_sink_.draws,motion_now_.vp,motion_before_.vp,motion_sink_.cut_sampler)) {   // uploads first: one may submit the list
         motion_sink_.draws.clear(); return;
     }
     r_.ensure_open();
@@ -182,7 +194,7 @@ void motion_frame() {
         for (unsigned k=0;k<MotionKinds;++k) motion_stats_replayed_[k]+=replayed[k];
         motion_stats_fresh_+=fresh!=nullptr;
         for (int i=0;i<3;++i) motion_stats_steps_[i]=(std::max)(motion_stats_steps_[i],step[i]);
-        if (motion_sink_.moving_frame==r_.frame) motion_stats_moving_=(std::max)(motion_stats_moving_,double(motion_sink_.moving_travel));
+        if (motion_sink_.moving_frame==motion_sink_.frame) motion_stats_moving_=(std::max)(motion_stats_moving_,double(motion_sink_.moving_travel));
         const uint64_t bodies[4]{motion_sink_.bodies,motion_sink_.bodies_moved,motion_sink_.bodies_unseen,motion_sink_.bodies_cpu};
         for (int i=0;i<4;++i) motion_stats_bodies_[i]+=bodies[i];
     }
@@ -297,6 +309,9 @@ void motion_frame_end(const LookOptions &want) {
     if (!(want.look && want.motion) && motion_now_.frame!=UINT64_MAX) {   // switched off: its pictures go
         motion_.release(); motion_now_=motion_before_={}; motion_sink_.shown.clear();
     }
+    // Read by nothing for a while (Lighting Off chosen in play): its pictures go too, not at once, so an outline list that
+    // comes and goes does not have them made anew each time.
+    if (motion_made_frame_!=UINT64_MAX && r_.frame>motion_made_frame_+600 && !motion_read()) { motion_.release(); motion_made_frame_=UINT64_MAX; }
     if (motion_stats_open_ && motion_stats_left_ && !(want.look && want.motion)) {
         log("native: motion stats: %u frames not measured: motion was switched off",motion_stats_left_);
         motion_stats_left_=0;

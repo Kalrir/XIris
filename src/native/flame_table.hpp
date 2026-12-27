@@ -1,5 +1,5 @@
 #pragma once
-// Flame-first lamps (look's lamps_flames, a trial): which placed pictures of the zones' scenery are a flame or a lamp,
+// Flame-first lamps (look's lamps_own): which placed pictures of the zones' scenery are a flame or a lamp,
 // the light the game gives each kind where it lights it, and the light a lamp gives by the size its picture is drawn at.
 #include <algorithm>
 #include <cmath>
@@ -18,9 +18,16 @@ namespace xi12::native {
 // shortcut: the file's power as it stands; the game scales a light's power by a ratio of its own while it runs (0.5 to
 // 1.4 seen), read that ratio from the zone's lit lamps if a dark lamp's light looks wrong beside them.
 struct FlameKindName { char name[9]; uint8_t sheet, glow; float reach, power, colour[3]; };
+#ifdef _MSC_VER
+#pragma warning(push)
+#pragma warning(disable : 4305)   // (its numbers are written without an f: over 9,000 lines of the build's log)
+#endif
 inline constexpr FlameKindName kFlameKinds[]{
 #include "flame_table.inl"
 };
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
 // A placed picture's row in a list sorted by name, then sheet; null: none.
 template<class Row, size_t N> const Row *placed_kind_in(const Row (&rows)[N], uint32_t shown, bool sheet, uint32_t folder) {
     char key[8];
@@ -108,6 +115,12 @@ inline float lamp_level_share(float level, float most, float usual) {
 inline bool undrawn_lamp_lights(bool spare, bool ran, bool switched, bool kind_drawn, bool scheduled) {
     return !spare && ((kind_drawn && ran && !switched) || (scheduled && (ran || !switched)));
 }
+// How well one of the game's lights serves as the twin of a lamp without one: 4 known (`lit`), 2 the town's own (no loaded
+// part's), 1 of the lamp's kind; the highest is taken, the nearest of equals.
+inline int lamp_twin_rank(bool lit, bool part, bool same_kind) { return (lit ? 4 : 0) + (part ? 0 : 2) + (same_kind ? 1 : 0); }
+// Whether a lamp keeps the twin it has whatever light of a part comes to be known: a known one of the town's own ranks above
+// any of a part's.
+inline bool lamp_twin_settled(bool lit, bool part) { return lit && !part; }
 inline void lamp_of_kind(const LampKindRow &r, float &reach, float &power) {
     reach = kLampKinds[r.kind].reach * kTierReach[r.tier];
     power = kLampKinds[r.kind].power * kTierPower[r.tier];

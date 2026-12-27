@@ -348,11 +348,6 @@ uint64_t scenery_asset_revision(uintptr_t a, const WorldCasterLayout &w, const S
     }
     return h;
 }
-uint64_t scenery_asset_revision(uintptr_t a, const WorldCasterLayout &w, const SceneryLayout &l, bool plain_stream) {
-    uint64_t textures = 0;
-    const auto shape = scenery_asset_revision(a, w, l, textures, plain_stream);
-    return (shape ^ textures) * 1099511628211ull;
-}
 namespace {
 IDirect3DBaseTexture8 *bound_texture(uintptr_t record, const WorldCasterLayout &w) {
     if (!record) return nullptr;
@@ -431,7 +426,7 @@ bool refresh_scenery_textures(SceneryAsset &asset, const WorldCasterLayout &w, c
     auto group = rd<uintptr_t>(a + w.asset_groups);
     if ((group_count && !group) || group_count > 4096) return false;
     std::vector<std::pair<IDirect3DBaseTexture8 *, IDirect3DBaseTexture8 *>> bound;
-    std::vector<uint64_t> identities; std::vector<bool> sheets, pictures;
+    std::vector<uint64_t> identities; std::vector<bool> sheets, pictures, records;
     bound.reserve(asset.surfaces.size());
     std::vector<uintptr_t> pending;
     for (unsigned g = 0; g < group_count; ++g, group += w.group_step) {
@@ -453,6 +448,7 @@ bool refresh_scenery_textures(SceneryAsset &asset, const WorldCasterLayout &w, c
             identities.push_back(base ? scenery_texture_identity(rd<uintptr_t>(part + l.texture)) : 0);
             sheets.push_back(base && scenery_texture_water(rd<uintptr_t>(part + l.texture)));
             pictures.push_back(base && scenery_texture_water_picture(rd<uintptr_t>(part + l.texture)));
+            records.push_back(rd<uintptr_t>(part + l.texture) != 0);
         }
     }
     if (bound.size() != asset.surfaces.size()) return false;
@@ -461,6 +457,10 @@ bool refresh_scenery_textures(SceneryAsset &asset, const WorldCasterLayout &w, c
         auto &surface = asset.surfaces[i];
         if (surface.texture_identity != identities[i]) surface.label = material_label(identities[i], asset.name);
         surface.texture_identity = identities[i]; surface.water_sheet = sheets[i]; surface.water_picture = surface.level && pictures[i];
+        if (scenery_water_name(asset.name)) {   // (as read_scenery_asset: the picture's record may have come since)
+            surface.water = surface.level && !records[i];
+            surface.sea = surface.level && !surface.water && !_strnicmp(asset.name, "sea1_", 5);
+        }
     }
     asset.pending_texture_slots = std::move(pending);
     return true;
@@ -481,7 +481,10 @@ std::shared_ptr<SceneryAsset> read_scenery_asset(uintptr_t a, const WorldCasterL
     const bool split = result->kind == 2, packed_asset = result->kind == 3 && !plain_stream;
     if (split && topology != D3DPT_TRIANGLELIST) return fail("unqualified split scenery topology");
     if (split && plain_stream) return fail("split scenery in the transport drawer");
-    const auto group_count = rd<uint32_t>(a + w.asset_group_count); result->groups = group_count;
+    const auto group_count = rd<uint32_t>(a + w.asset_group_count);
+#ifdef XI12_SCENE_DEBUG
+    result->groups = group_count;
+#endif
     auto group = rd<uintptr_t>(a + w.asset_groups);
     if ((group_count && !group) || group_count > 4096) return fail("invalid scenery group extent");
     unsigned pose_count = 0;
@@ -502,9 +505,11 @@ std::shared_ptr<SceneryAsset> read_scenery_asset(uintptr_t a, const WorldCasterL
         const auto count = rd<uint32_t>(group); auto part = rd<uintptr_t>(group + 4);
         if ((count && !part) || count > 65536) return fail("invalid scenery submesh extent");
         for (unsigned j = 0; j < count; ++j, part += w.mesh_step) {
+#ifdef XI12_SCENE_DEBUG
             ++result->parts;
             result->plain_primitives += rd<uint32_t>(part + w.mesh_triangles);
             result->bump_primitives += rd<uint32_t>(part + l.bump_triangles);
+#endif
             // Kind 3 (bump-mapped, packed): the game draws each part's bump triangles and skips a part with none or with no
             // packed vertices (its plain strip there is all zero-area triangles: the loader counts a strip's triangles with
             // three different indices as its bump triangles), so such a model is drawn exactly as the game draws it.

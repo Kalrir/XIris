@@ -6,6 +6,34 @@
 #include <cstdint>
 
 namespace xi12::native {
+// Decide once before the next game update. Carry fractional intervals across updates,
+// but discard missed pictures after a stall. A change of cap draws immediately.
+struct RenderClock {
+    uint32_t rate = 0;
+    double phase = 0;
+    bool was_in_front = true;
+    bool due(uint32_t fps, double seconds, bool in_front = true) {
+        const bool regained = in_front && !was_in_front;
+        was_in_front = in_front;
+        if (!fps || fps != rate || regained) {
+            rate = fps;
+            phase = 0;
+            return true;
+        }
+        phase += seconds * fps;
+        if (phase < 1 - 1e-7) return false;
+        phase -= std::floor(phase + 1e-7);
+        return true;
+    }
+    void reset() { phase = 0; }
+};
+
+// Whether a mark a draw left is this picture's or the last one's. Frames are game updates: under a drawing limit several can
+// pass between two pictures, so the last picture's frame is given (Device::previous_picture_), never taken as frame - 1.
+constexpr bool drawn_lately(uint64_t mark, uint64_t frame, uint64_t previous_picture) {
+    return mark == frame || mark == previous_picture;
+}
+
 // The frame limit as the settings and the moment give it.
 struct FrameLimit {
     uint32_t setting = 1;      // native.fps_limit: 0 off, 1 the screen, 20 to 1000 that rate
@@ -15,7 +43,11 @@ struct FrameLimit {
     // Frame generation: the frames that reach the screen for each the game draws (2 at 2x). The limit counts what is shown, so
     // the game is held at the rate / shown; with no limit set, at the screen's (made frames past it would never be seen).
     uint32_t shown = 1;
-    // Frames a second to hold; 0: no wait of ours.
+    uint32_t render_front = 0, render_background = 0;
+    uint32_t render_rate() const {
+        return !in_world || vr || shown > 1 ? 0 : in_front ? render_front : render_background;
+    }
+    // Game updates per second; 0: no wait of ours.
     double per_second() const {
         double rate = setting >= 20 ? double((std::min)(setting, 1000u)) : 0;
         // The screen: vsync holds it by itself, and in the headset the headset program does; else a little under the refresh
@@ -24,12 +56,16 @@ struct FrameLimit {
         // Frame generation on vblanks: the game held at the screen's own rate over the frames shown, so its frames never queue
         // up behind the screen (a frame waiting there is a frame of delay); a hair fast, a made frame is dropped now and then.
         if (shown > 1 && vsync && !vr && refresh && (setting == 1 || !rate)) rate = refresh;
-        if (!in_front && background) rate = rate ? (std::min)(rate, double(background)) : background;
+        // Skipped pictures have no blocking Present to pace the game under V-Sync.
+        if (render_rate() && vsync && refresh) rate = rate ? (std::min)(rate, double(refresh)) : refresh;
         // Out of the world (title, character select, between zones) the game counts its waits for the servers in frames
         // (VanaCore: unlocked, FFXI-3001 three or four seconds after the map server's first packet). The timeout is kept to
         // the clock now (WaitClock); never unlimited there all the same.
         if (!in_world) rate = rate ? (std::min)(rate, 1000.0) : 1000.0;
-        return shown > 1 ? rate / shown : rate;
+        if (shown > 1) rate /= shown;
+        // Behind other windows: this one counts the game's updates, not what is shown, so it comes after the frames made.
+        if (!in_front && background) rate = rate ? (std::min)(rate, double(background)) : background;
+        return rate;
     }
 };
 
@@ -41,10 +77,12 @@ struct GameStep {
     double recent[4] = {}, carry = 0, smooth = 0;   // smooth: this frame's step in 60ths, fractions kept
     double carry_before = 0;                        // the carry owed before this frame's whole 60ths
     double real = 0;                                // the step before a cutscene's speed-up
-    unsigned count = 0;
+    unsigned at = 0, count = 0;                     // the next place in `recent`, and how many are filled (at most 4)
     // `speed`: a cutscene played faster (1 normal): the step times it, the wall clock's account kept without it.
     double next(double seconds, double speed = 1) {
-        recent[count++ % 4] = (std::min)((std::max)(0.0, seconds * 60), 20.0);
+        recent[at] = (std::min)((std::max)(0.0, seconds * 60), 20.0);
+        at = (at + 1) % 4;
+        if (count < 4) ++count;   // (never counted on: past 2^32 frames it came round to 0, and the mean was 0 / 0 for good)
         const unsigned n = (std::min)(count, 4u);
         real = 0;
         for (unsigned i = 0; i < n; ++i) real += recent[i];

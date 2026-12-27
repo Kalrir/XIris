@@ -768,16 +768,19 @@ const SceneryRenderer::AssetBuffers *SceneryRenderer::upload(const std::shared_p
     return &assets_.emplace(asset.get(),std::move(cache)).first->second;
 }
 // A map of the zone's as a texture, 32 bits a texel or two (`fill` writes each row): made anew when its generation
-// changes. False: none, or it could not be made.
+// changes. False: none, or it could not be made. With no memory for it now it is tried again some seconds later, not at
+// every draw (each try asks for the whole picture); a map larger than the upload ring never fits and is not tried again.
 bool SceneryRenderer::map_upload(MapTexture &t,uint64_t generation,int width,int height,DXGI_FORMAT format,const std::function<void(uint32_t *row,UINT y)> &fill) {
-    if(t.generation==generation) return t.srv!=UINT_MAX;
-    map_release(t); t.generation=generation;
+    if(t.generation==generation && (t.srv!=UINT_MAX || r_->frame<t.retry)) return t.srv!=UINT_MAX;
+    map_release(t); t.generation=generation; t.retry=UINT64_MAX;
     if(width<=0 || height<=0) return false;
     D3D12_HEAP_PROPERTIES heap{}; heap.Type=D3D12_HEAP_TYPE_DEFAULT;
     D3D12_RESOURCE_DESC desc{}; desc.Dimension=D3D12_RESOURCE_DIMENSION_TEXTURE2D; desc.Width=UINT64(width); desc.Height=UINT(height);
     desc.DepthOrArraySize=1; desc.MipLevels=1; desc.Format=format; desc.SampleDesc.Count=1;
     D3D12_PLACED_SUBRESOURCE_FOOTPRINT foot{}; UINT rows=0; UINT64 row_bytes=0,total=0;
     r_->dev->GetCopyableFootprints(&desc,0,1,0,&foot,&rows,&row_bytes,&total);
+    if(total>r_->upload_most()) { log("native: water: a map of %dx%d is larger than the upload ring: this zone goes without it",width,height); return false; }
+    t.retry=r_->frame+600;
     if(FAILED(r_->dev->CreateCommittedResource(&heap,D3D12_HEAP_FLAG_NONE,&desc,D3D12_RESOURCE_STATE_COPY_DEST,nullptr,IID_PPV_ARGS(&t.res)))) return false;
     const UploadAlloc up=r_->upload(total,D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT);
     const UINT srv=up.cpu ? r_->srv_cpu.alloc() : UINT_MAX;
@@ -830,7 +833,9 @@ const std::vector<SceneryRenderer::Draw> &SceneryRenderer::select(const SceneReg
     auto &opaque=draws_,&blend=blend_; opaque.clear(); blend.clear();
     if(view_id<2) water_.clear();   // (the flat view's or, in the headset, the left eye's: flat scenery is not drawn there)
     if(scene.view_requested && !scene.view_ready) {complete=false;return opaque;}
-    const auto view_list=scene.view_requested?scene_view_query(scene.view_grid,eye).list:0;
+    // The list Device found for this view (SceneRegistry::picture_list), so where the eye's spot has none the picture keeps
+    // to the game's own list, as the game's draws and the rays do. The inspection camera is not the game's: its spot alone.
+    const auto view_list=independent_view_?(scene.view_requested?scene_view_query(scene.view_grid,eye).list:0):scene.picture_list(eye,view_id);
 #ifdef XI12_SCENE_DEBUG
     auto &sample=views_[view_id]; sample={}; sample.frame=r_->frame; sample.epoch=scene.epoch; sample.eye=eye; sample.clip=vp;
 #endif
@@ -988,7 +993,7 @@ bool SceneryRenderer::render(const SceneRegistry &scene,const SceneryTarget &tar
             1e3*double(preload_ended.QuadPart-preload_started.QuadPart)/double(preload_frequency.QuadPart));
     }
     bool complete=true; const auto &opaque=select(scene,vp,eye,target.view_id,complete);
-    if(motion_) for(int clamp=0;clamp<2;++clamp) motion_->cut_samplers[clamp]=base_sampler(clamp,target.mip_bias);   // the cut-out covers the same pixels
+    if(motion_) motion_->cut_sampler=base_sampler(false,target.mip_bias);   // the cut-out covers the same pixels
     last_surfaces_=unsigned(opaque.size());
 #ifdef XI12_SCENE_DEBUG
     if(trace_) fprintf(trace_,"owned view %u target %ux%u shift %.6g %.6g bias %.6g\n",target.view_id,target.width,target.height,
@@ -1021,6 +1026,10 @@ bool SceneryRenderer::render(const SceneRegistry &scene,const SceneryTarget &tar
     // Our own water's: two 32 bits a unit square (the level's bits, and the upper water's or, off the water, the shore's). The game's sea sheets': the
     // height over each 4 units' square, and how much of the sheet shows there (WaterSheets).
     const WaterMap &map=scene.water_map; const WaterSheets &sheets=scene.water_sheets;
+    // Textures of a map that is gone go too: a zone without water and Lighting Off never ask for another, and kept the last
+    // sea's. By the map alone, not by what this pass draws: in the headset a view without our light comes before the eyes.
+    if(map.empty() || water_tex_.generation!=scene.water_generation) { map_release(water_tex_); map_release(inside_tex_); }
+    if(map.empty() || sheets_tex_.generation!=scene.water_sheets_generation) map_release(sheets_tex_);
     const bool wet=sun_own_ && water_on_ && !map.empty() && map_upload(water_tex_,scene.water_generation,map.width,map.height,DXGI_FORMAT_R32G32_UINT,[&](uint32_t *row,UINT y) {
         for(size_t x=0,i=size_t(y)*map.width;x<size_t(map.width);++x,++i) {
             memcpy(row+2*x,&map.level[i],4);
@@ -1033,6 +1042,19 @@ bool SceneryRenderer::render(const SceneRegistry &scene,const SceneryTarget &tar
     const bool inside=wet && map.inside.size()==map.level.size() && map_upload(inside_tex_,scene.water_generation,map.width,map.height,DXGI_FORMAT_R8_UNORM,[&](uint32_t *row,UINT y) {
         memcpy(row,&map.inside[size_t(y)*map.width],size_t(map.width));
     });
+    // The two sampler tables (wrap, and clamp for alpha mode 2), before anything is bound: a full sampler heap starts over on
+    // a new list. (The first again: where the second has filled the heap, the first one's place is another's.)
+    D3D12_GPU_DESCRIPTOR_HANDLE sampler_tables[2]{};
+    for(const int clamp:{0,1,0}) {
+        D3D12_SAMPLER_DESC samplers[2]{samplers_[0],samplers_[1]};
+        for(auto &sampler:samplers) {
+            if(!sampler.MaxAnisotropy) { sampler.Filter=D3D12_FILTER_MIN_MAG_MIP_LINEAR; sampler.MaxLOD=FLT_MAX; sampler.MaxAnisotropy=1; sampler.ComparisonFunc=D3D12_COMPARISON_FUNC_NEVER; }
+            add_mip_bias(sampler,target.mip_bias);   // world texture sharpness, main view only
+            add_aniso(sampler,aniso_);
+        }
+        samplers[0].AddressU=samplers[0].AddressV=clamp?D3D12_TEXTURE_ADDRESS_MODE_CLAMP:D3D12_TEXTURE_ADDRESS_MODE_WRAP;
+        sampler_tables[clamp]=r_->gpu_sampler_table(samplers,2);
+    }
     r_->ensure_open();
     if(sun_) { const D3D12_CPU_DESCRIPTOR_HANDLE targets[6]{target.rtv,sun_rtv_[0],sun_rtv_[1],sun_rtv_[2],sun_rtv_[3],sun_paint_rtv_}; r_->list->OMSetRenderTargets(sun_paint_?6:sun_lamps_?5:sun_own_?4:3,targets,FALSE,&target.dsv); }
     else r_->list->OMSetRenderTargets(1,&target.rtv,FALSE,&target.dsv);
@@ -1055,11 +1077,10 @@ bool SceneryRenderer::render(const SceneRegistry &scene,const SceneryTarget &tar
         r_->list->SetGraphicsRootDescriptorTable(bounce_parameter_,r_->gpu_srv_table(pictures,5));
     }
     XMFLOAT4X4 view_to_world{}; XMStoreFloat4x4(&view_to_world,XMMatrixInverse(nullptr,XMLoadFloat4x4(&view)));
-    // Descriptor tables and the pipeline are set only when they differ from the previous draw. The two sampler
-    // tables (wrap, and clamp for alpha mode 2) are built once.
+    // Descriptor tables and the pipeline are set only when they differ from the previous draw.
     ID3D12PipelineState *bound_pso=nullptr;
     SIZE_T bound_textures[4]{SIZE_MAX,SIZE_MAX,SIZE_MAX,SIZE_MAX}; int bound_sampler=-1;
-    D3D12_GPU_DESCRIPTOR_HANDLE sampler_tables[2]{}; bool sampler_ready[2]{};
+    const auto list=r_->epoch;
     for(const auto &draw:opaque) {
         const auto &o=*draw.object; const auto &s=draw.asset->surfaces[draw.surface]; const auto &b=*draw.buffer;
         const auto world=XMLoadFloat4x4(&o.world); XMVECTOR determinant; const auto inverse=XMMatrixInverse(&determinant,world);
@@ -1247,6 +1268,9 @@ bool SceneryRenderer::render(const SceneRegistry &scene,const SceneryTarget &tar
                 }
             }
         }
+        // Ambient Light: the least flat light, after darker nights, Cave Brightness and shadow darkness. Not where the
+        // game's light is made ours (its ambient is off above; bounce light's least light carries it).
+        if(ambient_floor_>0.f && !(game_light_off_ && !(sun_areas_ && o.area))) look_ambient_floor(&c.ambient.x,ambient_floor_);
 #ifdef XI12_SCENE_DEBUG
         if(trace_) {
             fprintf(trace_,"owned placement %u asset %u surface %u kind %u bump %u blend %u bias %u fog %u normalize %u area %u tex %p normal %p lights %u\n",
@@ -1274,7 +1298,7 @@ bool SceneryRenderer::render(const SceneRegistry &scene,const SceneryTarget &tar
             if(sun_own_ && !sun_fixed_ && bounce_.closed_edge>0) c.closed={bounce_.closed_edge,bounce_.closed_light,0,0};
             c.closed.w=bounce_.closed_view;
         }
-        c.closed.z=float(fog_index+((scene.lamp_glass(o,*draw.asset)>>draw.surface)&1?4u:0u));
+        c.closed.z=float(fog_index+(lamp_glass_marks(scene.lamp_glass(o,*draw.asset),draw.surface)?4u:0u));
         // The zone's water (water_on): on our scenery that is not a cut-out (a tree's or a fence's foot under water follows
         // the painted colours' dial, as before). A solid piece's own colour carries its depth under the water, map or none
         // (0: dry). A ship's sea is left to the game's light either way. A picture of the water's surface, cut-out or not.
@@ -1289,17 +1313,8 @@ bool SceneryRenderer::render(const SceneRegistry &scene,const SceneryTarget &tar
             c.water_size.w=bounce_on_ && bounce_.relief ? 1.f : 0.f;   // (relief_marked)
         }
         const auto constants=r_->upload(sizeof c,256); if(!constants.cpu) {complete=false;continue;} memcpy(constants.cpu,&c,sizeof c);
+        r_->ensure_open(); if(r_->epoch!=list) return false;   // (a full upload ring ended the list this pass was bound to)
         const int clamp=o.alpha_mode==2?1:0;
-        if(!sampler_ready[clamp]) {
-            D3D12_SAMPLER_DESC samplers[2]{samplers_[0],samplers_[1]};
-            for(auto &sampler:samplers) {
-                if(!sampler.MaxAnisotropy) { sampler.Filter=D3D12_FILTER_MIN_MAG_MIP_LINEAR; sampler.MaxLOD=FLT_MAX; sampler.MaxAnisotropy=1; sampler.ComparisonFunc=D3D12_COMPARISON_FUNC_NEVER; }
-                add_mip_bias(sampler,target.mip_bias);   // world texture sharpness, main view only
-                add_aniso(sampler,aniso_);
-            }
-            samplers[0].AddressU=samplers[0].AddressV=clamp?D3D12_TEXTURE_ADDRESS_MODE_CLAMP:D3D12_TEXTURE_ADDRESS_MODE_WRAP;
-            sampler_tables[clamp]=r_->gpu_sampler_table(samplers,2); sampler_ready[clamp]=true;
-        }
         if(pso!=bound_pso) {r_->list->SetPipelineState(pso); bound_pso=pso;}
         r_->list->SetGraphicsRootConstantBufferView(0,constants.gpu);
         if(textures[0].ptr!=bound_textures[0] || textures[1].ptr!=bound_textures[1] || textures[2].ptr!=bound_textures[2] || textures[3].ptr!=bound_textures[3]) {
@@ -1317,6 +1332,7 @@ bool SceneryRenderer::render(const SceneRegistry &scene,const SceneryTarget &tar
             if(auto *surface_pso=state(target.color,target.depth,s,o.reverse_cull,bias,rigid,true,true)) {
                 c.layer.x=float(r_->frame%65536);
                 const auto again=r_->upload(sizeof c,256);
+                if(r_->epoch!=list) return false;   // (as above)
                 if(again.cpu) {
                     memcpy(again.cpu,&c,sizeof c);
                     if(surface_pso!=bound_pso) {r_->list->SetPipelineState(surface_pso); bound_pso=surface_pso;}
@@ -1351,6 +1367,6 @@ void SceneryRenderer::record_motion(const SceneObject &o,const Draw &draw,const 
     const uint32_t cut=o.alpha_mode!=1 ? 0u : !s.bump && !s.texture ? 2u : 1u;
     motion_->draws.push_back({b.positions[draw.pose],b.positions[before_pose],b.indices,D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST,0,b.count,
         o.world,before_world,moved?MotionScenery:MotionWind,float(bias),&o,cut?b.attributes:D3D12_VERTEX_BUFFER_VIEW{},
-        cut==1?texture:D3D12_CPU_DESCRIPTOR_HANDLE{},cut,o.alpha_mode==2?1u:0u});
+        cut==1?texture:D3D12_CPU_DESCRIPTOR_HANDLE{},cut});
 }
 }

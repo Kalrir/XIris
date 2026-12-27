@@ -11,8 +11,10 @@ $dlss = Join-Path $repo 'third_party\dlss'
 $fsr = Join-Path $repo 'third_party\fidelityfx\Kits\FidelityFX'
 $out = Join-Path $repo "build\package\XIris-$Version"
 $zip = "$out.zip"
+$symbols = "$out-symbols"   # the crash symbols of these very files, beside the zip: only they can read its crash records
 if (Test-Path $out) { throw "$out is already there" }
 if (Test-Path $zip) { throw "$zip is already there" }
+if (Test-Path $symbols) { throw "$symbols is already there" }
 # The renderer's own file layout (pipeline.cpp): "XI12SC1\0", then the shaders. A file without it would be rewritten empty.
 $cache = Get-Item -LiteralPath $ShaderCache
 $head = [System.IO.File]::ReadAllBytes($cache.FullName) | Select-Object -First 8
@@ -20,6 +22,14 @@ if ([System.Text.Encoding]::ASCII.GetString([byte[]]$head) -ne "XI12SC1`0") { th
 if ($cache.Length -lt 64KB) { throw "$ShaderCache is nearly empty: fill it by playing this build first" }
 # shortcut: nothing checks that the cache was filled by this very build; a cache from another one only misses, as none does.
 if (git -C $repo status --porcelain) { throw 'There are uncommitted changes: a package is made from a commit' }
+# The files built are this version's (the panel compares d3d8.dll's own number with the newest release's) and this source's.
+$number = $Version -replace '^v' -replace '-.*$'
+$newest = Get-ChildItem -LiteralPath (Join-Path $repo 'src') -Recurse -File | Sort-Object LastWriteTimeUtc | Select-Object -Last 1
+foreach ($name in 'd3d8.dll', 'xiris-helper.exe') {
+    $file = Get-Item -LiteralPath (Join-Path $built $name)
+    if ($file.VersionInfo.ProductVersion -ne $number) { throw "$name is version $($file.VersionInfo.ProductVersion), not ${number}: run scripts\Build.ps1" }
+    if ($file.LastWriteTimeUtc -lt $newest.LastWriteTimeUtc) { throw "$name is older than $($newest.FullName): run scripts\Build.ps1 -Reconfigure" }
+}
 if (-not (Select-String -Quiet -LiteralPath (Join-Path $repo 'build\helper\CMakeCache.txt') -Pattern '^XIRIS_DLSS_SDK:PATH=.+') -or
     -not (Test-Path (Join-Path $repo 'build\helper\xiris-helper.vcxproj')) -or
     -not (Select-String -Quiet -LiteralPath (Join-Path $repo 'build\helper\xiris-helper.vcxproj') -Pattern 'look_sr\.cpp')) {
@@ -57,12 +67,19 @@ Copy-Item -LiteralPath (@("$built\xiris-helper.exe", $library, $denoiser, $frame
 Copy-Item -Path (Join-Path $repo 'lang\*.txt') -Destination "$out\xiris\lang"
 Copy-Item -LiteralPath (Join-Path $repo 'addons\xiris\xiris.lua') -Destination "$out\addons\xiris"
 Copy-Item -LiteralPath (Join-Path $repo 'addons\windower\xiris\xiris.lua') -Destination "$out\windower\xiris"
-Copy-Item -LiteralPath (Join-Path $repo 'README.md'), (Join-Path $repo 'CHANGELOG.md') -Destination $out
+# A short text README: the repository's own has pictures and links that do not work from the download.
+Copy-Item -LiteralPath (Join-Path $repo 'docs\README-download.txt') -Destination "$out\README.txt"
+Copy-Item -LiteralPath (Join-Path $repo 'CHANGELOG.md') -Destination $out
 Copy-Item -LiteralPath (Join-Path $repo 'LICENSE') -Destination "$out\licenses\XIris.txt"
 Copy-Item -LiteralPath (Join-Path $repo 'THIRD_PARTY_NOTICES.md') -Destination "$out\licenses"
 Copy-Item -LiteralPath (Join-Path $repo 'licenses\DLSS-third-party.txt') -Destination "$out\licenses"
 Copy-Item -LiteralPath (Join-Path $dlss 'LICENSE.txt') -Destination "$out\licenses\NVIDIA-RTX-SDKs-License.txt"
 Copy-Item -LiteralPath (Join-Path $fsr 'docs\license.md') -Destination "$out\licenses\AMD-FidelityFX-License.md"
 Compress-Archive -Path "$out\*" -DestinationPath $zip
+$pdbs = @("$built\d3d8.pdb", "$built\xiris-helper.pdb" | Where-Object { Test-Path -LiteralPath $_ })   # (Release links none)
+if ($pdbs) {
+    New-Item -ItemType Directory $symbols | Out-Null
+    Copy-Item -LiteralPath $pdbs -Destination $symbols
+}
 Write-Host ('{0} ({1:N1} MB), commit {2}' -f $zip, ((Get-Item $zip).Length / 1MB), (git -C $repo rev-parse --short HEAD))
 Get-ChildItem -Recurse -File $out | ForEach-Object { '{0}  {1}' -f (Get-FileHash -LiteralPath $_.FullName).Hash, $_.FullName.Substring($out.Length + 1) }

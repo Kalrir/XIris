@@ -48,6 +48,7 @@ struct Row {
     std::string section;       // such a switch: the section's name, its heading where the switch cannot act
     bool aside = false;        // a line that only goes with the settings under it
     bool reset = false;        // changed from its default: the reset mark beside it
+    bool zone = false;         // the zone the panel shows has a value of its own for it (panel_zones.hpp; set by the panel)
     std::vector<std::string> resets;   // a heading: every setting of its section, for the section's reset
     std::function<void(const Set &, const Send &)> act;   // Button
 };
@@ -67,6 +68,9 @@ std::vector<Found> search(const std::string &words, const std::vector<std::vecto
 // The lighting chosen at the top: 0 Off, 1 Shadow Maps, 2 Ray Tracing, 3 Path Tracing; and the switches that choice sets.
 int lighting(const Values &v);
 std::vector<std::pair<std::string, std::string>> lighting_keys(int mode);
+// Background FPS pairs two limits. A value outside the menu has no selection (Custom).
+int background_choice(const Values &v, bool start = false);
+std::vector<std::pair<std::string, std::string>> background_keys(int choice);
 bool changed(const Values &v, const std::string &key);   // a remembered setting away from its default (default_<key>)
 // What resetting these settings sets: each one changed, with its default (default_<key>). DLSS 5 Preset is not among them:
 // it would move the dials under DLSS 5 again, and follows them back.
@@ -91,7 +95,7 @@ std::string local_start(const std::string &key);   // such a setting's start val
 // The lines of xiris.ini the Diagnostics page takes, typed or pasted: what we ask for in a reply to a
 // report, and choices too rare for a row. Each with what it does, in a player's words. Never `backend` (the game's own
 // renderer has no panel to undo it in) nor `native.nvidia_dir` (a folder to load DLLs from).
-enum class Takes { Switch, Version, Names };   // 0 or 1; "auto" or a number such as 3.1; names separated by commas
+enum class Takes { Switch, Version, Names };   // 0 or 1 (or on, off); "auto" or a number such as 3.1; names separated by commas
 struct StartLine { const char *key, *says; Takes takes; };
 const std::vector<StartLine> &start_lines();
 // Those lines in a text (xiris.ini's, or one copied from a post), read as the renderer reads the file: the last of a key

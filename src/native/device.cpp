@@ -13,6 +13,7 @@
 #include "vr_pad.hpp"
 #include "pad_search.hpp"
 #include "game_time.hpp"
+#include "background_look.hpp"
 #include "game_fpu.hpp"
 #include "frame_presenter.hpp"
 #include "screen_hdr.hpp"
@@ -23,6 +24,7 @@
 #include "look_settings.hpp"
 #include "lamp_labels.hpp"
 #include "helper_start_note.hpp"
+#include "idle_pictures.hpp"
 #include "panel/panel.hpp"
 #include "imgui.h"
 #include "look_passes.hpp"
@@ -34,6 +36,8 @@
 #include "sm1.hpp"
 #include "effect_coordinates.hpp"
 #include "screen_visibility.hpp"
+#include "render_skip_hooks.hpp"
+#include "ui_surface.hpp"
 #include "scene_registry.hpp"
 #include "actor_scheduler.hpp"
 #include "scenery_renderer.hpp"
@@ -41,6 +45,7 @@
 #include "owned_actor_renderer.hpp"
 #include "character_eye_visibility.hpp"
 #include "lamps.hpp"
+#include "lamp_seen.hpp"
 #include "upload_read.hpp"
 #include "kReplayVsFan.h"    // (spells' haze steps: distort_replay.hlsl, compiled by fxc at build time)
 #include "kReplayVsCopy.h"
@@ -287,6 +292,63 @@ namespace xi12::native
 		{
 			d3d_->AddRef();
 		}
+		// Everything made on the graphics card that no part above has let go already: what the game had bound, its state blocks
+		// and shaders, every picture, buffer and pipeline of ours, then the renderer's own (its 96 MB of upload memory in the
+		// game's address space first of all). A game started again in the same process (the PlayOnline viewer) makes a new
+		// device, and starts from nothing. A picture added to Device is added here, or, when a Reset drops it too, to
+		// device_pictures_drop (look_frame.inl), which the teardown has called by now.
+		void release_everything(bool keep_device)
+		{
+			// The Direct3D 8 ones: their destruction hands the card's part to release_later.
+			ui_count_ = 0;   // (an interface piece of a frame that never ended)
+			eyes_label_drop();
+			delete recording_;
+			recording_ = nullptr;
+			for (auto &b : blocks_) delete b.second;
+			blocks_.clear();
+			release_bindings();
+			safe_release(backbuffer_);
+			safe_release(auto_ds_);
+			for (auto &s : shaders_) delete s.second;
+			shaders_.clear();
+			const auto drop = [](auto &textures) { for (auto &t : textures) t.Reset(); };
+			drop(full_distortion_source_); drop(full_distortion_crop_);
+			drop(crossfade_images_); drop(screen_copy_scratch_); drop(history_images_); drop(screen_copy_source_); drop(eye_plain_);
+#ifdef XI12_SCENE_DEBUG
+			drop(full_distortion_post_);
+#endif
+			eyes_drop_depth();
+			eyes_drop_names();
+			eye_sun_.release();
+			for (LookMotion &m : eye_motion_) m.shutdown();
+
+			// The card past all of it (the pictures above were let go after the last wait), and past the last Present.
+			r_.wait_idle();
+
+			// The Direct3D 12 ones, at once.
+			hdr_world_ = {}; effect_screen_picture_ = {};
+			effect_screen_pending_.clear(); effect_screen_spare_.clear();
+			look_passes_ = {};
+			glow_pass_ = {};
+			recast_.Reset();
+			replay_root_.Reset(); replay_fan_pso_.Reset(); replay_copy_pso_.Reset();
+			flare_tint_buffer_.Reset(); flare_tint_root_.Reset(); flare_tint_pipeline_.Reset();
+			last_pso_ = bound_pso_ = stereo_pso_ = panel_pso_ = framegen_layer_pso_ = nullptr;   // (the pipeline cache's)
+			pipe_.shutdown();
+			r_.shutdown(keep_device);
+		}
+		// Whether this thread holds Windows' loader lock (a DLL being loaded or let go, further up this thread's calls): no
+		// thread can start or end until it is given back, so none may be waited for.
+		static bool holds_loader_lock()
+		{
+			const auto *lock = *reinterpret_cast<const RTL_CRITICAL_SECTION *const *>(__readfsdword(0x30) + 0xA0);   // (PEB::LoaderLock)
+			return lock && lock->OwningThread == reinterpret_cast<HANDLE>(uintptr_t(GetCurrentThreadId()));
+		}
+		static bool process_ending()   // (ExitProcess: every other thread is gone, whatever it held)
+		{
+			const auto ask = reinterpret_cast<BOOLEAN(NTAPI *)()>(GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "RtlDllShutdownInProgress"));
+			return ask && ask();
+		}
 		// The one teardown, run by the final Release (the Device shell itself stays alive on purpose: resources the game
 		// still holds call back into it). Idempotent. Order matters: the zone-light hook publishes
 		// into scenery_, so the environment is stopped before the scenery goes; a device whose start failed has no
@@ -295,6 +357,9 @@ namespace xi12::native
 		{
 			if (torn_down_) return;
 			torn_down_ = true;
+			const bool ending = process_ending(), locked = holds_loader_lock();
+			r_.closing();
+			remove_render_skip(this);
 			shutdown_diagnostics::checkpoint("release-entry");
 			scene_wind_.stop();
 			shutdown_diagnostics::checkpoint("wind-stopped");
@@ -317,7 +382,7 @@ namespace xi12::native
 			log("native: device released after %llu frames", static_cast<unsigned long long>(r_.frame));
 			log_pipeline_stats();
 			r_.wait_idle();
-			r_.let_go_wait();
+			r_.let_go_wait(ending || locked);
 			helper_teardown();   // after wait_idle: nothing is queued behind the look helper
 			shutdown_diagnostics::checkpoint("gpu-idle");
 			pointer_image_.destroy(this);
@@ -337,7 +402,7 @@ namespace xi12::native
 			pad_search_.shutdown();
 			remove_zone_gap_guard();
 			game_time_.shutdown();
-			window_image_.Reset(); names_layer_.Reset(); body_layer_.Reset(); names_depth_.destroy(this); invisible_depth_.destroy(this); proxy_depth_.destroy(this);
+			device_pictures_drop();
 			replay_teardown();   // (spells' haze steps: distort_replay.inl)
 			motion_teardown();
 			vr_ui_target_.Reset();
@@ -345,14 +410,18 @@ namespace xi12::native
 			stereo_scene_.Reset();
 			stereo_scene_depth_.Reset();
 			shutdown_diagnostics::checkpoint("vr-closed");
-			presenter_.stop();   // (its thread presents on the swap chain)
-			for (auto &t : framegen_real_) t.Reset();
-			for (auto &set : framegen_made_) for (auto &t : set) t.Reset();
-			framegen_skip_cpu_ = nullptr; framegen_skip_readback_.Reset(); framegen_skip_src_.Reset();
-			for (auto &l : framegen_layer_) framegen_layer_free(l);
-			for (auto &l : framegen_menu_layer_) framegen_layer_free(l);
+			presenter_.shutdown();   // (its thread presents on the swap chain)
+			framegen_pictures_drop();
 			if (r_.swap) { r_.swap->Release(); r_.swap = nullptr; }
 			shutdown_diagnostics::checkpoint("swap-released");
+			// A process that is ending gives all the rest back at once, and must not be held up: a thread that ended with it may
+			// have held a lock of the driver's.
+			if (ending) return;
+			// Under the loader lock the device and its queue stay: the driver ends threads of its own with them, and would wait
+			// for ever. All the rest goes; the driver keeps the freed memory with its device, and the next device takes it up.
+			release_everything(locked);
+			if (!locked) safe_release(d3d_);
+			shutdown_diagnostics::checkpoint("renderer-released");
 		}
 
 		bool init(D3DPRESENT_PARAMETERS8 *pp)
@@ -361,12 +430,14 @@ namespace xi12::native
 			crash_record::watch_frames(unsigned((std::max)(0, cfg_int("native.freeze_record_s", 10))));   // (0: off)
 			// What an older version kept beside d3d8.dll goes into the xiris folder, before anything below reads it.
 			layout::carry_over(dll_dir(), [](const char *line) { log("native: files: %s", line); });
+#ifdef XI12_SCENE_DEBUG
 			if (cfg_int("native.shutdown_diagnostics",0)) {
 				const auto dir=cfg("native.shutdown_diagnostics_dir", ".");
 				wchar_t path[MAX_PATH]{};
 				if (MultiByteToWideChar(CP_UTF8,0,dir.c_str(),-1,path,MAX_PATH))
 					log("native: shutdown diagnostics %s",shutdown_diagnostics::start(path)?"active":"failed");
 			}
+#endif
 			pp_ = *pp;
 			if (pp_.BackBufferFormat == D3DFMT_UNKNOWN)
 				pp_.BackBufferFormat = D3DFMT_X8R8G8B8;
@@ -534,7 +605,6 @@ namespace xi12::native
 		}
 
 		Renderer &renderer() { return r_; }
-        const CharacterEyeAnswer *eye_answer(uintptr_t actor,unsigned eye)const{return eye_visibility_?eye_visibility_->answer(actor,eye):nullptr;}
         void eye_glow(uintptr_t element,const DirectX::XMFLOAT4X4 &matrix,const DirectX::XMFLOAT4 *corners,uintptr_t context) {
             if(!eye_visibility_ || !stereo_.mode) return;
             flush_ui();
@@ -576,24 +646,26 @@ namespace xi12::native
 			const LONG n = InterlockedDecrement(&refs_);
 			if (n == 0) {
 				crash_record::frames_stop();
-				teardown();   // the Device shell stays; the swapchain goes so a new device can present to the window
+				teardown();   // the Device shell stays; all it made on the graphics card goes, so the next device starts from nothing
 			}
 			return static_cast<ULONG>(n);
 		}
 
 		// ---- device-level queries ---------------------------------------------------------------------------------
-		HRESULT STDMETHODCALLTYPE TestCooperativeLevel() override { return D3D_OK; }
+		// A Reset that failed left no back buffer: another is asked for, as Direct3D 8 does. (Not on a lost graphics card: a game
+		// that obeys would Reset without end.)
+		HRESULT STDMETHODCALLTYPE TestCooperativeLevel() override { return backbuffer_ ? D3D_OK : r_.lost() ? D3DERR_DEVICELOST : D3DERR_DEVICENOTRESET; }
 		UINT STDMETHODCALLTYPE GetAvailableTextureMem() override { return 0x7FF00000; }
 		HRESULT STDMETHODCALLTYPE ResourceManagerDiscardBytes(DWORD) override { return D3D_OK; }
 		HRESULT STDMETHODCALLTYPE GetDirect3D(IDirect3D8 **pp) override
 		{
-			if (!pp) return D3DERR_INVALIDCALL;
+			if (!pp || !d3d_) return D3DERR_INVALIDCALL;   // (none: a released device, reached through a texture kept past it)
 			d3d_->AddRef();
 			*pp = d3d_;
 			return D3D_OK;
 		}
-		HRESULT STDMETHODCALLTYPE GetDeviceCaps(D3DCAPS8 *caps) override { return d3d_->GetDeviceCaps(adapter_, type_, caps); }
-		HRESULT STDMETHODCALLTYPE GetDisplayMode(D3DDISPLAYMODE *m) override { return d3d_->GetAdapterDisplayMode(adapter_, m); }
+		HRESULT STDMETHODCALLTYPE GetDeviceCaps(D3DCAPS8 *caps) override { return d3d_ ? d3d_->GetDeviceCaps(adapter_, type_, caps) : D3DERR_INVALIDCALL; }
+		HRESULT STDMETHODCALLTYPE GetDisplayMode(D3DDISPLAYMODE *m) override { return d3d_ ? d3d_->GetAdapterDisplayMode(adapter_, m) : D3DERR_INVALIDCALL; }
 		HRESULT STDMETHODCALLTYPE GetCreationParameters(D3DDEVICE_CREATION_PARAMETERS *p) override
 		{
 			if (!p) return D3DERR_INVALIDCALL;
@@ -666,6 +738,9 @@ namespace xi12::native
 		// ---- swap chain, present, reset ------------------------------------------------------------------------
 		bool make_swap_images()
 		{
+#ifdef XI12_SCENE_DEBUG
+			if (test_fail_images_) { --test_fail_images_; return false; }
+#endif
 			auto *bb = new Image();
 			if (!bb->create(this, pp_.BackBufferWidth, pp_.BackBufferHeight, 1, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A8R8G8B8, D3DPOOL_DEFAULT, false))
 			{
@@ -694,20 +769,18 @@ namespace xi12::native
 			shutdown_diagnostics::checkpoint("reset-entry");
 			replay_flush();   // (spells' haze steps held: distort_replay.inl)
 			flush_ui();
-			if (!pp)
+			if (!pp || r_.closed())
 				return D3DERR_INVALIDCALL;
 			presenter_.stop();   // the swap chain back on our own queue (Reset resizes it); frame generation starts again at Present
 			r_.wait_idle();
 			stereo_.reset();
 			look_reset();
+			game_time_.force_draw();
+			render_skip_tick(this, true, false);
 			if(scenery_) { scenery_->reference.Reset(); scenery_->rendered_frame=UINT64_MAX; scenery_->snapshot_frame=UINT64_MAX; }
 #ifdef XI12_SCENE_DEBUG
 			if(scenery_) { scenery_->comparison.destroy(this); scenery_->comparison_depth.destroy(this); scenery_->pair_frame=UINT64_MAX; }
 #endif
-			fade_targets_.clear(); glow_targets_.clear(); actor_refraction_targets_.clear();
-			for(auto &t:distortion_source_) t.Reset();
-			for(auto &t:distortion_crop_) t.Reset();
-			distortion_ready_=false; distortion_original_crop_=nullptr;
 			stereo_scene_.Reset();
 			stereo_scene_depth_.Reset();
 			vr_ui_target_.Reset();
@@ -732,10 +805,16 @@ namespace xi12::native
 			pp_ = n;
 			*pp = n;
 			// (Either failing, on a lost device for one, leaves no back buffer: Present and GetBackBuffer then say so.)
-			if ((n.BackBufferWidth != r_.width || n.BackBufferHeight != r_.height) && !r_.resize(n.BackBufferWidth, n.BackBufferHeight))
+			const bool sized = (n.BackBufferWidth == r_.width && n.BackBufferHeight == r_.height) || r_.resize(n.BackBufferWidth, n.BackBufferHeight);
+			if (!sized || !make_swap_images())
+			{
+				static int failures = 0;
+				if (failures++ < 10)
+					log("native: Reset to %ux%u failed (%s; the graphics card's state 0x%08X): there is no picture until the game resets it again. "
+						"If it stays so, close the game with /shutdown and start it again", n.BackBufferWidth, n.BackBufferHeight,
+						sized ? "its pictures could not be made" : "the window's picture kept its old size", r_.dev->GetDeviceRemovedReason());
 				return D3DERR_DRIVERINTERNALERROR;
-			if (!make_swap_images())
-				return D3DERR_DRIVERINTERNALERROR;
+			}
 			reset_state();
 			log("native: Reset to %ux%u", n.BackBufferWidth, n.BackBufferHeight);
 			shutdown_diagnostics::checkpoint("reset-complete");
@@ -753,11 +832,35 @@ namespace xi12::native
 			// Close at the frame boundary too, rather than holding its file until another effect appears.
 			if(element_census_file && r_.frame>=element_census_last) { fclose(element_census_file); element_census_file=nullptr; }
 #endif
-			if (!backbuffer_)
-				return D3DERR_DEVICELOST;   // a Reset that failed
+			if (!backbuffer_)   // a Reset that failed: nothing to show
+			{
+				// What was recorded still goes to the card (its upload memory is free again only then), and the game keeps its
+				// speed: XIris holds the only frame limit. With no limit set, the screen's: no Present waits here.
+				r_.submit();
+				FrameLimit limit;
+				limit.setting = look_.fps_limit ? look_.fps_limit : 1; limit.background = look_.fps_background;
+				long player = -1;
+				uint32_t index = 0;
+				const uintptr_t entity = environment_installed_ ? environment_.local_entity(&index) : 0;
+				if (entity) player = long(index);
+				limit.in_world = environment_installed_ && environment_.in_world(entity);
+				game_time_.frame(limit, r_.hwnd, player, entity, look_.cutscene_speed);
+				return D3DERR_DEVICELOST;
+			}
 			replay_flush();   // (spells' haze steps held: distort_replay.inl)
 			draw_panel();
 			flush_ui();
+			if (skip_ui_ && game_time_.draw_frame()) {
+				if (game_time_.render_limited()) {
+					ui_surface_.finish_picture();
+					if (ui_surface_.confirmed && ui_surface_.confirmed != logged_ui_id_) {
+						logged_ui_id_ = ui_surface_.confirmed;
+						log("native: render skip ui confirmed id=%llu", ui_surface_.confirmed);
+					}
+				} else {
+					ui_surface_ = {};
+				}
+			}
 			Image *bb = backbuffer_->img;
 			confine_mouse();
 			VrProducer *producer = nullptr;
@@ -802,40 +905,60 @@ namespace xi12::native
 					presenter_.running() ? "on" : "off");
 			}
 			r_.headset_ahead = stereo_.mode && look_.vr_ahead;   // (the headset's allocator ring and throttle: native.vr_ahead)
+			const uint32_t rr = game_time_.render_rate();
+			const bool drew_picture = game_time_.draw_frame();
+			r_.frame_cost.set_every(rr && rr < 32 ? (std::max)(1u, rr / 4) : FrameCost::every);
 			{
 				HitchScope hitch(g_hitch.present);
 				if (presenter_.running()) framegen_present(bb, producer);
 				else {   // (frame generation just stopped)
 					framegen_between_wait(true);
 					if (r_.hdr && hdr_world_frame_ == r_.frame) r_.hdr_world = look_passes_.read(hdr_world_);   // (this frame's HDR world)
-					r_.present(bb->res, bb->state, producer);
+					if (drew_picture) ++pictures_;
+					r_.present(bb->res, bb->state, producer, drew_picture);
 				}
 			}
+			// Renderer frame IDs include upload-only ticks. Motion history follows pictures.
+			if (drew_picture) {
+				previous_picture_ = r_.frame - 1;
+				LARGE_INTEGER pic_now;
+				QueryPerformanceCounter(&pic_now);
+				picture_qpc_ = pic_now.QuadPart;
+			} else ++skipped_pictures_;
 			FrameLimit frame_limit;   // (game_time_.frame at the end of Present: the wait as close to the next frame as it can be)
 			frame_limit.shown = presenter_.running() ? 1 + framegen_made_frame_ : 1;   // frame generation: the limit counts what is shown
-			frame_limit.setting = look_.fps_limit; frame_limit.background = look_.fps_background;
-			frame_limit.vsync = r_.sync_interval != 0 || (presenter_.running() && presenter_.vsync());   // (frame generation on vblanks)
+			const bool generating = presenter_.running() || framegen_on(look_used_);
 			frame_limit.vr = stereo_.mode || stereo_.producer.configured();
-			frame_limit.in_world = environment_installed_ && environment_.light() && environment_.light()->player;
 			long frame_player = -1;   // the local player's entity index (smooth motion's cutscene stall help) and entity (cutscenes)
 			uintptr_t frame_entity = 0;
 			uint32_t player_index = 0;
 			if (environment_installed_ && (frame_entity = environment_.local_entity(&player_index)))
 				frame_player = long(player_index);
+			frame_limit.in_world = environment_installed_ && environment_.in_world(frame_entity);
 			invisible_step(frame_entity);
 			look_frame_end();
+			// Use the same settings revision for the next picture and the next
+			// update, including a panel change or a profile loaded at login.
+			frame_limit.setting = look_.fps_limit; frame_limit.background = look_.fps_background;
+			if (!generating && !look_.framegen) {
+				frame_limit.render_front = look_.render_fps;
+				frame_limit.render_background = look_.render_background;
+			}
+			frame_limit.vsync = r_.sync_interval != 0 || (presenter_.running() && presenter_.vsync());
 			hitch_frame_end(r_.frame - 1, r_.frame_times.get());   // (present counted the frame on)
 			if (environment_installed_)
-				environment_.end_frame();
+				environment_.end_frame(!scene_was_skipped(this));
 			stereo_eye_start_ = stereo_.eye_commands;
             vr_ui_backbuffer_ready_=false;
             ui_windows_.hide(vr_hud_hidden());
+#ifdef XI12_SCENE_DEBUG
             if(const auto skip=vr_debug_skip();skip!=vr_skip_){
                 log("native: VR measurement switches=%u class=%u at frame %llu; eye draws since last change over %llu frames: all=%llu blended=%llu shader=%llu nodepthwrite=%llu labels=%llu characters=%llu sky=%llu",
                     skip&0xffff,skip>>16,static_cast<unsigned long long>(r_.frame),static_cast<unsigned long long>(r_.frame-vr_class_frame_),vr_class_draws_[6],
                     vr_class_draws_[0],vr_class_draws_[1],vr_class_draws_[2],vr_class_draws_[3],vr_class_draws_[4],vr_class_draws_[5]);
                 vr_skip_=skip;vr_class_frame_=r_.frame;memset(vr_class_draws_,0,sizeof vr_class_draws_);
             }
+#endif
             const auto recenter=vr_options_.recenter,restart=vr_options_.restart;
             if(stereo_.producer.configured() && vr_settings_poll(vr_options_)) {
                 vr_camera_.options(vr_options_.level!=0,vr_options_.follow!=0);stereo_.level(vr_options_.level!=0);
@@ -869,9 +992,9 @@ namespace xi12::native
 			if (vr_labels_installed_)
 				vr_labels_.frame(stereo_.mode != 0);
             if (vr_cursor_installed_) vr_cursor_.frame(stereo_.mode != 0);
+#ifdef XI12_SCENE_DEBUG
 			if (dump_)
 			{
-#ifdef XI12_SCENE_DEBUG
 				// Which patched call sites still point at our hooks, and how many calls each brought this frame.
 				if (scenery_ && scenery_->enabled) {
 					const auto base = uintptr_t(GetModuleHandleW(L"FFXiMain.dll"));
@@ -888,12 +1011,10 @@ namespace xi12::native
 					fprintf(dump_, "census frame %llu (dumped frame %llu): %zu hooked calls\n", static_cast<unsigned long long>(census.original_frame),
 						static_cast<unsigned long long>(r_.frame - 1), census.original_instances.size());
 				}
-#endif
 				fclose(dump_);
 				dump_ = nullptr;
 				log("native: draw dump done (%u draws)", dump_draws_);
 			}
-#ifdef XI12_SCENE_DEBUG
 			if (dump_frames_left_ || (r_.frame % 30) == 0)
 			{
 				// dump.flag beside the DLL, holding a frame count (default 1, at most 8): that many consecutive frames of
@@ -992,6 +1113,8 @@ namespace xi12::native
 			}
 			if (reflex_on_) nvidia_frame_start(r_.dev);   // (Reflex's wait, once a frame, before the next frame starts)
 			game_time_.frame(frame_limit, r_.hwnd, frame_player, frame_entity, look_.cutscene_speed);   // the limit's wait, then the next frame's tick
+			render_skip_tick(this, game_time_.draw_frame(), world_picture_ != nullptr);
+			if (scenery_) scenery_->registry.defer_actor_assets = !game_time_.draw_frame();
 #ifdef XI12_SCENE_DEBUG
 			{   // timing-trace.flag beside the DLL: the next 240 frames' change of the camera's view, one log line each (smooth motion's check)
 				static int trace_left = 0;
@@ -1016,6 +1139,33 @@ namespace xi12::native
 			return D3D_OK;
 		}
 
+#ifdef XI12_SCENE_DEBUG
+		// The device test (tests/device-test.cpp): what it counts, and the failures it asks for.
+		unsigned test_fail_images_ = 0;   // this many times the window's pictures cannot be made (make_swap_images)
+		uint64_t device_test(const char *what, unsigned value) {
+			const auto is = [what](const char *name) { return !strcmp(what, name); };
+			if (is("frame")) return r_.frame;
+			if (is("pictures")) return pictures_;
+			if (is("skipped")) return skipped_pictures_;
+			if (is("previous_picture")) return previous_picture_;
+			if (is("draws")) return game_time_.draw_frame();   // whether the update being made is drawn
+			if (is("submits")) return r_.stats_submits;
+			if (is("images")) return uint64_t(r_.live_images);
+			if (is("buffers")) return uint64_t(r_.live_buffers);
+			if (is("memory")) return r_.gpu_bytes();
+			if (is("swap")) return r_.swap != nullptr;
+			if (is("swap_width")) { DXGI_SWAP_CHAIN_DESC1 d{}; return r_.swap && SUCCEEDED(r_.swap->GetDesc1(&d)) ? d.Width : 0; }
+			if (is("shown")) { UINT n = 0; return r_.swap && SUCCEEDED(r_.swap->GetLastPresentCount(&n)) ? n : 0; }
+			if (is("fail_images")) { test_fail_images_ = value; return 1; }
+			if (is("fail_swaps")) { r_.test_fail_swaps = value; return 1; }
+			if (is("fail_swaps_left")) return r_.test_fail_swaps;
+			if (is("remake_swap")) { presenter_.stop(); return r_.swap_onto(r_.queue); }
+			if (is("clock")) { game_time_.stand_in(); return 1; }
+			log("native: the device test asked for \"%s\", which is not known", what);
+			return UINT64_MAX;
+		}
+#endif
+		bool draw_frame() const { return game_time_.draw_frame(); }
 		const D3DMATRIX &view_transform() const { return xf_[0]; }
 		// A whole-image GPU copy: the body refraction pass and the same-frame inspection pair.
 		void copy_image(Image &source, Image &dest)
@@ -1024,7 +1174,6 @@ namespace xi12::native
 			r_.transition(source.res, source.state, D3D12_RESOURCE_STATE_COPY_SOURCE);
 			r_.transition(dest.res, dest.state, D3D12_RESOURCE_STATE_COPY_DEST);
 			r_.list->CopyResource(dest.res, source.res);
-			dest.last_gpu_write = r_.pending_value();
 		}
 		void retire_actor_work()
 		{
@@ -1052,7 +1201,7 @@ namespace xi12::native
             const bool covered=s.actor_color.body_coverage(s.registry,actor,main_displayed,stereo_.mode!=0);
             s.registry.actor_draw_seen(actor,covered);
             // The game's body draw would compute this actor's sky reflection matrix now; our copies use it in every view.
-            s.registry.actor_sky_transform(actor);
+            if(game_time_.draw_frame()) s.registry.actor_sky_transform(actor);
 
             if(!covered)return false;
             const auto result=ActorHandoff::scene_body_pose(self,actor,body,look,s.actor_color.body_model(),s.actor_color.body_triangles());
@@ -1135,7 +1284,7 @@ namespace xi12::native
         }
 #ifdef XI12_SCENE_DEBUG
         // Row-10 cause (debug only): on a pair frame, the environment-pass state of one body, the game's draw and ours.
-        uintptr_t env_scope_actor_=0; bool env_owned_audit_=false; unsigned env_audit_lines_=0; uint64_t env_audit_frame_=UINT64_MAX;
+        uintptr_t env_scope_actor_=0; unsigned env_audit_lines_=0; uint64_t env_audit_frame_=UINT64_MAX;
         bool env_audited(uintptr_t actor) const {
             if(!scenery_ || !actor || !scenery_->inspection.env_audit_entity || scenery_->pair_frame!=r_.frame) return false;
             const auto entity=*reinterpret_cast<const uintptr_t *>(actor+0x70);
@@ -1180,17 +1329,20 @@ namespace xi12::native
             if(!scenery_) return;
             auto &s=*scenery_;
 #ifdef XI12_SCENE_DEBUG
-            env_scope_actor_=actor; env_owned_audit_=env_audited(actor);
+            env_scope_actor_=actor;
 #endif
 #ifdef XI12_SCENE_DEBUG
             if(actor && s.pair_frame==r_.frame)
                 log("native: material pair deadline frame=%llu actor=%08x incoming_color=%08x owned_alpha=%u raw_color=%08x near=%.9g bits=%u",r_.frame,unsigned(actor),color,unsigned(owned_actor_alpha(actor)),*reinterpret_cast<const uint32_t *>(actor+0x660),*reinterpret_cast<const float *>(actor+0x664),*reinterpret_cast<const uint32_t *>(actor+0x734));
 #endif
+            if(!game_time_.draw_frame()) return;
             if(actor) s.registry.actor_draw_probe(actor);
             // This frame's head-look inputs and the place the game's draw puts the body, before our main-view draw
             // below and before the game's pose.
-            if(actor && !ActorHandoff::scene_shared_draw_pose(s.registry,uint32_t(actor),body,look,position,direction))
-                ActorHandoff::scene_look_step(s.registry,uint32_t(actor),position,direction);
+            if(actor) s.registry.within_game([&]{
+                if(!ActorHandoff::scene_shared_draw_pose(s.registry,uint32_t(actor),body,look,position,direction))
+                    ActorHandoff::scene_look_step(s.registry,uint32_t(actor),position,direction);
+            });
 
             const bool here=actor && s.enabled && s.rendered_frame==r_.frame && rt_==s.reference.Get() && ds_;
             bool main_displayed=here;
@@ -1212,7 +1364,6 @@ namespace xi12::native
             // The game's picture shows its own body (m1-original): on a pair frame ours goes into the pair image.
             if(here && !main_displayed && s.pair_frame==r_.frame && !s.pair_holds_original)
                 drawn=s.actor_color.render_main(s.registry,actor,s.comparison,s.comparison_depth,s.main_view,s.main_projection);
-            env_owned_audit_=false;
 #endif
             if(drawn) invalidate_owned_state();
             s.original_actor_covered=actor && s.rendered_frame==r_.frame && s.actor_color.covers_main(s.registry,actor);
@@ -1633,7 +1784,7 @@ namespace xi12::native
 			look_glow_before(target);
 			D3D12_CPU_DESCRIPTOR_HANDLE before_rtv;
 			const bool traced_ring = look_before_target(target, before_rtv);
-			const bool traced_lays = traced_ring && traced_frame_ + 1 == r_.frame;
+			const bool traced_lays = traced_ring && traced_frame_ != UINT64_MAX && traced_frame_ == previous_picture_;
 			D3D12_CPU_DESCRIPTOR_HANDLE share[2]{};
 			const LookSunTargets &into = sun_targets_for(target);
 			const bool shared = !traced_lays && (target.view_id == 0 ? sun_body_main_ : eyes_body_view(target)) && into.drawable(r_.frame) &&
@@ -1692,8 +1843,12 @@ namespace xi12::native
             fprintf(f,"]}");
         }
 #endif
+        // The zone's water map: with any lighting of ours, by what is chosen and not by what this frame uses, so a window
+        // left and come back to (its look paused meanwhile) does not read the zone again. None in the Hall of the Gods
+        // (look_frame.inl).
+        bool water_map_wanted() const { return look_.sun && environment_.zone_kind().zone!=251; }
         void begin_scene_actor_snapshot(const ZoneLight &light) {
-            if (scenery_) { scenery_->registry.invisible_body = invisible_body_enabled(); scenery_->registry.water_wanted = look_used_.water != 0; }
+            if (scenery_) { scenery_->registry.invisible_body = invisible_body_enabled(); scenery_->registry.water_wanted = water_map_wanted(); }
             if (scenery_ && scenery_->registry.schedule_actor_pose && scenery_->snapshot_frame != r_.frame) {
                 auto &registry = scenery_->registry;
                 registry.actor_eye_consumer = stereo_.mode != 0;
@@ -1720,6 +1875,7 @@ namespace xi12::native
 				const float direction[3]{l.Direction.x, l.Direction.y, l.Direction.z}, diffuse[3]{l.Diffuse.r, l.Diffuse.g, l.Diffuse.b};
 				r_.frame_times->light(direction, diffuse, light.ambient);
 			}
+			if (!game_time_.draw_frame()) return;
 			motion_capture();   // this frame's main camera
 			look_glow_view();   // ... and for the far glow cards
 			begin_scene_actor_snapshot(light);
@@ -1898,7 +2054,7 @@ namespace xi12::native
 						if(game::write_code(effect_mesh.site+1,&relative,4)) {
 							effect_mesh_own=unsigned(own);
 							log("native: effect mesh hook at +0x%x (drawer +0x%x, element world +0x%x, asset +0x%x); %s",unsigned(effect_mesh.site-base),
-								unsigned(effect_mesh.drawer-base),effect_mesh.world,effect_mesh.asset,effect_mesh_own==2?"our drawer follows the active eyes":effect_mesh_own?"drawn by our drawer from the per-frame copy":"game's drawer");
+								unsigned(effect_mesh.drawer-base),effect_mesh.world,effect_mesh.asset,effect_mesh_own?"our drawer follows the active eyes":"game's drawer");
 						} else { log("native: effect mesh call patch failed"); effect_mesh={}; }
 					}
 				}
@@ -2083,10 +2239,10 @@ namespace xi12::native
 		}
 		// Every original scenery piece the game draws passes through one of these two routines: the scenery-instance
 		// routine (ordinary pieces; parent = moving-zone transform) or the fixed-list routine (door and lever leaves).
-		static void __fastcall scenery_instance(uintptr_t renderer,void *,uintptr_t table,uintptr_t placement,int parent) {
+		__declspec(noinline) static void __fastcall scenery_instance(uintptr_t renderer,void *,uintptr_t table,uintptr_t placement,int parent) {
 			original_instance<false>(renderer,table,placement,parent,uintptr_t(_ReturnAddress()));
 		}
-		static void __fastcall fixed_instance(uintptr_t renderer,void *,uintptr_t table,uintptr_t placement) {
+		__declspec(noinline) static void __fastcall fixed_instance(uintptr_t renderer,void *,uintptr_t table,uintptr_t placement) {
 			original_instance<true>(renderer,table,placement,0,uintptr_t(_ReturnAddress()));
 		}
 		static void __fastcall rigid_model_instance(uintptr_t renderer,void *,uintptr_t placement,uintptr_t extra) {
@@ -2156,8 +2312,8 @@ namespace xi12::native
 		// Effect mesh elements: the effect system's mesh-element draw has one call site, which passes
 		// the element's world matrix (element + world offset) and its mesh asset (element + asset offset) to the mesh
 		// drawer (thiscall on the renderer, 4 arguments, ret 0x10). The drawer tests the mesh's bounds against the game's
-		// camera, then sets the world matrix and draws each part. Our hook takes that call. With native.effect_mesh_own = 1
-		// (default) our own drawer draws the element from our per-frame copy (the element's matrix, asset and arguments at the call,
+		// camera, then sets the world matrix and draws each part. Our hook takes that call. With native.effect_mesh_own not 0
+		// (2 by default) and the eyes active, our own drawer draws the element from our per-frame copy (the element's matrix, asset and arguments at the call,
 		// so an element that ends is gone the same frame and its per-frame matrix and fade are current): the same device
 		// calls as the game's drawer, through the same state-cache wrappers, in the same place in the effect order, but with
 		// no camera test: the flat picture clips what is off screen and each eye draws it from its own camera.
@@ -2168,7 +2324,7 @@ namespace xi12::native
 			uint32_t world=0, asset=0, light_flag=0, stat=0;
 		};
 		static inline EffectMeshLayout effect_mesh{};
-		static inline unsigned effect_mesh_own=0; // 0: game; 1: ours; 2: ours only while the eyes are active.
+		static inline unsigned effect_mesh_own=0; // 0: the game's drawer; else ours while the eyes are active
 		static const char *discover_effect_mesh(const ClientText &t, const WorldCasterLayout &w) {
 			const auto site=t.find("8B 87 ?? ?? ?? ?? 8D 8F ?? ?? ?? ?? 50 51 8B 0D ?? ?? ?? ?? E8");
 			if(!site) return "effect mesh call site not found";
@@ -2266,7 +2422,7 @@ namespace xi12::native
 			const bool record=self && effect_census_file && self->r_.frame>=effect_census_frame && self->r_.frame<=effect_census_last;
 			const uint32_t before=record?*reinterpret_cast<const uint32_t *>(renderer+effect_mesh.stat):0;
 #endif
-			bool own=effect_mesh_own && (effect_mesh_own!=2 || (self && self->stereo_.mode));
+			bool own=effect_mesh_own!=0;
 #ifdef XI12_SCENE_DEBUG
 			if(self && self->scenery_ && self->scenery_->inspection.effect_drawer>=0) own=self->scenery_->inspection.effect_drawer==1;
 #endif
@@ -2348,7 +2504,7 @@ namespace xi12::native
 			const auto flags=*reinterpret_cast<const uint32_t *>(element+effect_element.flags);
 			const auto *m=reinterpret_cast<const float *>(element+effect_element.matrix);
 			const bool billboard=(flags&1) && !(flags&0x1c0); if(billboard) self->look_glow_note(m);   // (the far glow cards, look_glow_world)
-			if(self->flame_copies_now_) self->note_flame_card(element,flags,m);   // (a lit lantern's flame card, for its copies)
+			if(self->flame_copies_now_ || self->effect_light_kind_) self->note_flame_card(element,flags,m);   // (a lit lantern's flame card, for its copies; an effect's that lights, for its light)
 			if(billboard) {
 				self->effect_billboard_.frame=self->r_.frame;
 				self->effect_billboard_.depth_offset=(flags&0x400000)?0:*reinterpret_cast<const float *>(element+0x128);
@@ -2676,7 +2832,7 @@ namespace xi12::native
 		}
 		void prepare_owned_snapshot(const ZoneLight &light) {
 			auto &s=*scenery_; if(!s.enabled) return;
-            s.registry.invisible_body = invisible_body_enabled(); s.registry.water_wanted = look_used_.water != 0;   // (the zone's water map: only while Water (Trial) reads it)
+            s.registry.invisible_body = invisible_body_enabled(); s.registry.water_wanted = water_map_wanted();
             if(s.material_frame!=r_.frame) {
                 D3D12_SAMPLER_DESC samplers[2]; sampler_desc(0,samplers[0]); sampler_desc(1,samplers[1]);
                 s.color.material_state(samplers);s.material_frame=r_.frame;
@@ -2690,11 +2846,12 @@ namespace xi12::native
                 }
             }
             s.color.aniso(look_used_.aniso!=0);
+            s.color.ambient_floor(look_ambient_level(look_used_));
             if(s.snapshot_frame==r_.frame) return;
             HitchScope hitch_snapshot(g_hitch.snapshot);
             scene_wind_.hold(look_used_.view==ViewTruth);   // (the true picture adds its frames up: the wind stands still)
-            scene_wind_.prepare_scene(light);
-			{ HitchScope hitch(g_hitch.registry); s.registry.begin_guarded(&light,r_.frame); } s.snapshot_frame=r_.frame;
+            scene_wind_.prepare_scene(light,previous_picture_);
+			{ HitchScope hitch(g_hitch.registry); if(!s.registry.begin_guarded(&light,r_.frame)) scene_wind_.forget(); } s.snapshot_frame=r_.frame;
 #ifdef XI12_SCENE_DEBUG
             // Loading-frame evidence only: three same-frame pairs after each full resource snapshot.
             // Synchronous image readbacks are deliberately excluded from cost runs.
@@ -2736,6 +2893,7 @@ namespace xi12::native
 				said_far=scenery_->registry.far_distance;
 				log("native: draw distance %.0f units (0: the game's own); the game's camera reaches %.0f",double(said_far),double(camera_far_));
 			}
+			scenery_->registry.sun_maps=look_used_.sun_maps!=0;
 			scenery_->registry.lamp_glass_on=look_used_.look && look_used_.lamps_own && look_used_.lamps_body;   // (lamps_body: a lantern's glass lit evenly)
 #ifdef XI12_SCENE_DEBUG
 			if(scenery_ && scenery_->inspection.effect_generators>=0)
@@ -2748,7 +2906,7 @@ namespace xi12::native
 			const auto note_exit=[&](unsigned bit,const char *why){ if(exit_epoch!=s.registry.epoch){exit_epoch=s.registry.epoch;exit_mask=0;} if(!(exit_mask&bit)){exit_mask|=bit;log("native: ride diag epoch=%llu owned picture skipped: %s",s.registry.epoch,why);} };
 			if(s.enabled && !light.player) note_exit(1,"no player in zone light");
 #endif
-			if(!s.enabled || !light.player || s.rendered_frame==r_.frame || !rt_ || !ds_ || rt_->subresource() || ds_->subresource()) return;
+			if(skip_picture() || !s.enabled || !light.player || s.rendered_frame==r_.frame || !rt_ || !ds_ || rt_->subresource() || ds_->subresource()) return;
 			prepare_owned_snapshot(light);   // also prepares the scene wind, once per frame
 #ifdef XI12_SCENE_DEBUG
 			if(s.registry.view_requested && !s.registry.view_ready) note_exit(2,"view selection not ready");
@@ -2768,7 +2926,7 @@ namespace xi12::native
 			DirectX::XMStoreFloat4x4(&vp,DirectX::XMLoadFloat4x4(&view)*DirectX::XMLoadFloat4x4(&projection));
 			DirectX::XMFLOAT3 eye; DirectX::XMStoreFloat3(&eye,DirectX::XMMatrixInverse(nullptr,DirectX::XMLoadFloat4x4(&view)).r[3]);
 			if(s.registry.view_requested) {
-				s.registry.view_main_eye=eye;s.registry.view_main_list=s.registry.camera_list(eye);
+				s.registry.view_main_eye=eye;s.registry.view_main_list=s.registry.camera_list(eye,false);
 				s.registry.view_eye_ready[0]=s.registry.view_eye_ready[1]=false;
 			}
 			s.color.fog_state(rs_[D3DRS_FOGENABLE]!=0);
@@ -2846,7 +3004,7 @@ namespace xi12::native
 						if(!stereo_.scenery_view(i,xf_[0],target,view,projection)) continue;
 						DirectX::XMStoreFloat4x4(&vp,DirectX::XMLoadFloat4x4(&view)*DirectX::XMLoadFloat4x4(&projection));
 						DirectX::XMStoreFloat3(&eye,DirectX::XMMatrixInverse(nullptr,DirectX::XMLoadFloat4x4(&view)).r[3]);
-						if(s.registry.view_requested) {s.registry.view_eye[i]=eye;s.registry.view_eye_list[i]=s.registry.camera_list(eye);}
+						if(s.registry.view_requested) {s.registry.view_eye[i]=eye;s.registry.view_eye_list[i]=s.registry.camera_list(eye,false);}
 						if(eye_look) { eyes_camera(i,view); eyes_scenery_eye(s.color,i,true); target.mip_bias=eye_mip_bias_; }
 						const bool eye_rendered=s.color.render(s.registry,target,vp,eye,&light,view);
 						if(eye_look) eyes_scenery_eye(s.color,i,false);
@@ -2904,6 +3062,10 @@ namespace xi12::native
             if(vr_ui_enabled_)log("native: VR backbuffer overlay draws=%llu, panel draws outside any window=%llu",vr_ui_overlay_draws_,vr_ui_outside_draws_);
 			log("native: UI batches enabled=%d quads=%llu batches=%llu", ui_batch_,
 				static_cast<unsigned long long>(ui_quads_), static_cast<unsigned long long>(ui_batches_));
+			if (look_.render_background || look_.render_fps)
+				log("native: render limits: pictures=%llu skipped=%llu current_cap=%u look_paused=%u",
+					static_cast<unsigned long long>(pictures_), static_cast<unsigned long long>(skipped_pictures_),
+					game_time_.render_rate(), unsigned(background_look_.paused));
 
 			log("native: frame %llu: %zu PSOs (%.0f ms creating), %llu shaders compiled (%.0f ms) + %llu from the cache; %llu submits, %llu readback waits; "
 				"upload ring full: %llu waits for older lists, %llu pieces from slices, %llu lists ended",
@@ -2964,16 +3126,33 @@ namespace xi12::native
 			ClientToScreen(r_.hwnd, &at);
 			return paste_pixels(pixels, w, h, w, h, RECT{ 0, 0, LONG(w), LONG(h) }, dst, at) ? D3D_OK : D3DERR_INVALIDCALL; }
 
+		// A screenshot's memory, where the 32-bit game may have none left in one piece: false then, and there is no screenshot.
+		// (Let out, the exception would go through the game's code and end the game.)
+		template<class T> static bool room_for(std::vector<T> &v, size_t count)
+		{
+			try { v.resize(count); return true; }
+			catch (const std::bad_alloc &) { log("native: no memory left for a screenshot (%zu bytes)", count * sizeof(T)); return false; }
+		}
 		// A picture as it is on the graphics card, for a reader that wants it in system memory: its pixels at its real size,
 		// four bytes each (B G R A), rows top down. (A render target keeps no CPU copy to copy from.)
 		bool read_pixels(Image &source, std::vector<uint8_t> &pixels, UINT &w, UINT &h)
 		{
-			if (!source.res || (source.format != D3DFMT_A8R8G8B8 && source.format != D3DFMT_X8R8G8B8))
+			// (an HDR world's world picture is in floats behind its 8-bit format: its bytes would read as noise)
+			if (!source.res || r_.closed() || source.wide() || (source.format != D3DFMT_A8R8G8B8 && source.format != D3DFMT_X8R8G8B8))
 				return false;
 			Image copy; copy.res = source.res; copy.state = source.state; copy.format = source.format;
 			copy.width = w = source.real_width(); copy.height = h = source.real_height();
-			copy.shadow.resize(1); copy.shadow[0].resize(size_t(w) * h * 4);
-			r_.ensure_open(); copy.readback(this, 0); source.state = copy.state; r_.release_later(copy.rb);
+			if (!room_for(copy.shadow, 1) || !room_for(copy.shadow[0], size_t(w) * h * 4))
+				return false;
+			r_.ensure_open();
+			const bool read = copy.readback(this, 0);
+			source.state = copy.state; r_.release_later(copy.rb);
+			if (!read)   // (its pixels are all zero then: no reader is given a black picture as the screen's)
+			{
+				static bool told = false;
+				if (!told) { told = true; log("native: a picture could not be read back into system memory (%ux%u; a screenshot)", w, h); }
+				return false;
+			}
 			pixels = std::move(copy.shadow[0]);
 			static bool logged = false;
 			if (!logged) { logged = true; log("native: a picture read back into system memory (%ux%u; a screenshot)", w, h); }
@@ -2996,6 +3175,20 @@ namespace xi12::native
 					continue;
 				const uint8_t *row = pixels.data() + size_t(UINT64(y) * h / sh) * w * 4;
 				uint8_t *out = di->shadow[ds].data() + size_t(dy) * pitch;
+				if (w == sw && h == sh)   // (as nearly always: the row's run in one copy, not a divide a pixel)
+				{
+					const INT64 shift = INT64(to.x) - from.left;   // from the picture's x to the surface's
+					const INT64 x0 = (std::max)((std::max)(INT64(from.left), INT64(0)), -shift);
+					const INT64 x1 = (std::min)((std::min)(INT64(from.right), INT64(sw)), INT64(dw) - shift);
+					if (x0 >= x1)
+						continue;
+					uint8_t *run = out + size_t(x0 + shift) * 4;
+					const size_t count = size_t(x1 - x0);
+					memcpy(run, row + size_t(x0) * 4, count * 4);
+					for (size_t i = 0; i < count; ++i)
+						run[i * 4 + 3] = 0xff;
+					continue;
+				}
 				for (LONG x = (std::max)(from.left, 0L); x < (std::min)(from.right, LONG(sw)); ++x)
 				{
 					const LONG dx = to.x + (x - from.left);
@@ -3125,6 +3318,10 @@ namespace xi12::native
 			const Image *bb = backbuffer_ ? backbuffer_->img : nullptr;
 			if (src->img->format != dst->img->format && !(src->img == bb || dst->img == bb))
 				return D3DERR_INVALIDCALL;
+			if (skip_ui_ && game_time_.render_limited() && dst->img != bb) {
+				ui_surface_.other_use(src->img->ui_id);
+				ui_surface_.other_use(dst->img->ui_id);
+			}
 			if (framegen_layers_live_ && (dst->img == bb || dst->img == framegen_menu_ || src->img == bb || src->img == framegen_menu_))
 				framegen_layers_off("a copy to or from the window after the game's copy");
 			RECT full = { 0, 0, static_cast<LONG>(src->width()), static_cast<LONG>(src->height()) };
@@ -3140,16 +3337,58 @@ namespace xi12::native
 				fprintf(dump_, " rects %u first %ld,%ld,%ld,%ld to %ld,%ld\n", count, r0.left, r0.top, r0.right, r0.bottom, p0.x, p0.y);
 			}
 #endif
+			// (one that cannot be made is said, so that the caller can take another way; the others are made all the same)
+			bool copied = true;
 			for (UINT i = 0; i < count; ++i)
 			{
 				const RECT sr = rects ? rects[i] : full;
 				const POINT dp = points ? points[i] : POINT{ sr.left, sr.top };
-				copy_rect(src, sr, dst, dp);
+				copied = copy_rect(src, sr, dst, dp) && copied;
 			}
-			return D3D_OK;
+			return copied ? D3D_OK : D3DERR_INVALIDCALL;
 		}
 
-		void copy_rect(Surface8 *src, const RECT &sr, Surface8 *dst, const POINT &dp)
+		// The window's picture is kept with an alpha (B8G8R8A8) whatever format it reports, and a plugin's own picture in that
+		// reported format has none (B8G8R8X8). Direct3D 12 answers a copy between the two by removing the device (AioHud's
+		// skillchain effect copies the screen that way). The bytes are the same: they go through a buffer, each side in its format.
+		bool copy_recast(const D3D12_TEXTURE_COPY_LOCATION &d, UINT dx, UINT dy, const D3D12_TEXTURE_COPY_LOCATION &s, const D3D12_BOX &box, DXGI_FORMAT from, DXGI_FORMAT to)
+		{
+			const auto eight = [](DXGI_FORMAT f) { return f == DXGI_FORMAT_B8G8R8A8_UNORM || f == DXGI_FORMAT_B8G8R8X8_UNORM; };
+			const UINT w = box.right - box.left, h = box.bottom - box.top, pitch = (w * 4 + 255) & ~255u;
+			D3D12_RESOURCE_DESC desc = {};
+			desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+			desc.Width = UINT64(pitch) * h;
+			desc.Height = desc.DepthOrArraySize = desc.MipLevels = 1;
+			desc.SampleDesc.Count = 1;
+			desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+			bool can = eight(from) && eight(to);
+			if (can && (!recast_ || recast_->GetDesc().Width < desc.Width))
+			{
+				r_.release_later(recast_.Detach());
+				D3D12_HEAP_PROPERTIES heap = {};
+				heap.Type = D3D12_HEAP_TYPE_DEFAULT;
+				can = SUCCEEDED(r_.dev->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&recast_)));
+			}
+			static bool told = false;
+			if (!told) { told = true; log("native: a copy between pictures of formats %u and %u (%ux%u): %s", unsigned(from), unsigned(to), w, h, can ? "through a buffer" : "skipped"); }
+			if (!can)
+				return false;
+			D3D12_TEXTURE_COPY_LOCATION b = {};
+			b.pResource = recast_.Get();
+			b.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+			b.PlacedFootprint.Footprint = { from, w, h, 1, pitch };
+			r_.list->CopyTextureRegion(&b, 0, 0, 0, &s, &box);
+			auto state = D3D12_RESOURCE_STATE_COPY_DEST;   // (what the copy made of it; back to it after, for the next one)
+			r_.transition(recast_.Get(), state, D3D12_RESOURCE_STATE_COPY_SOURCE);
+			b.PlacedFootprint.Footprint.Format = to;
+			r_.list->CopyTextureRegion(&d, dx, dy, 0, &b, nullptr);
+			r_.transition(recast_.Get(), state, D3D12_RESOURCE_STATE_COPY_DEST);
+			return true;
+		}
+		Microsoft::WRL::ComPtr<ID3D12Resource> recast_;
+
+		// False: nothing was copied.
+		bool copy_rect(Surface8 *src, const RECT &sr, Surface8 *dst, const POINT &dp)
 		{
 			Image *si = src->img, *di = dst->img;
 			const UINT ss = src->subresource(), ds = dst->subresource();
@@ -3158,8 +3397,13 @@ namespace xi12::native
 			const LONG w = (std::min)({ sr.right - sr.left, LONG(src->width()) - sr.left, LONG(dst->width()) - dp.x });
 			const LONG h = (std::min)({ sr.bottom - sr.top, LONG(src->height()) - sr.top, LONG(dst->height()) - dp.y });
 			if (sr.left < 0 || sr.top < 0 || dp.x < 0 || dp.y < 0 || w <= 0 || h <= 0)
-				return;
-			if (si->res && di->res && !(si->dirty.size() > ss && si->dirty[ss]))
+				return false;
+			// Two pictures that each keep a CPU copy are copied there (the card gets it at the next use): on the card alone the
+			// destination's CPU copy would be older than its picture, and a lock hands that copy out. Not where an earlier copy on
+			// the card has already left one of the two behind: only the card has its pixels then.
+			const auto kept = [](const Image *i) { return !i->shadow.empty() && !i->rt && !i->ds && !i->card_newer; };
+			const bool by_cpu = kept(si) && kept(di);
+			if (!by_cpu && si->res && di->res && !(si->dirty.size() > ss && si->dirty[ss]))
 			{
 				// GPU -> GPU
 				r_.ensure_open();
@@ -3182,7 +3426,7 @@ namespace xi12::native
 					if (!look_fallback_) log("native: look: a copy between the float world picture and an 8-bit picture (%ux%u -> %ux%u) was skipped",
 						si->width, si->height, di->width, di->height);
 					look_fallback_ = "the game copied between the float world picture and an 8-bit picture";
-					return;
+					return false;
 				}
 				if (si->res_w || di->res_w)
 				{
@@ -3193,35 +3437,39 @@ namespace xi12::native
 						if (!look_fallback_) log("native: look: a copy between pictures at different scales (%ux%u real %ux%u -> %ux%u real %ux%u) was skipped",
 							si->width, si->height, si->real_width(), si->real_height(), di->width, di->height, di->real_width(), di->real_height());
 						look_fallback_ = "the game copied between pictures at different scales";
-						return;
+						return false;
 					}
 					box = { UINT(look_map(sr.left, si->res_w, si->width, false)), UINT(look_map(sr.top, si->res_h, si->height, false)), 0,
 						UINT(look_map(right, si->res_w, si->width, false)), UINT(look_map(bottom, si->res_h, si->height, false)), 1 };
 					dx = UINT(look_map(dp.x, di->res_w, di->width, false)); dy = UINT(look_map(dp.y, di->res_h, di->height, false));
 					box.right = (std::min)(box.right, (std::min)(si->real_width(), box.left + di->real_width() - dx));
 					box.bottom = (std::min)(box.bottom, (std::min)(si->real_height(), box.top + di->real_height() - dy));
-					if (box.right <= box.left || box.bottom <= box.top) return;
+					if (box.right <= box.left || box.bottom <= box.top) return true;   // (less than one of its pixels at this scale: nothing to copy)
 				}
-				r_.list->CopyTextureRegion(&d, dx, dy, 0, &s, &box);
+				const DXGI_FORMAT from = si->res->GetDesc().Format, to = di->res->GetDesc().Format;
+				if (from == to)
+					r_.list->CopyTextureRegion(&d, dx, dy, 0, &s, &box);
+				else if (!copy_recast(d, dx, dy, s, box, from, to))
+					return false;
+				di->card_newer = true;
 #ifdef XI12_SCENE_DEBUG
                 if (di->m4_track_texture) ++di->m4_texture_revision;
 #endif
 				dirty_ |= DIRTY_TEX | DIRTY_RT;
-				return;
+				return true;
 			}
 			// Through CPU copies: bring the source's CPU copy up to date, copy rows, mark the destination dirty.
 			if (si->shadow.empty())
 			{
 				// The back buffer or a render target into system memory (a screenshot): read back from the card.
 				std::vector<uint8_t> pixels; UINT w = 0, h = 0;
-				if (!di->shadow.empty() && read_pixels(*si, pixels, w, h))
+				return !di->shadow.empty() && read_pixels(*si, pixels, w, h) &&
 					paste_pixels(pixels, w, h, src->width(), src->height(), sr, dst, dp);
-				return;
 			}
-			if (si->res && (si->rt || si->ds))
-				si->readback(this, ss);
-			if (di->shadow.empty())
-				return;
+			if (di->shadow.empty())   // (from system memory into a picture only the card has)
+				return false;
+			if (si->res && (si->rt || si->ds) && !si->readback(this, ss))
+				return false;
 			const FormatInfo &fi = format_info(si->format);
 			const UINT spitch = row_pitch(si->format, src->width()), dpitch = row_pitch(di->format, dst->width());
 			const UINT bw = fi.block ? 4 : 1;
@@ -3241,6 +3489,7 @@ namespace xi12::native
                 if (di->m4_track_texture) ++di->m4_texture_revision;
 #endif
 			}
+			return true;
 		}
 
 		HRESULT STDMETHODCALLTYPE UpdateTexture(IDirect3DBaseTexture8 *src, IDirect3DBaseTexture8 *dst) override
@@ -3331,6 +3580,7 @@ namespace xi12::native
 			flush_ui();
 			if (!rt_)
 				return D3DERR_INVALIDCALL;
+			if (skip_picture()) return D3D_OK;
 			if (independent_view_target_ == &names_target_) { independent_view_target_ = nullptr; dirty_ |= DIRTY_RT | DIRTY_VP | DIRTY_VSCOMMON; }
 			if (framegen_layers_live_ && (flags & D3DCLEAR_TARGET) && (rt_->img == backbuffer_->img || rt_->img == framegen_menu_))
 				framegen_layers_off("the window cleared after the game's copy");
@@ -3987,6 +4237,7 @@ namespace xi12::native
 		}
 		HRESULT STDMETHODCALLTYPE DrawPrimitive(D3DPRIMITIVETYPE type, UINT start, UINT prims) override
 		{
+			if (skip_draw_request(type, prims)) return D3D_OK;
 			if (flame_copy_draws([&] { DrawPrimitive(type, start, prims); })) return D3D_OK;
 			sun_glow_note(prims);
 			if (sky_cube_draws([&] { DrawPrimitive(type, start, prims); }, stream_vertices(start, index_count(type, prims)), streams_[0].stride,
@@ -4041,6 +4292,7 @@ namespace xi12::native
 
 		HRESULT STDMETHODCALLTYPE DrawIndexedPrimitive(D3DPRIMITIVETYPE type, UINT min_vertex, UINT vertices, UINT start, UINT prims) override
 		{
+			if (skip_draw_request(type, prims)) return D3D_OK;
 			if (flame_copy_draws([&] { DrawIndexedPrimitive(type, min_vertex, vertices, start, prims); })) return D3D_OK;
 			sun_glow_note(prims);
 			if (sky_cube_draws([&] { DrawIndexedPrimitive(type, min_vertex, vertices, start, prims); }, stream_vertices(UINT(base_vertex_) + min_vertex, vertices),
@@ -4093,6 +4345,12 @@ namespace xi12::native
 
 		HRESULT STDMETHODCALLTYPE DrawPrimitiveUP(D3DPRIMITIVETYPE type, UINT prims, const void *data, UINT stride) override
 		{
+			if (skip_draw_request(type, prims, stride)) {
+				if (prims && data && stride) {
+					SetStreamSource(0, nullptr, 0);
+				}
+				return D3D_OK;
+			}
 			if (flame_copy_draws([&] { DrawPrimitiveUP(type, prims, data, stride); })) return D3D_OK;
 			sun_glow_note(prims);
 			if (sky_cube_draws([&] { DrawPrimitiveUP(type, prims, data, stride); }, static_cast<const uint8_t *>(data), stride, index_count(type, prims))) return D3D_OK;
@@ -4142,6 +4400,13 @@ namespace xi12::native
 		HRESULT STDMETHODCALLTYPE DrawIndexedPrimitiveUP(D3DPRIMITIVETYPE type, UINT min_index, UINT num_vertices, UINT prims, const void *idx,
 			D3DFORMAT ifmt, const void *data, UINT stride) override
 		{
+			if (skip_draw_request(type, prims, stride)) {
+				if (prims && data && stride && idx) {
+					SetStreamSource(0, nullptr, 0);
+					SetIndices(nullptr, 0);
+				}
+				return D3D_OK;
+			}
 			if (flame_copy_draws([&] { DrawIndexedPrimitiveUP(type, min_index, num_vertices, prims, idx, ifmt, data, stride); })) return D3D_OK;
 			sun_glow_note(prims);
 			if (sky_cube_draws([&] { DrawIndexedPrimitiveUP(type, min_index, num_vertices, prims, idx, ifmt, data, stride); },
@@ -4279,8 +4544,10 @@ namespace xi12::native
                 char name[29];
                 const uint32_t id = environment_.local_name(name);
                 xi12::panel::in_world(id, name);
+                const auto kind = environment_.zone_kind();
+                xi12::panel::in_zone(zone_is_room(kind) ? xi12::panel::MOG_HOUSE : zone_number(kind));
             }
-            ImDrawData *d = xi12::panel::frame(backbuffer_->width(), backbuffer_->height());
+            ImDrawData *d = xi12::panel::frame(backbuffer_->width(), backbuffer_->height(), game_time_.draw_frame());
             if (!d) return;
             if (d->Textures)
                 for (ImTextureData *t : *d->Textures) if (t->Status != ImTextureStatus_OK) panel_texture(t);
@@ -4653,8 +4920,10 @@ namespace xi12::native
 			}
 			if (!stereo_pso_ || (vr_skip_&2))
 				return;
+#ifdef XI12_SCENE_DEBUG
 			++vr_class_draws_[6];
 			for(unsigned bit=0;bit<6;++bit) vr_class_draws_[bit]+=(eye_class_>>bit)&1;
+#endif
 			if (eye_class_ & (vr_skip_>>16))
 				return;
 			if (r_.eye_enabled && stereo_.mode == 1 && bind_eye_list())
@@ -4717,6 +4986,8 @@ namespace xi12::native
                 r_.list->SetPredication(answer->predicate,answer->offset,D3D12_PREDICATION_OP_EQUAL_ZERO);
             }
             draw();
+            if (skip_ui_ && game_time_.render_limited() && game_time_.draw_frame() && ui_surface_.overlay && rt_ == backbuffer_)
+                if (auto *src = image_of(tex_[0])) ui_surface_.backbuffer_draw(src->ui_id);
 #ifdef XI12_SCENE_DEBUG
             if(full_distortion_consumer_) {
                 if(independent_view_target_)++full_distortion_eye_commands_;
@@ -4791,6 +5062,9 @@ namespace xi12::native
 			UploadAlloc a = r_.upload(UINT64(prims) * 3 * 4, 16);
 			if (!a.cpu)
 				return false;
+			r_.ensure_open();
+			if (r_.epoch != epoch_)
+				return false;   // (a full ring ended the list prepare() bound: this fan is left out, the next draw binds again)
 			uint32_t *o = reinterpret_cast<uint32_t *>(a.cpu);
 			auto at = [&](UINT i) -> uint32_t {
 				if (!src) return i;
@@ -4973,6 +5247,8 @@ namespace xi12::native
 				o->hlsl = res.hlsl;
 				return true;
 			}
+			if (o->hlsl_mask == cube_mask && !o->hlsl.empty())   // (as nearly every draw: the text is this mask's already)
+				return true;
 			auto it = o->ps_by_mask.find(cube_mask);
 			if (it == o->ps_by_mask.end())
 			{
@@ -4986,6 +5262,7 @@ namespace xi12::native
 				it = o->ps_by_mask.emplace(cube_mask, res.hlsl).first;
 			}
 			o->hlsl = it->second;
+			o->hlsl_mask = cube_mask;
 			return true;
 		}
 
@@ -4998,21 +5275,22 @@ namespace xi12::native
 			// (spells' haze steps held: a draw that cannot be one draws them first; the rest decide in replay_take)
 			if (replay_held() && vs_ != (D3DFVF_XYZRHW | D3DFVF_DIFFUSE | D3DFVF_TEX1) && vs_ != (D3DFVF_XYZ | D3DFVF_DIFFUSE | D3DFVF_TEX1))
 				replay_flush();
-			// DLSS's effects mask: the world picture before the frame's first effect draw (no interface pending in it)
-			if (effect_scope_ && rt_->img == world_picture_ && !independent_view_target_ && !stereo_.mode && !ui_count_)
+			// (No interface waits here: every draw lays the waiting quads down before it is prepared.)
+			// DLSS's effects mask: the world picture before the frame's first effect draw
+			if (effect_scope_ && rt_->img == world_picture_ && !independent_view_target_ && !stereo_.mode)
 				look_effects_before();
 			// ... and in the headset, path tracing's: the eyes' pictures before the frame's first effect draw into them
-			if (effect_scope_ && stereo_.mode && stereo_selected_ && rt_ == stereo_scene_.Get() && !independent_view_target_ && !ui_count_)
+			if (effect_scope_ && stereo_.mode && stereo_selected_ && rt_ == stereo_scene_.Get() && !independent_view_target_)
 				eyes_copy_before(true);
 			// (light from spells and abilities: effect_lights.inl; in the headset the game draws them into the scene the eyes take)
-			if (effect_light_kind_ && !independent_view_target_ && !ui_count_ &&
+			if (effect_light_kind_ && !independent_view_target_ &&
 				(rt_->img == world_picture_ || (stereo_.mode && stereo_selected_ && rt_ == stereo_scene_.Get())))
 				effect_light_note(primitive_count);
-			if (effect_crystal_ >= 0 && !independent_view_target_ && !ui_count_ && rt_->img == world_picture_)
+			if (effect_crystal_ >= 0 && !independent_view_target_ && rt_->img == world_picture_)
 				effect_crystal_note(primitive_count);   // (a glowing crystal's colour, for its light: look_helper.inl)
-			if (effect_flame_ >= 0 && !independent_view_target_ && !ui_count_ && rt_->img == world_picture_)
-				effect_flame_note();   // (a flame or lamp as the game draws it, for its light: lamps_flames)
-			if (effect_sea_ && !independent_view_target_ && !ui_count_ && rt_->img == world_picture_)
+			if (effect_flame_ >= 0 && !independent_view_target_ && rt_->img == world_picture_)
+				effect_flame_note();   // (a flame or lamp as the game draws it, for its light)
+			if (effect_sea_ && !independent_view_target_ && rt_->img == world_picture_)
 				effect_sea_note(type, primitive_count);   // (the sea the game draws past the water it marks: effect_lights.inl)
 			if (effect_sea_hidden_) return false;   // (one the game hides at this distance: looked at, not drawn)
 
@@ -5378,7 +5656,7 @@ namespace xi12::native
 			// effect blended over the world that writes depth), and their mirror fades by it (look_bounce.hlsl's truth_look):
 			// 0 from the clear and on our solid scenery, each sheet laid over the ones below (Karugo-Narugo's surf lies over its
 			// sea, all but gone at its rims). What else writes no depth (the sky, a spell) leaves it alone.
-			if (look_used_.water && !independent_view_target_ && !ui_count_ && (rt_->img == world_picture_ || (stereo_.mode && rt_ == stereo_scene_.Get())))
+			if (look_used_.water && !independent_view_target_ && (rt_->img == world_picture_ || (stereo_.mode && rt_ == stereo_scene_.Get())))
 			{
 				if (!k.zwrite) k.write_mask &= 7;
 				else if (k.blend && effect_scope_) k.own_alpha = 1;
@@ -5520,6 +5798,8 @@ namespace xi12::native
 				const uint32_t shade_sources = body_shade != 0 ? (k.ff_vs >> FFVS_SRC_DIFFUSE_SHIFT) & 0xF : 0u;
 				// A character in a cave or indoor zone that keeps the game's fixed light: that light at its share.
 				const float body_fixed = body_fixed_light();
+				// Ambient Light: the least flat light a lit draw of the game's gets (look_settings.hpp's ambient), in every lighting.
+				const float ambient_floor = look_ambient_level(look_used_);
 				// The check "FFXI's own light off": such a layer keeps only its copies of the zone's light, as our scenery does.
 				const bool layer_light_off = layer && sun_game_light_off_;
 				// Lamps and torches as our own lights: this draw's game lamps that the helper lights by are left out.
@@ -5532,13 +5812,12 @@ namespace xi12::native
 				// A character in a cave with the game's light made ours: the meters carry the zone's fixed light there, so the
 				// game's own lights on it go with the cave's share (both lit it twice: Kuftal Tunnel's points 35 degrees off
 				// the zone's and was no copy of it).
-				const bool body_ours = sun_draw_mask_ && !sun_layer_;
-				const float body_cave = body_ours && look_used_.bounce_ours ? 1.f - cave_share_ : 1.f;
-				// Character Brightness. Under path tracing the helper applies it (look_bounce.hlsl).
-				const float body_dial = body_ours && look_used_.sun_own && !(look_used_.traced && look_used_.view != ViewClosed) ? look_used_.traced_characters : 1.f;
+				const float body_cave = sun_draw_mask_ && !sun_layer_ && look_used_.bounce_ours ? 1.f - cave_share_ : 1.f;
+				// Character Brightness, on every lit draw of a character (in a cave without GI, which takes no sun copy, too).
+				const float body_dial = body_in_our_light() ? look_body_dial(look_used_, look_path_traced()) : 1.f;
 				if (dirty_ & DIRTY_FFVS || !ffvs_addr_ || !ff_bound_ || ff_cave_bound_ != body_cave || ff_dial_bound_ != body_dial || ff_sun_bound_ != sun_draw_mask_ || ff_lamps_bound_ != own_lamps || ff_body_rule_bound_ != body_rule ||
 					ff_shade_bound_ != body_shade || ff_shade_sources_ != shade_sources || ff_fixed_bound_ != body_fixed ||
-					ff_layer_off_bound_ != layer_light_off || (sun_draw_mask_ && ff_shape_bound_ != sun_shape_serial_))
+					ff_layer_off_bound_ != layer_light_off || ff_ambient_bound_ != ambient_floor || (sun_draw_mask_ && ff_shape_bound_ != sun_shape_serial_))
 				{
 					FFVSConstants c;
 					build_ffvs(c, sun_draw_mask_, body_shade, shade_sources, own_lamps != 0, body_rule, body_cave);
@@ -5565,7 +5844,13 @@ namespace xi12::native
 								for (int ch = 0; ch < 3; ++ch) { o.diffuse[ch] *= body_fixed; o.specular[ch] *= body_fixed; }
 						}
 					}
-					if (body_dial != 1.f)   // (body[0] takes the meters' light and the lamps' with it, pipeline.cpp)
+					// (after Cave Brightness; a layer whose light is ours has none of the game's flat light: bounce light's least light
+					// carries it. Under bounce light the shader takes this flat light out for the meters' light, whose least is the same.)
+					if (ambient_floor > 0.f && !layer_light_off) look_ambient_floor(c.global_ambient, ambient_floor);
+					ff_ambient_bound_ = ambient_floor;
+					// (last, so Ambient Light's share takes it too, as the meters' and path tracing's least light do; body[0] takes
+					// the meters' light and our lamps' with it, pipeline.cpp)
+					if (body_dial != 1.f)
 					{
 						c.body[0] *= body_dial;
 						for (int ch = 0; ch < 3; ++ch) c.global_ambient[ch] *= body_dial;
@@ -5763,7 +6048,8 @@ namespace xi12::native
 			cur_stencil_ = k.stencil != 0;
 			// Uploading a texture or buffer this draw uses can submit pending eye draws that read the old contents,
 			// which reopens the lists part-way through the bindings above. Bind once more on the fresh list; nothing
-			// is pending then, so it cannot happen twice.
+			// is pending then, so it cannot happen twice. (So can a full upload ring, which leaves the list closed.)
+			r_.ensure_open();
 			if (r_.epoch != epoch_)
 				return prepare(type, primitive_count
 					, actor_streams
@@ -5925,8 +6211,8 @@ namespace xi12::native
 					}
 					if (out)
 						for (int ch = 0; ch < 3; ++ch) o.diffuse[ch] = o.specular[ch] = 0;
-					else if (body_cave < 1.f && ((sun_draw_lamps_ && lamps_lit_) || sun_body_hue(o.diffuse, sun_light_diffuse_)))
-						for (int ch = 0; ch < 3; ++ch) { o.diffuse[ch] *= body_cave; o.specular[ch] *= body_cave; }
+					else if (const float kept = sun_body_cave_keep(o.diffuse, sun_light_diffuse_, sun_draw_lamps_ && lamps_lit_, body_cave); kept < 1.f)
+						for (int ch = 0; ch < 3; ++ch) { o.diffuse[ch] *= kept; o.specular[ch] *= kept; }
 				}
 			}
 			// Our light on everything (kSunBodyAdd, sun_body_draw): a body the game lit with another light than the zone's
@@ -6130,9 +6416,11 @@ namespace xi12::native
 		}
 
 		// ---- draw dump (dump.flag beside the DLL: one frame of per-draw state into drawdump-<frame>.txt) -----------
-		FILE *dump_ = nullptr;
 		UINT dump_draws_ = 0;
-#ifdef XI12_SCENE_DEBUG
+#ifndef XI12_SCENE_DEBUG
+		static constexpr FILE *dump_ = nullptr;   // (never open in the build you play: the compiler leaves every dump path out)
+#else
+		FILE *dump_ = nullptr;
 		unsigned dump_frames_left_ = 0;   // further consecutive frames still to dump (dump.flag's count)
 		// Frame-map lines: a render target or depth surface by its image (the identity that survives re-binding), and
 		// the textures a draw reads that are themselves render targets (the game sampling its own pictures).
@@ -6402,10 +6690,12 @@ namespace xi12::native
 				return;
 			const float n = sqrtf(toward[0] * toward[0] + toward[1] * toward[1] + toward[2] * toward[2]);
 			if (-(way[0] * toward[0] + way[1] * toward[1] + way[2] * toward[2]) / (length * n) >= 0.99f)
-				moon_card_ = rs_[D3DRS_TEXTUREFACTOR], moon_card_frame_ = r_.frame;
+				moon_card_ = rs_[D3DRS_TEXTUREFACTOR], moon_card_frame_ = picture_frame();
 		}
 		void sun_glow_note(UINT prims)
 		{
+			if (sky_cube_drawing_ && independent_view_target_)
+				return;   // (a face of the sky round the eye, in the face's view: the game's own draw of it was read just now)
 			moon_card_note(prims);
 			if (!(look_used_.sky_living || look_used_.water) || prims < 64 || (vs_ & 0x80000000) || (vs_ & D3DFVF_POSITION_MASK) != D3DFVF_XYZ ||
 				!rs_[D3DRS_ALPHABLENDENABLE] || rs_[D3DRS_DESTBLEND] != D3DBLEND_ONE || rs_[D3DRS_ZWRITEENABLE] ||
@@ -6428,13 +6718,13 @@ namespace xi12::native
 				return;
 			const float n = sqrtf(toward[0] * toward[0] + toward[1] * toward[1] + toward[2] * toward[2]);
 			const float cosine = (way[0] * toward[0] + way[1] * toward[1] + way[2] * toward[2]) / (length * n);
-			if (cosine >= 0.97f) sun_glow_ = rs_[D3DRS_TEXTUREFACTOR], sun_glow_frame_ = r_.frame;
+			if (cosine >= 0.97f) sun_glow_ = rs_[D3DRS_TEXTUREFACTOR], sun_glow_frame_ = picture_frame();
 		}
 		// A glow's colour, TFACTOR's (the game draws it at twice the vertices' half) by its alpha (0x80 whole), with its
 		// brightest channel; 0 when not drawn within the last two frames.
 		float sky_glow_colour(uint32_t glow, uint64_t frame, float c[3]) const
 		{
-			if (frame == UINT64_MAX || r_.frame - frame > 2)
+			if (frame == UINT64_MAX || picture_frame() - frame > 2)
 				return 0.f;
 			const float a = (std::min)(1.f, float(glow >> 24) / 128.f);
 			c[0] = float((glow >> 16) & 255) / 255.f * a, c[1] = float((glow >> 8) & 255) / 255.f * a, c[2] = float(glow & 255) / 255.f * a;
@@ -6475,7 +6765,7 @@ namespace xi12::native
 			// band as warm as the game's own horizon is (its lowest ring, last frame's: this frame's are read as the dome
 			// draws, after this; look_sky_dawn).
 			float dawn = hours;
-			if (sky_rings_frame_ != UINT64_MAX && r_.frame - sky_rings_frame_ <= 2 && sky_ring_count_ >= 2)
+			if (sky_rings_frame_ != UINT64_MAX && picture_frame() - sky_rings_frame_ <= 2 && sky_ring_count_ >= 2)
 			{
 				unsigned low = 0;
 				for (unsigned i = 1; i < sky_ring_count_; ++i)
@@ -6499,7 +6789,7 @@ namespace xi12::native
 			// The glow as bright as the game draws its moon: its brightest channel and its alpha, 0x80 each whole (none when
 			// the game drew no moon card lately).
 			float moon_seen = 0.f;
-			if (moon_card_frame_ != UINT64_MAX && r_.frame - moon_card_frame_ <= 2)
+			if (moon_card_frame_ != UINT64_MAX && picture_frame() - moon_card_frame_ <= 2)
 			{
 				const uint32_t m = moon_card_, peak = (std::max)((m >> 16) & 255, (std::max)((m >> 8) & 255, m & 255));
 				moon_seen = (std::min)(1.f, float(peak) / 128.f * float(m >> 24) / 128.f);
@@ -6577,7 +6867,7 @@ namespace xi12::native
 				return;
 			if (world._11 != 1 || world._22 != 1 || world._33 != 1 || world._41 != 0 || world._42 != 0 || world._43 != 0)
 				return;
-			if (sky_rings_frame_ != r_.frame) { sky_rings_frame_ = r_.frame; sky_ring_count_ = 0; }
+			if (sky_rings_frame_ != picture_frame()) { sky_rings_frame_ = picture_frame(); sky_ring_count_ = 0; }
 			for (UINT i = 0; i < 2; ++i)   // (a strip's first two corners: its lower ring's and its upper ring's)
 			{
 				uint8_t corner[16];
@@ -6657,6 +6947,43 @@ namespace xi12::native
 		VrPad vr_pad_;
 		PadSearch pad_search_;
 		GameTime game_time_;
+		BackgroundLook background_look_;
+		uint64_t picture_frame() const { return r_.frame - skipped_pictures_; }
+		int64_t picture_qpc_ = 0;
+		uint64_t pictures_ = 0, previous_picture_ = UINT64_MAX, skipped_pictures_ = 0;
+		const bool skip_ui_ = cfg_int("native.render_skip_ui", 1) != 0;
+		UiSurface ui_surface_;
+		uint64_t next_ui_id_ = 0, logged_ui_id_ = 0;
+		uint64_t ui_image_id(Image *image) {
+			if (!image) return 0;
+			if (!image->ui_id) image->ui_id = ++next_ui_id_;
+			return image->ui_id;
+		}
+		// Inspect the original source before look_copy_draw can substitute the
+		// processed window image. Observe only flat, single-level intermediates.
+		bool skip_draw_request(D3DPRIMITIVETYPE type, UINT prims, UINT stride = 0) {
+			if (skip_ui_ && game_time_.render_limited() && rt_ && rt_ != backbuffer_ && world_picture_ && !stereo_.mode) {
+				auto *dst = rt_->img;
+				const bool quad = type == D3DPT_TRIANGLESTRIP && prims == 2 && stride == 28 && vs_ == 0x144 && !ps_;
+				if (dst != world_picture_ && !quad) ui_surface_.other_use(dst->ui_id);
+				if (ui_surface_.candidate || ui_surface_.confirmed || (quad && game_time_.draw_frame())) {
+					auto *src = image_of(tex_[0]);
+					if (src) ui_surface_.other_use(src->ui_id);
+					if (game_time_.draw_frame() && quad && dst != world_picture_ && dst->rt &&
+					    dst->levels == 1 && dst->faces == 1 && !dst->look_tracked) {
+						if (src == world_picture_ && !rs_[D3DRS_ZENABLE])
+							ui_surface_.world_copy(ui_image_id(dst));
+						else if (!src || !src->rt) ui_surface_.quad(dst->ui_id);
+					}
+				}
+			}
+			return skip_picture();
+		}
+		// Other offscreen targets, uploads and copies keep their normal paths.
+		bool skip_picture() const {
+			return !game_time_.draw_frame() && rt_ && (rt_ == backbuffer_ || rt_->img == world_picture_ ||
+				(skip_ui_ && world_picture_ && ui_surface_.matches(rt_->img->ui_id)));
+		}
 		// Your character's Invisible (invisible_step): its body, the frame the game last drew it (and that draw's colour)
 		// and the frame XIris drew it in the game's place; while Invisible, the frame and time its body was first missed.
 		struct {
@@ -6680,22 +7007,25 @@ namespace xi12::native
 					log("native: your character's Invisible: its body was replaced (frame %llu)", static_cast<unsigned long long>(r_.frame - 1));
 				w.actor = s.actor; w.drawn_frame = w.ours_frame = UINT64_MAX; w.missed_frame = UINT64_MAX; w.missed_logged = false;
 			}
-			const uint64_t shown = r_.frame - 1;   // (Present has counted the frame on)
+			const uint64_t shown = previous_picture_;   // (the last picture: an update without one draws no body)
 			const bool drawn = w.drawn_frame == shown, ours = w.ours_frame == shown;
-			char state[256];
-			snprintf(state, sizeof state, "status=%08X colour=%08X refraction=%u waits=%08X arrival=%.3f near=%.3f hide=%04X "
-				"tested=%u drawn=%s draw_colour=%08X", s.status, s.colour, (s.bits >> 1) & 1, s.waits, s.arrival, s.near_camera,
-				s.hide, s.tested, ours ? "by XIris" : drawn ? "by the game" : "no", w.draw_colour);
+			char text[256];
+			const auto state = [&]() -> const char * {   // (written only for a line that is logged)
+				snprintf(text, sizeof text, "status=%08X colour=%08X refraction=%u waits=%08X arrival=%.3f near=%.3f hide=%04X "
+					"tested=%u drawn=%s draw_colour=%08X", s.status, s.colour, (s.bits >> 1) & 1, s.waits, s.arrival, s.near_camera,
+					s.hide, s.tested, ours ? "by XIris" : drawn ? "by the game" : "no", w.draw_colour);
+				return text;
+			};
 			if (on != w.on) {
 				log("native: your character's Invisible %s (frame %llu): %s", on ? "began" : "ended",
-					static_cast<unsigned long long>(shown), state);
+					static_cast<unsigned long long>(shown), state());
 				w.on = on; w.colour = s.colour; w.missed_frame = UINT64_MAX; w.missed_logged = false;
 				return;
 			}
 			if (!on) return;
 			if (s.colour != w.colour) {
 				log("native: your character's Invisible: the game changed its colour from %08X (frame %llu): %s", w.colour,
-					static_cast<unsigned long long>(shown), state);
+					static_cast<unsigned long long>(shown), state());
 				w.colour = s.colour;
 			}
 			const auto now = GetTickCount64();
@@ -6703,13 +7033,13 @@ namespace xi12::native
 				if (w.missed_frame == UINT64_MAX) { w.missed_frame = shown; w.missed_ms = now; }
 				else if (!w.missed_logged && now - w.missed_ms >= 1000) {
 					log("native: your character's Invisible: its body has not been drawn for 1 s (since frame %llu): %s",
-						static_cast<unsigned long long>(w.missed_frame), state);
+						static_cast<unsigned long long>(w.missed_frame), state());
 					w.missed_logged = true;
 				}
 			} else if (w.missed_frame != UINT64_MAX) {
 				if (w.missed_logged)
 					log("native: your character's Invisible: its body is drawn again after %.1f s (frame %llu): %s",
-						double(now - w.missed_ms) / 1000, static_cast<unsigned long long>(shown), state);
+						double(now - w.missed_ms) / 1000, static_cast<unsigned long long>(shown), state());
 				w.missed_frame = UINT64_MAX; w.missed_logged = false;
 			}
 		}
@@ -6720,7 +7050,7 @@ namespace xi12::native
         float vr_zoom_said_=1;ULONGLONG vr_zoom_said_ms_=0;   // the zoom last logged, and when
         bool vr_ui_backbuffer_ready_=false;
         bool mouse_confined_=false;
-        uint32_t vr_skip_=0,eye_class_=0;
+        uint32_t vr_skip_=0,eye_class_=0;   // (vr_skip_: the measurement switches, set in the inspection build only)
         // What prepare() last bound on the main list, so an eye draw can bind the same on the eye list.
         D3D12_GPU_DESCRIPTOR_HANDLE cur_srv_table_{},cur_sampler_table_{};
         D3D12_VERTEX_BUFFER_VIEW cur_vb_[16]{};
@@ -6736,7 +7066,9 @@ namespace xi12::native
             UINT64 srv=0,sampler=0; D3D12_VERTEX_BUFFER_VIEW vb[16]{}; D3D12_INDEX_BUFFER_VIEW ib{};
             D3D12_PRIMITIVE_TOPOLOGY topo=D3D_PRIMITIVE_TOPOLOGY_UNDEFINED; UINT stencil=~0u; float min_z=-1,max_z=-1;
         } eye_bound_;
+#ifdef XI12_SCENE_DEBUG
         uint64_t vr_class_draws_[7]{},vr_class_frame_=0;
+#endif
         uint64_t vr_ui_overlay_draws_=0,vr_ui_outside_draws_=0;
         Image pointer_image_;
         std::vector<uint8_t> pointer_pixels_;
@@ -6880,7 +7212,9 @@ namespace xi12::native
 			return false;
 		const UINT sw = surface->width(), sh = surface->height();
 		if (w == sw && h == sh) { pixels = std::move(real); return true; }
-		pixels.resize(size_t(sw) * sh * 4);   // (the world picture at another real size: the nearest pixel)
+		if (!Device::room_for(pixels, size_t(sw) * sh * 4))
+			return false;
+		// (the world picture at another real size: the nearest pixel)
 		for (UINT y = 0; y < sh; ++y)
 			for (UINT x = 0; x < sw; ++x)
 				memcpy(&pixels[(size_t(y) * sw + x) * 4], &real[(size_t(UINT64(y) * h / sh) * w + size_t(UINT64(x) * w / sw)) * 4], 4);
@@ -6888,7 +7222,7 @@ namespace xi12::native
 	}
 	void look_forget_image(Device *d, Image *image) { d->look_forget(image); }
 	MotionSink *motion_sink(Device *d) { return d->motion_sink_now(); }
-	bool motion_keeps_previous(Device *d) { return d->motion_on(); }
+	bool motion_keeps_previous(Device *d) { return d->motion_on() && d->motion_read(); }
 	void motion_forget(Device *d, const void *owner) { d->motion_sink_.forget(owner); }
 #ifdef XI12_SCENE_DEBUG
 	void dump_lock(Device *d, const Image *image, UINT sub, const RECT *rc, DWORD flags) { d->dump_lock(image, sub, rc, flags); }
@@ -6896,11 +7230,16 @@ namespace xi12::native
 
 
 	Renderer &renderer_of(Device *d) { return d->renderer(); }
+	bool draw_frame_of(const Device *d) { return d->draw_frame(); }
 	const D3DMATRIX &view_of(Device *d) { return d->view_transform(); }
 	IDirect3DDevice8 *iface_of(Device *d) { return d; }
 #ifdef XI12_SCENE_DEBUG
     extern "C" __declspec(dllexport) void __cdecl xi12_scene_overlay() {
         if(play_device) play_device->scene_overlay();
+    }
+    static Device *tested_device = nullptr;   // the last one made, also once released (its shell stays: teardown)
+    extern "C" __declspec(dllexport) uint64_t __cdecl xi12_device_test(const char *what, unsigned value) {
+        return tested_device ? tested_device->device_test(what, value) : UINT64_MAX;
     }
 #endif
 	bool supports_4444(Device *d) { return d->has4444(); }
@@ -6925,7 +7264,7 @@ namespace xi12::native
 			!fpu_d3d8 ? "left as it is: native.game_fpu = 0" : (behavior & d3dcreate_fpu_preserve) ? "kept: FPU_PRESERVE" : "as Direct3D 8 sets it");
 		*out = d;
 #ifdef XI12_SCENE_DEBUG
-        play_device = d;
+        play_device = tested_device = d;
 #endif
 		active_actor_device = d;
         if(cfg_int("native.m1_actor_entity",0) || d->bodies_on()) {
@@ -6939,6 +7278,13 @@ namespace xi12::native
 					? (answer == 2 ? "audit (the game's answers kept)" : "enabled") : "unavailable (the game's own test stays)");
 		}
         d->finish_scene_actors();
+        if (!cfg_int("native.render_skip_ui", 1)) log("native: render skip ui disabled (native.render_skip_ui = 0)");
+        const bool skip_scene = cfg_int("native.render_skip_scene", 1) != 0;
+        const bool skip_models = cfg_int("native.render_skip_models", 1) != 0;
+        if (skip_scene || skip_models) {
+            const auto base = uintptr_t(GetModuleHandleW(L"FFXiMain.dll"));
+            install_render_skip(d, ClientText::loaded(base), skip_scene, skip_models);
+        }
 		log("native: device ready");
 		return D3D_OK;
 	}
@@ -6952,9 +7298,7 @@ namespace xi12::native
 #ifdef XI12_SCENE_DEBUG
     void dump_observed_camera(Device *d,FILE *f){if(d)d->dump_observed_camera(f);}
 #endif
-    const CharacterEyeAnswer *character_eye_visibility(Device *d,uintptr_t actor,unsigned eye){return d?d->eye_answer(actor,eye):nullptr;}
     void character_eye_glow(Device *d,uintptr_t element,const DirectX::XMFLOAT4X4 &matrix,const DirectX::XMFLOAT4 *corners,uintptr_t context){if(d)d->eye_glow(element,matrix,corners,context);}
-    void character_eye_condition(Device *d,const CharacterEyeAnswer *answer){if(d)d->eye_condition(answer);}
 #ifdef XI12_SCENE_DEBUG
     void character_eye_reference(Device *d,uintptr_t actor,const float *rect,float depth,uint32_t count){if(d)d->eye_reference(actor,rect,depth,count);}
 #endif

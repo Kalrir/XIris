@@ -18,7 +18,6 @@ bool Fg::fail(const char *what, unsigned result) {
 bool Fg::start(Ngx &ngx) {
     if (!ngx.started())
         return fail("NGX not started", ngx.result());
-    ngx_ = &ngx;
     NVSDK_NGX_Parameter *caps = P(ngx.caps());
     int available = 0, needs_driver = 0, init_result = 0;
     unsigned most = 0;
@@ -33,7 +32,9 @@ bool Fg::start(Ngx &ngx) {
         fflush(log);
     }
     if (!available)
-        return fail("NGX says frame generation is not available (is nvngx_dlssg.dll beside nvngx_dlss.dll?)", unsigned(init_result));
+        return fail(needs_driver ? "NGX says frame generation needs a newer NVIDIA driver"
+                                 : "NGX says frame generation is not available (is nvngx_dlssg.dll beside nvngx_dlss.dll?)",
+                    needs_driver ? unsigned(NVSDK_NGX_Result_FAIL_OutOfDate) : unsigned(init_result));
     unsigned r = 0;
     if (!ngx_params(params_, r))
         return fail("NGX gave no parameter block", r);
@@ -74,7 +75,6 @@ bool Fg::evaluate(ID3D12GraphicsCommandList *list, ID3D12Resource *picture, ID3D
                   ID3D12Resource *disable, unsigned count, unsigned index) {
     if (!handle_)
         return false;
-    camera_ = camera;
     NVSDK_NGX_D3D12_DLSSG_Eval_Params e{};
     e.pBackbuffer = picture;
     e.pDepth = depth;
@@ -84,10 +84,10 @@ bool Fg::evaluate(ID3D12GraphicsCommandList *list, ID3D12Resource *picture, ID3D
     NVSDK_NGX_DLSSG_Opt_Eval_Params o{};
     o.multiFrameCount = count;
     o.multiFrameIndex = index;
-    std::memcpy(o.cameraViewToClip, camera_.view_to_clip, 64);
-    std::memcpy(o.clipToCameraView, camera_.clip_to_view, 64);
-    std::memcpy(o.clipToPrevClip, camera_.clip_to_prev_clip, 64);
-    std::memcpy(o.prevClipToClip, camera_.prev_clip_to_clip, 64);
+    std::memcpy(o.cameraViewToClip, camera.view_to_clip, 64);
+    std::memcpy(o.clipToCameraView, camera.clip_to_view, 64);
+    std::memcpy(o.clipToPrevClip, camera.clip_to_prev_clip, 64);
+    std::memcpy(o.prevClipToClip, camera.prev_clip_to_clip, 64);
     for (unsigned i = 0; i < 4; ++i)   // no lens distortion
         o.clipToLensClip[i][i] = 1.f;
     o.jitterOffset[0] = jitter_x, o.jitterOffset[1] = jitter_y;
@@ -95,12 +95,12 @@ bool Fg::evaluate(ID3D12GraphicsCommandList *list, ID3D12Resource *picture, ID3D
     // "normalize to [-1, 1]" (1 / size, VanaCore's) gave a motion NVIDIA read as nothing: its development DLL's camera-vector
     // test drew no motion of ours under a camera turn, and marked the whole picture as moving on its own.
     o.mvecScale[0] = o.mvecScale[1] = 1.f;
-    std::memcpy(o.cameraPos, camera_.position, 12);
-    std::memcpy(o.cameraUp, camera_.up, 12);
-    std::memcpy(o.cameraRight, camera_.right, 12);
-    std::memcpy(o.cameraFwd, camera_.forward, 12);
-    o.cameraNear = camera_.near_plane, o.cameraFar = camera_.far_plane;
-    o.cameraFOV = camera_.fov, o.cameraAspectRatio = camera_.aspect;
+    std::memcpy(o.cameraPos, camera.position, 12);
+    std::memcpy(o.cameraUp, camera.up, 12);
+    std::memcpy(o.cameraRight, camera.right, 12);
+    std::memcpy(o.cameraFwd, camera.forward, 12);
+    o.cameraNear = camera.near_plane, o.cameraFar = camera.far_plane;
+    o.cameraFOV = camera.fov, o.cameraAspectRatio = camera.aspect;
     o.colorBuffersHDR = hdr_;   // ("full HDR (rendering to an HDR monitor)": HDR10's form)
     o.depthInverted = false;
     o.cameraMotionIncluded = true;   // our motion has the camera's in it
@@ -123,6 +123,5 @@ void Fg::release() {
 void Fg::shutdown() {
     release();
     ngx_params_free(params_);
-    ngx_ = nullptr;
 }
 }

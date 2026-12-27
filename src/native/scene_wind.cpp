@@ -45,7 +45,6 @@ bool SceneWind::start(Renderer &renderer, const WorldCasterLayout &layout) {
         if (!initialize_)
             log("native: scene wind initialization of undrawn pieces unavailable (seed hook)");
     }
-    grouping_ = initialize_; // the wind group (the fix behind the former switch native.scene_wind_group)
     log("native: scene wind enabled for %s pieces (ordinary scene)", initialize_ ? "loaded" : "initialized");
     return true;
 }
@@ -77,15 +76,17 @@ int __cdecl SceneWind::wind_seed() {
 
 void __fastcall SceneWind::wind_at_draw(uintptr_t renderer, void *, uintptr_t placement) {
     auto *s = active_;
-    if (s && s->frame_ == s->renderer_->frame && renderer == s->renderer_object_ &&
-        std::binary_search(s->prepared_.begin(), s->prepared_.end(), placement)) {
-        ++s->draw_skips_;
-        return;
+    if (s && renderer == s->renderer_object_ && std::binary_search(s->prepared_.begin(), s->prepared_.end(), placement)) {
+        if (s->hold_ || s->frame_ == s->renderer_->frame) {
+            ++s->draw_skips_;
+            return;
+        }
+        s->groups_.clear();   // advanced on its own, in an update without a picture: grouped anew at the next picture
     }
     reinterpret_cast<WindUpdate>(stock_wind_)(renderer, placement);
 }
 
-void SceneWind::prepare_scene(const ZoneLight &light) {
+void SceneWind::prepare_scene(const ZoneLight &light, uint64_t previous_picture) {
     if (active_ != this || !light.player) return;
     const auto pools = world_caster_pools(light.renderer, layout_);
     if (!scene_listed_ || scene_pools_ != pools) {
@@ -96,17 +97,17 @@ void SceneWind::prepare_scene(const ZoneLight &light) {
             if (rd<int16_t>(p + layout_.placement_alpha_mode) == 1) scene_placements_.push_back(p);
         }
     }
-    prepare(light.renderer, scene_placements_);
+    prepare(light.renderer, scene_placements_, previous_picture);
 }
 
-void SceneWind::prepare(uintptr_t renderer, const std::vector<uintptr_t> &placements) {
+void SceneWind::prepare(uintptr_t renderer, const std::vector<uintptr_t> &placements, uint64_t previous_picture) {
     if (frame_ == renderer_->frame && renderer_object_ == renderer)
         return;   // once per frame, whoever asks first
-    if (hold_ && !prepared_.empty() && frame_ + 1 == renderer_->frame && renderer_object_ == renderer) {
+    if (hold_ && !prepared_.empty() && frame_ == previous_picture && renderer_object_ == renderer) {
         frame_ = renderer_->frame;   // held (the true picture): the pieces stay prepared, none advances
         return;
     }
-    const bool reuse = grouping_ && !groups_.empty() && frame_ + 1 == renderer_->frame && renderer_object_ == renderer;
+    const bool reuse = !groups_.empty() && frame_ == previous_picture && renderer_object_ == renderer;
     frame_ = renderer_->frame;
     renderer_object_ = renderer;
     if (reuse) {
@@ -117,10 +118,10 @@ void SceneWind::prepare(uintptr_t renderer, const std::vector<uintptr_t> &placem
         const auto update = reinterpret_cast<WindUpdate>(wind_.update);
         for (const auto placement : placements) {
             const bool initialized = rd<uint16_t>(placement + wind_.initialized) != 0;
-            if (rd<uint8_t>(placement + layout_.placement_active) <= 1 || (!initialized && !initialize_))
+            if (rd<uint8_t>(placement + layout_.placement_active) <= 1)
                 continue;
             const auto asset = rd<uintptr_t>(placement + layout_.placement_lod);
-            if (!asset || rd<uint32_t>(asset + layout_.cutout.asset_kind) != 2 || !rd<uint32_t>(asset + wind_.asset_wind))
+            if (!wind_sways(asset, layout_, wind_))
                 continue;
             if (!initialized) {
                 // The added off-camera initializations never call rand().
@@ -136,8 +137,7 @@ void SceneWind::prepare(uintptr_t renderer, const std::vector<uintptr_t> &placem
         }
         std::sort(prepared_.begin(), prepared_.end());
         calls_ += prepared_.size();
-        if (grouping_)
-            build_groups();
+        build_groups();
     }
     ++frames_;
     updates_ += prepared_.size();

@@ -82,8 +82,8 @@ bool SunBodyPool::make(Renderer &r, LookLink &link) {
         log("native: sun: characters cannot cast: the bodies' pool could not be made (0x%08X)", unsigned(hr));
         return false;
     }
-    serial_ = counter;
     ledger_.reset(kSunBodyPoolBytes, kSunBodyBlockBytes);
+    serial_ = counter;   // (last: a pool with a serial is whole)
     log("native: sun: characters cast through a %u MB pool (serial %llu)", kSunBodyPoolBytes >> 20, static_cast<unsigned long long>(serial_));
     return true;
 }
@@ -197,7 +197,7 @@ struct SunBodyPool::Sink {
 };
 
 void SunBodyPool::frame(Renderer &r, LookLink &link, OwnedActorRenderer &actors, const SceneRegistry &scene,
-                        const DirectX::XMFLOAT3 &eye, look::Slot &slot) {
+                        const DirectX::XMFLOAT3 &eye, look::Slot &slot, uint64_t picture) try {
     static const double tick_ms = [] { LARGE_INTEGER f; QueryPerformanceFrequency(&f); return 1000.0 / double(f.QuadPart); }();
     LARGE_INTEGER started, ended;
     QueryPerformanceCounter(&started);
@@ -230,7 +230,7 @@ void SunBodyPool::frame(Renderer &r, LookLink &link, OwnedActorRenderer &actors,
         slot.bodies_pool = serial_;
         copies_.clear();
         Sink sink{*this, r, slot};
-        ledger_.frame(r.frame + 1, ins_, sink);   // (frame numbers from 1: a new record holds 0)
+        ledger_.frame(picture + 1, ins_, sink);   // (frame numbers from 1: a new record holds 0)
         // The positions copies, on the open list (after any submission the uploads made): the pool and each skin output
         // ready for them, and back.
         if (!copies_.empty()) {
@@ -262,5 +262,12 @@ void SunBodyPool::frame(Renderer &r, LookLink &link, OwnedActorRenderer &actors,
     const double ms = double(ended.QuadPart - started.QuadPart) * tick_ms;
     stats_.ms += ms;
     stats_.most_ms = ms > stats_.most_ms ? ms : stats_.most_ms;
+} catch (const std::bad_alloc &) {   // no memory left, inside the game's own copy to the window: no body casts this frame
+    slot.bodies = 0; slot.bodies_pool = 0;
+    ledger_.forget();   // (it counts positions as copied before their copy is recorded: all are copied anew)
+    sources_.clear(); ins_.clear(); copies_.clear(); cast_.clear();
+    if (!serial_ && !failed_) link_ = 0;   // (the pool itself was only half made: made anew)
+    static bool told = false;
+    if (!told) { told = true; log("native: sun: no memory left for the characters' shadows: none that frame"); }
 }
 }

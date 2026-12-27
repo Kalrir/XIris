@@ -159,7 +159,7 @@ EntityClock *entity_clock(uintptr_t ent) {
     for (size_t i = 0; i < kClockProbe; ++i) {
         EntityClock &c = g_ent_clocks[(home + i) & mask];
         if (c.ent == ent) return &c;
-        if (!claim && (c.ent == 0 || c.frame + 1 < g_ent_frame)) claim = &c;
+        if (!claim && (c.ent == 0 || c.frame + 1 < g_ent_frame)) claim = &c;   // allow(frame-number): smooth motion's own count of game updates, which is what is meant
     }
     return claim;
 }
@@ -1423,8 +1423,9 @@ void follow_constants() {
     }
     if (g_found_all.sites[kSpringSite].ok) {
         const uintptr_t imm = g_found_all.sites[kSpringSite].at - 0x4D;
-        const float threshold = fb(word(word(imm)));
-        if (threshold > 0) g_spring_far = threshold;
+        // Another tool may have pointed the game at a value of its own, and freed it since: then the last one stays.
+        float threshold = 0;
+        if (read_guarded(word(imm), &threshold, sizeof threshold) && threshold > 0) g_spring_far = threshold;
     }
 }
 }   // namespace
@@ -1445,7 +1446,7 @@ unsigned smooth_find(ClientText text, const uintptr_t (&ticks)[2], unsigned &pre
 
 unsigned smooth_install(ClientText text, uintptr_t app_slot, const uintptr_t (&ticks)[2], unsigned &present, std::string &report) {
     present = 0;
-    if (g_thread) return g_installed;   // once for the process
+    if (g_thread) return g_installed;   // once for each copy of the game (smooth_forget)
     g_thread = GetCurrentThreadId();
     g_app_slot = app_slot;
     HMODULE self = nullptr;
@@ -1497,6 +1498,16 @@ unsigned smooth_install(ClientText text, uintptr_t app_slot, const uintptr_t (&t
         report += std::string(report.empty() ? "" : "; ") + gs.name + ": " + f.why[g];
     }
     return g_installed;
+}
+
+void smooth_forget() {
+    g_installed = 0;   // (first: nothing of the copy that is gone is read)
+    smooth_frame(1, 1, 0, 1, false, -1);
+    for (auto &x : g_found) x = false;
+    g_found_all = {};
+    g_entries.clear();
+    g_shadow_d8c = {}; g_shadow_d88 = {};
+    g_thread = 0;
 }
 
 void smooth_frame(double s, double whole, double carry_before, double real, bool on, long player) {

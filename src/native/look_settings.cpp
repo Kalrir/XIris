@@ -1,5 +1,6 @@
 #include "look_settings.hpp"
 #include "command_file.hpp"
+#include "../front/file_layout.hpp"
 #include "vr/vr_settings.hpp"
 #include <psapi.h>
 #include <algorithm>
@@ -8,6 +9,7 @@
 #include <cstdlib>
 #include <cmath>
 #include <cstring>
+#include <cwchar>
 #include <mutex>
 
 namespace xi12 { void log(const char *fmt, ...); }   // the renderer's log (src/front/host.cpp)
@@ -18,6 +20,7 @@ std::atomic<uint32_t> revision{0};
 bool ready = false;
 LookOptions current, start;   // start: the values at start (look_start, then xiris.ini's), for "defaults"
 LookOptions base;   // start with the last quality preset picked: what one setting goes back to (default_<key>)
+std::string base_text;   // look_values(base), kept until base changes (empty: to be worked out)
 std::string state;
 CommandFile commands;
 
@@ -35,9 +38,10 @@ std::string headset_values() {
 }
 // The start values where they differ from the current ones, as default_<key>=<value> lines: the panels put one setting
 // back from them. What a quality preset sets goes back to the last preset picked. A key not listed is at that value. (The
-// two lists have the same keys in the same order.)
-std::string changed_defaults() {
-    const std::string now = look_values(current), was = look_values(base);
+// two lists have the same keys in the same order.) `now`: the current ones, look_values(current).
+std::string changed_defaults(const std::string &now) {
+    if (base_text.empty()) base_text = look_values(base);
+    const std::string &was = base_text;
     std::string out;
     for (size_t a = 0, b = 0; a < now.size() && b < was.size();) {
         const size_t ea = now.find('\n', a), eb = was.find('\n', b);
@@ -49,8 +53,9 @@ std::string changed_defaults() {
 }
 // Every value, as xi12_look_values and look-command.txt.values give them; the caller holds the mutex.
 std::string values_text() {
+    const std::string now = ready ? look_values(current) : std::string();
     return "format=1\nready=" + std::string(ready ? "1" : "0") + "\nrevision=" + std::to_string(current.revision) + "\n" +
-        (ready ? look_values(current) + changed_defaults() + state + headset_values() : std::string());
+        (ready ? now + changed_defaults(now) + state + headset_values() : std::string());
 }
 
 bool is(const char *a, const char *b) { return std::strcmp(a, b) == 0; }
@@ -71,7 +76,7 @@ bool gone_setting(const char *verb, const char *word, const char *value) {
         {"sun", "horizon"}, {"sun", "tuning"}, {"sun", "charambient"}, {"dlss", "effects"}, {"traced", "screen"}, {"lamps", "windows"},
         {"glows", "still"}, {"glows", "lamps"}, {"lamps", "place"}, {"lamps", "add"}, {"lamps", "single"},
         {"lamps", "models"}, {"lamps", "characters"}, {"traced", "sky"}, {"traced", "dome"}, {"traced", "surfaces"}, {"ao", "bodies"},
-        {"bounce", "speed"}, {"bounce", "lamps"}};
+        {"bounce", "speed"}, {"bounce", "lamps"}, {"lamps", "flames"}, {"lamps", "crystals"}};
     for (const auto &g : gone)
         if (is(verb, g[0]) && is(word, g[1])) return true;
     return false;
@@ -112,16 +117,6 @@ bool look_parse_world(const char *text, uint32_t &world) {
     return true;
 }
 
-bool look_parse_fps(const char *text, uint32_t lowest, uint32_t &fps) {
-    if (is(text, "off")) { fps = 0; return true; }
-    if (lowest >= 20 && is(text, "screen")) { fps = 1; return true; }   // (the limit's; behind other windows a number)
-    char *end = nullptr;
-    const long rate = std::strtol(text, &end, 10);
-    if (!*text || *end || rate < long(lowest) || rate > 1000) return false;
-    fps = uint32_t(rate);
-    return true;
-}
-
 // Quality presets (the panel's "Quality Preset"): what costs the graphics card most, in four steps, Ultra everything at its
 // fullest. They leave DLSS, path tracing's switch, the frame limit and every look dial (strengths, colours, darkness)
 // alone. The fields here are the ones `preset_keys` names in the values (the panels forget their own saved copies of
@@ -157,7 +152,6 @@ bool look_preset(LookOptions &o, unsigned preset) {
 }
 // DLSS 5's presets: tone, detail, and our broad light kept, with our own mixing on (the first LookDlss5PresetsMixed);
 // the two after them are our mixing off, where what our mixing would keep does not matter.
-static const float kDlss5Presets[LookDlss5Presets][3] = {{0.f, 0.7f, 1.f}, {0.3f, 0.7f, 0.5f}, {0.7f, 0.7f, 0.f}, {0.3f, 0.7f, 0.f}, {1.f, 1.f, 0.f}};
 bool look_dlss5_preset(LookOptions &o, unsigned preset) {
     if (preset < 1 || preset > LookDlss5Presets) return false;
     const float *p = kDlss5Presets[preset - 1];
@@ -209,25 +203,33 @@ LookOptions look_start() {
     return o;
 }
 
-void look_read_ini(LookOptions &o, const std::function<std::string(const char *key)> &get,
+void look_read_ini(LookOptions &o, const std::function<std::string(const char *key)> &as_written,
                    const std::function<void(const std::string &line)> &complain) {
+    const auto get = [&](const char *key) { return layout::plain_word(as_written(key)); };   // (yes, True: "on"; a choice of words has its "off" too)
     const auto bad = [&](const char *key, const std::string &text, const char *takes) {
         complain(std::string(key) + " = " + text + " not understood (" + takes + "); the start value stays");
     };
     for (const LookSetting &k : kLookSettings) {   // (a setting with no ini key here has its own code below, or none)
         const std::string text = k.ini ? get(k.ini) : std::string();
         if (text.empty()) continue;
-        if (k.whole_ini) {   // a whole number, 0 off and anything else on (as the renderer's other integer keys)
-            char *end = nullptr;
-            const long v = std::strtol(text.c_str(), &end, 10);
-            if (*end) bad(k.ini, text, "0 or 1");
-            else o.*k.u = v != 0;
-        } else if (k.off) {
+        if (k.off && is(k.off, "off")) {   // on or off, or a number, 0 off and anything else on (as the renderer's other keys)
+            int v = 0;
+            if (layout::number_in(text, v)) o.*k.u = v != 0;
+            else bad(k.ini, text, "off or on, 0 or 1");
+        } else if (k.off) {   // two words of its own
             if (text == k.off || text == k.on) o.*k.u = text == k.on ? 1 : 0;
             else bad(k.ini, text, (std::string(k.off) + " or " + k.on).c_str());
-        } else if (!setting_number(text.c_str(), k, o.*k.f)) {
+        } else {
+            // HDR's two brightnesses take 0 (Windows' own, the screen's own) or a real one, as their typed commands do.
+            const float least = k.f == &LookOptions::hdr_white ? 80.f : k.f == &LookOptions::hdr_peak ? 200.f : 0.f;
+            float v = 0;
+            if (setting_number(text.c_str(), k, v) && !(v > 0 && v < least)) {
+                o.*k.f = v;
+                continue;
+            }
             char takes[48];
-            std::snprintf(takes, sizeof takes, "%g to %g", double(k.lo), double(k.hi));
+            if (least > 0) std::snprintf(takes, sizeof takes, "0 or %g to %g", double(least), double(k.hi));
+            else std::snprintf(takes, sizeof takes, "%g to %g", double(k.lo), double(k.hi));
             bad(k.ini, text, takes);
         }
     }
@@ -247,6 +249,10 @@ void look_read_ini(LookOptions &o, const std::function<std::string(const char *k
     } else if (const std::string old = get("native.max_fps"); !old.empty()) {
         if (!look_parse_fps(old == "0" ? "off" : old.c_str(), 20, o.fps_limit)) bad("native.max_fps", old, "0 or 20 to 1000");
     }
+    if (const std::string text = get("native.render_fps"); !text.empty() && !look_parse_fps(text.c_str(), 5, o.render_fps))
+        bad("native.render_fps", text, "off or 5 to 1000");
+    if (const std::string text = get("native.render_background"); !text.empty() && !look_parse_fps(text.c_str(), 1, o.render_background))
+        bad("native.render_background", text, "off or 1 to 1000");
     if (const std::string text = get("native.fps_background"); !text.empty() && !look_parse_fps(text.c_str(), 5, o.fps_background))
         bad("native.fps_background", text, "off or 5 to 1000");
     if (const std::string text = get("native.cutscene_speed"); !text.empty()) {
@@ -316,7 +322,7 @@ bool look_apply_command(LookOptions &o, const char *line, bool rays) {
             for (unsigned i = 0; i < LookPresets && !ok; ++i)
                 if (is(word, kPresets[i].name)) ok = look_preset(next, i + 1);
         }
-        else if (is(verb, "glows")) { uint32_t unused = 0; ok = flag(word, "off", "on", unused); }   // (gone, as gone_setting's)
+        else if (is(verb, "glows") || is(verb, "water")) { uint32_t unused = 0; ok = flag(word, "off", "on", unused); }   // (gone, as gone_setting's)
         else if (is(verb, "jitter")) {   // "toggle" from big is off
             ok = flag(word, "off", "on", next.jitter);
             if (ok) next.jitter_frames = 0;
@@ -431,6 +437,10 @@ bool look_apply_command(LookOptions &o, const char *line, bool rays) {
         if (ok) next.hdr_peak = peak;
     } else if (n == 3 && is(verb, "fps") && is(word, "background")) {   // behind other windows: off or 5 to 1000
         ok = look_parse_fps(count, 5, next.fps_background);
+    } else if (n == 3 && is(verb, "fps") && is(word, "render")) {
+        ok = look_parse_fps(count, 5, next.render_fps);
+    } else if (n == 3 && is(verb, "fps") && is(word, "renderbg")) {
+        ok = look_parse_fps(count, 1, next.render_background);
     } else if (n == 3 && is(verb, "sun") && is(word, "rocksoft")) {   // round rock's cut: 0 by the true face, to 1 by the smooth normal
         ok = number(count, 0, 1, next.rock_soft);
         if (ok && next.rock_soft < 0.005f) next.rock_soft = 0.f;   // a slider's 0 is 0
@@ -493,6 +503,11 @@ std::string look_describe(const LookOptions &o) {
                  100 * o.picture_brightness, 100 * o.picture_contrast, 100 * o.picture_dark, 100 * o.picture_color, 100 * o.picture_warmth);
         s += line;
     }
+    if (const float level = look_ambient_level(look_effective(o)); level > 0.f) {
+        char line[48];
+        snprintf(line, sizeof line, ", ambient light at least %.0f %%", 100 * level);
+        s += line;
+    }
     if (o.cel && o.cel_shade > 0.f) {
         char line[64];
         snprintf(line, sizeof line, ", cel shading tones %.0f %% (%.0f)", 100 * o.cel_shade, o.cel_tones);
@@ -525,7 +540,6 @@ std::string look_describe(const LookOptions &o) {
     if (o.sun && o.sun_own) {
         s += o.sun_rock == RockFlat ? ", our own sun and moon light (each face by its own facing)"
                                     : ", our own sun and moon light (the game's rounded light, gone where a face turns from it)";
-        if (o.water) s += ", the game's water kept under its level and mirrored wherever it lies (a trial)";
         char text[200];
         if (o.sun_soft) {
             snprintf(text, sizeof text, ", soft shadow edges (the light %.2f degrees wide)", o.sun_size);
@@ -614,11 +628,9 @@ std::string look_describe(const LookOptions &o) {
         s += text;
     }
     if (o.sun && o.sun_own && o.lamps_own) {
-        if (o.lamps_flames) s += ", every flame and lamp lit from its own picture (a trial)";
         if (o.lamps_balls) s += ", lamp lights shown as balls (a check)";
         if (o.lamps_heat) s += ", our lights alone in false colour, labelled (a check)";
         if (o.lamps_body) s += ", lamps lighting their own lantern";
-        if (!o.lamps_crystals) s += ", crystals not as lamps";
     }
     if (o.lamps_all && ((o.sun && o.sun_own && o.lamps_own) || (o.sun_bounce && o.bounce_lamp_strength > 0.f))) s += ", every lamp in view lit";
     if (const LookOptions e = look_effective(o); e.sun && e.sun_own && !e.bounce_ours) {   // (without GI)
@@ -658,6 +670,8 @@ std::string look_describe(const LookOptions &o) {
     else std::snprintf(fps, sizeof fps, "%s", o.fps_limit ? ", the frame rate held to the screen" : ", no frame limit");
     s += fps;
     if (o.fps_background) { std::snprintf(fps, sizeof fps, " (%u behind other windows)", unsigned(o.fps_background)); s += fps; }
+    if (o.render_fps) s += ", foreground render FPS " + std::to_string(o.render_fps);
+    if (o.render_background) s += ", background render FPS " + std::to_string(o.render_background);
     if (o.cutscene_speed > 1) { std::snprintf(fps, sizeof fps, ", cutscenes %u times as fast", unsigned(o.cutscene_speed)); s += fps; }
     if (o.framegen) {
         static const char *by[Upscalers] = {"", " by DLSS", " by FSR"};
@@ -738,6 +752,7 @@ void open_own(CommandFile &channel, const std::wstring &shared) {
 void look_settings_init(const LookOptions &defaults, const std::wstring &command_path) {
     std::lock_guard<std::mutex> lock(mutex);
     current = start = base = defaults;
+    base_text.clear();
     current.revision = revision.fetch_add(1, std::memory_order_release) + 1;
     if (commands.open(command_path)) log("native: look: a command left in look-command.txt from before this start was set aside");
     open_own(game_commands, command_path);
@@ -763,8 +778,11 @@ void find_windower() {
     DWORD bytes = 0;
     if (K32EnumProcessModules(GetCurrentProcess(), mods, sizeof mods, &bytes))
         for (DWORD i = 0; i < bytes / sizeof(HMODULE) && i < 512 && !hook; ++i) {
-            wchar_t name[64];
-            if (K32GetModuleBaseNameW(GetCurrentProcess(), mods[i], name, 64) && _wcsicmp(name, L"Hook.dll") == 0) hook = mods[i];
+            // (its name from its path: K32GetModuleBaseNameW walks the whole list again for every module)
+            wchar_t file[MAX_PATH];
+            const DWORD n = GetModuleFileNameW(mods[i], file, MAX_PATH);
+            const wchar_t *name = n && n < MAX_PATH ? std::wcsrchr(file, L'\\') : nullptr;
+            if (name && _wcsicmp(name + 1, L"Hook.dll") == 0) hook = mods[i];
         }
     if (!hook) return;
     windower_looked = true;
@@ -838,12 +856,14 @@ extern "C" int __cdecl xi12_look_command(const char *line) {
     const bool rays = state.find("\nstate_rt=maps\n") == std::string::npos;
     if (line && !std::strcmp(line, "defaults")) {   // every setting back to its start value (the panels' Reset to Defaults)
         next = base = start;
+        base_text.clear();
         next.stats_serial = current.stats_serial, next.helper_serial = current.helper_serial;
     } else if (!look_apply_command(next, line, rays)) return 0;
     else if (const unsigned p = !std::strncmp(line, "preset ", 7) ? look_preset_of(next) : 0; p >= 1 && p <= LookPresets) {
         const uint32_t sun = base.sun;   // (a preset's values, not the lighting's switch)
         look_preset(base, p);
         base.sun = sun;
+        base_text.clear();
     }
     if (!(next == current) || next.stats_serial != current.stats_serial || next.helper_serial != current.helper_serial) {
         current = next;

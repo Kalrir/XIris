@@ -4,11 +4,13 @@
 // From takes another character's look (look_from: not their DLSS, frame rate or other settings of this PC's own). Reset
 // All Settings puts every setting back to the start values (the renderer's "defaults"); a row's, a section's and a page's
 // reset their own (default_<key> in the values). The Diagnostics page also keeps lines of xiris.ini, pasted from
-// a reply to a report (start_lines_in). The headset's own settings are the renderer's (vr-settings.ini).
+// a reply to a report (start_lines_in). A zone's own settings (panel_zones.hpp) are in <name>.txt.zones beside the character's
+// and go over the normal ones while the character is in it. The headset's own settings are the renderer's (vr-settings.ini).
 #include "panel.hpp"
 #include "panel_i18n.hpp"
 #include "panel_keys.hpp"
 #include "panel_rows.hpp"
+#include "panel_zones.hpp"
 #include "report.hpp"
 #include "update_check.hpp"
 #include "../look_settings.hpp"
@@ -27,6 +29,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
+#include <set>
 #include <sstream>
 #include <unordered_map>
 #include <vector>
@@ -48,12 +51,24 @@ float scale_now = 0;
 LARGE_INTEGER ticks_per_second{}, last_tick{};
 
 bool open = false;
-int page = 0, page_drawn = -1;   // the page shown (pages()), and the one drawn last (another: scrolled to its top)
+constexpr int HOME = -1, ZONES = -2;
+int page = 0, page_drawn = -1;   // the page shown (pages(), HOME or ZONES), and the one drawn last (another: scrolled to its top)
 char query[96] = "";             // the search
 bool stale = true;               // the values moved: the rows are made again (shown)
 Values values, start_values;   // (start_values: a switch kept in xiris.ini, as it was set since the game started)
 ULONGLONG values_at = 0;
 Saved saved;
+// Zone settings. `values` is what the panel shows: the renderer's own values (`live`), or those another zone would have.
+Zones zones;
+Values live;
+int zone = -1;             // the zone the character is in (in_zone; -1: not known yet, 0: a place that is no zone)
+int looked = -1;           // the zone whose settings were last looked for
+int laid = -1;             // the zone whose settings (layers) are over the normal ones in the renderer (-1: none)
+Saved under;               // ... and the normal value of each setting they cover
+std::string preset_under;  // ... and the Quality Preset the normal settings make
+int editing = -1;          // the zone the panel changes (-1: the normal settings)
+std::set<std::pair<int, std::string>> levelled;   // a zone's settings put to their normal value on the normal pages: forgotten when the panel shuts
+bool zones_failed = false;
 bool applied = false, save_failed = false;
 ULONGLONG next_try = 0;
 std::string character, copy_from;   // (the character logged in, empty before)
@@ -118,7 +133,79 @@ std::string narrow(const std::wstring &w) {
 }
 
 bool send(const std::string &line) { return !line.empty() && xi12_look_command(line.c_str()) != 0; }
-bool read_values() {
+// A setting's normal value, whatever the zone here has for it.
+std::string normal(const std::string &key) {
+    if (key == "lighting") {
+        Values v = live;
+        for (const auto &[k, x] : under) v[k] = x;
+        return text(lighting(v));
+    }
+    if (const auto it = under.find(key); it != under.end()) return it->second;
+    const auto it = live.find(key);
+    return it == live.end() ? std::string() : it->second;
+}
+// What goes over the normal settings in a zone, in order: Caves & Indoors where it is indoors, then the zone's own.
+std::vector<int> layers(int z) { return z != CAVES && zone_indoors(z) ? std::vector<int>{ CAVES, z } : std::vector<int>{ z }; }
+bool among(int layer, int z) { const auto all = layers(z); return std::find(all.begin(), all.end(), layer) != all.end(); }
+ZoneSettings merged(int z) {   // ... in one
+    ZoneSettings all;
+    for (const int layer : layers(z))
+        if (const auto own = zones.find(layer); own != zones.end()) for (const auto &[k, x] : own->second) all[k] = x;
+    return all;
+}
+// The value a zone's own setting stands over, and goes back to: Caves & Indoors' where that has one, else the normal one.
+bool over_caves(const std::string &key, int z) {
+    const auto caves = zones.find(CAVES);
+    if (z == CAVES || !zone_indoors(z) || caves == zones.end()) return false;
+    const auto keys = covers(key);
+    return std::any_of(keys.begin(), keys.end(), [&](const std::string &k) { return caves->second.count(k) > 0; });
+}
+std::string base(const std::string &key, int z) {
+    if (z != CAVES && zone_indoors(z))
+        if (const auto caves = zones.find(CAVES); caves != zones.end()) if (const auto it = caves->second.find(key); it != caves->second.end()) return it->second;
+    return normal(key);
+}
+// Path tracing cannot run without upscaling: the renderer switches it on (look_apply_command), so it is on here too.
+void needs_upscaling(Values &v) {
+    if (num(v, "traced") != 0 && v.count("dlss") && num(v, "dlss") == 0 && (!v.count("state_rt") || v.at("state_rt") != "maps")) v["dlss"] = "2";
+}
+// What the panel shows: the normal settings with this zone's over them (the renderer's own values), or those of the zone
+// being edited. A zone's own setting has the value under it (base) as its default, so the reset marks lead back to that.
+void show_values() {
+    Values v = live;
+    if (const int z = editing >= 0 ? editing : laid; z >= 0) {
+        const ZoneSettings all = merged(z);
+        if (z != laid) {
+            for (const auto &[k, x] : under) v[k] = x;
+            for (const auto &[k, x] : zone_lines(all)) v[k] = x;
+            needs_upscaling(v);
+            v["dlss5_preset"] = text(dlss5_preset_of(v));
+        }
+        if (editing >= 0)
+            for (auto it = v.begin(); it != v.end();) it = it->first.compare(0, 8, "default_") ? std::next(it) : v.erase(it);
+        else {
+            v["preset"] = preset_under;
+            std::string list;   // (for a report)
+            for (const auto &[k, x] : all) list += (list.empty() ? "" : ", ") + k + "=" + x;
+            v["zone_settings"] = list;
+            if (const auto d = v.find("default_dlss"), u = under.find("dlss"); d != v.end() && u != under.end() && same(d->second, u->second)) v.erase(d);   // (path tracing's own Quality)
+        }
+        for (const int layer : editing >= 0 ? std::vector<int>{ z } : layers(z)) {
+            const auto own = zones.find(layer);
+            if (own == zones.end()) continue;
+            for (const auto &[k, x] : own->second) v["default_" + k] = base(k, layer);
+            const auto preset = covers("dlss5_preset");
+            if (std::any_of(preset.begin(), preset.end(), [&](const std::string &k) { return own->second.count(k); })) {
+                Values n;
+                for (const std::string &k : preset) n[k] = base(k, layer);
+                v["default_dlss5_preset"] = text(dlss5_preset_of(n));
+            }
+        }
+        v["lighting"] = text(lighting(v));
+    }
+    values = std::move(v), stale = true;
+}
+void read_live() {
     static std::vector<char> buffer(16384);
     const unsigned need = xi12_look_values(buffer.data(), unsigned(buffer.size()));
     if (need >= buffer.size()) { buffer.resize(need + 4096); xi12_look_values(buffer.data(), unsigned(buffer.size())); }
@@ -134,7 +221,11 @@ bool read_values() {
     v["panel_lang"] = text(panel_lang_setting());   // PC-wide: independent of character settings
     v["lighting"] = text(lighting(v));               // (the Lighting choice: the sun's, shadow maps' and path tracing's switches)
     for (const auto &[k, x] : start_values) v[k] = x;
-    values = std::move(v), stale = true;
+    live = std::move(v);
+}
+bool read_values() {
+    read_live();
+    show_values();
     values_at = GetTickCount64();
     return value("ready") == "1";
 }
@@ -205,6 +296,13 @@ void read_text(const std::string &lines, Saved &into) {
     if (format < 3) one_upscaling_mode(into, traced_dlss);
     if (format < 4) effect_groups(into);
     if (format < 5) volumetric_switch(into, shafts);
+    // DLSS 5's preset is kept as the values it sets (keep_dlss5_preset). Where a file has the preset itself, a dial saved
+    // beside it was sent after it, so that one stands.
+    if (const auto it = into.find("dlss5_preset"); it != into.end()) {
+        const auto sets = dlss5_preset_keys(std::atoi(it->second.c_str()));
+        into.erase(it);
+        for (const auto &[k, v] : sets) into.emplace(k, v);
+    }
 }
 bool read_into(const std::wstring &path, Saved &into) {
     FILE *f = _wfopen(path.c_str(), L"r");
@@ -239,6 +337,175 @@ void load_saved(const std::string &name) {
     if (!saved.empty()) write_saved();
 }
 
+std::wstring zones_path() { return character_file(character) + L".zones"; }
+void write_zones() {
+    if (character.empty()) return;
+    const std::wstring path = zones_path(), aside = path + L".tmp";
+    FILE *f = _wfopen(aside.c_str(), L"w");
+    zones_failed = !f;
+    if (!f) return;
+    fputs(zones_text(zones, SAVED_FORMAT).c_str(), f);
+    zones_failed = fclose(f) != 0 || !MoveFileExW(aside.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING);
+}
+void load_zones() {
+    zones.clear(), zones_failed = false;
+    FILE *f = _wfopen(zones_path().c_str(), L"r");
+    if (!f) return;
+    std::string body, head;
+    char b[4096];
+    for (size_t n; (n = fread(b, 1, sizeof b, f)) > 0;) body.append(b, n);
+    fclose(f);
+    for (const auto &[z, lines] : zones_parts(body, head)) {
+        Saved read;
+        read_text(head + lines, read);
+        ZoneSettings &own = zones[z];
+        for (const auto &[k, v] : read) if (zoned(k) && k != "dlss5_preset") own[k] = v;
+        if (const size_t at = ("\n" + lines).find("\nlighting="); at != std::string::npos)
+            if (const char mode = lines.c_str()[at + 9]; mode >= '0' && mode <= '3') own["lighting"] = mode;
+    }
+}
+// One setting in the renderer, where it is not so already (a DLSS mode sent again would make DLSS anew).
+void put(const std::string &key, const std::string &v) {
+    if (const auto it = live.find(key); it != live.end() && !same(it->second, v) && send(command(key, v))) it->second = v;
+}
+// The renderer brought to these values, with nothing sent that is so already: twice over, as one setting may move another.
+// All of it between two frames, so nothing of the way there is drawn.
+void move_to(const Values &to) {
+    for (int pass = 0; pass < 2; ++pass)
+        for (const auto &k : order()) {
+            if (k == "dlss5_preset" || (!zoned(k) && k != "sun" && k != "sun_maps" && k != "traced")) continue;
+            const auto want = to.find(k), now = std::as_const(live).find(k);
+            if (want != to.end() && now != live.end() && !same(want->second, now->second) && send(command(k, want->second))) read_live();
+        }
+}
+Values normal_values() {
+    Values v = live;
+    for (const auto &[k, x] : under) v[k] = x;
+    return v;
+}
+void lift() {   // the zone's settings taken off
+    if (laid < 0) return;
+    read_live();
+    move_to(normal_values());
+    under.clear(), laid = -1;
+    show_values();
+}
+void lay() {   // this zone's over the normal ones, in place of the last zone's
+    looked = zone;
+    const ZoneSettings own = merged(zone);
+    if (own.empty()) { lift(); return; }
+    read_live();
+    if (laid < 0) preset_under = live["preset"];
+    const Values usual = normal_values();
+    Values to = usual;
+    for (const auto &[k, v] : zone_lines(own)) to[k] = v;
+    needs_upscaling(to);
+    move_to(to);
+    laid = zone, under.clear();
+    for (const auto &k : order())
+        if (const auto a = usual.find(k), b = std::as_const(to).find(k); a != usual.end() && (own.count(k) || !same(a->second, b->second))) under[k] = a->second;
+    read_values();
+}
+// The renderer is about to go back to its start values: nothing of the zone's is in it then (looked for again).
+void unlaid() { under.clear(), laid = looked = -1; }
+// Whose value a change to this setting is (-1: the normal settings'): the zone's being edited; else the one here's, or
+// Caves & Indoors', whichever has a value of its own for it, the zone first.
+bool has_own(const ZoneSettings &own, const std::string &key) {
+    const auto keys = covers(key);
+    return std::any_of(keys.begin(), keys.end(), [&](const std::string &k) { return own.count(k) > 0; });
+}
+int owner(const std::string &key) {
+    if (!zoned(key)) return -1;
+    if (editing >= 0) return editing;
+    int by = -1;
+    if (laid >= 0) for (const int layer : layers(laid)) if (const auto own = zones.find(layer); own != zones.end() && has_own(own->second, key)) by = layer;
+    return by;
+}
+bool owned(const std::string &key) {   // it has a value of its own, in the zone the panel shows
+    const auto own = zones.find(owner(key));
+    return own != zones.end() && has_own(own->second, key);
+}
+using Lines = std::vector<std::pair<std::string, std::string>>;
+// `keep` false: a slider still being dragged. One put back to the value under it (base) is no longer the zone's own. On the normal
+// pages only once the panel shuts: until then the next change is still the zone's, not one to the normal settings.
+void set_zone(int z, const Lines &lines, bool keep) {
+    ZoneSettings &own = zones[z];
+    const bool here_now = zone >= 0 && zone == looked && among(z, zone);
+    for (const auto &[k, v] : lines) {
+        own[k] = v;
+        if (here_now && !keep && (z == zone || !zones.count(zone) || !zones[zone].count(k))) {   // (seen, unless the zone here has its own over it)
+            if (laid < 0) laid = zone, preset_under = live["preset"];
+            if (const auto it = live.find(k); it != live.end()) under.emplace(k, it->second);
+            put(k, v);
+        }
+        if (!keep || !same(v, base(k, z))) continue;
+        if (editing >= 0) own.erase(k);
+        else if (open) levelled.emplace(z, k);
+    }
+    if (here_now && keep) lay();
+    show_values();
+    if (keep) write_zones();
+}
+void forget_in_zone(int z, const std::vector<std::string> &keys) {   // those follow the normal settings again
+    const auto own = zones.find(z);
+    if (own == zones.end()) return;
+    bool any = false;
+    for (const std::string &key : keys) for (const std::string &k : covers(key)) any |= own->second.erase(k) > 0;
+    if (!any) return;
+    if (laid >= 0 && among(z, laid)) lay();
+    show_values();
+    write_zones();
+}
+void forget_levelled() {
+    const auto all = std::move(levelled);
+    levelled.clear();
+    for (const auto &[z, k] : all)
+        if (const auto own = zones.find(z); own != zones.end() && own->second.count(k) && same(own->second[k], base(k, z))) forget_in_zone(z, { k });
+}
+void change_zones() {   // a zone added, removed or copied over
+    if (zone >= 0 && looked == zone) lay();
+    show_values();
+    write_zones();
+}
+void tell(const std::string &title, const std::string &text);
+std::string say(const char *fmt, ...);
+bool pinned();
+std::string editing_says() {
+    if (editing == CAVES) return tr("These are used in every cave and indoor zone unless the zone has its own. Everything else follows your normal settings.");
+    if (editing != zone) return tr("You are not there now, so you will not see changes until you are.");
+    if (zone_indoors(zone)) return tr("Only the settings you change here are used here. Everything else follows Caves & Indoors, then your normal settings.");
+    return tr("Only the settings you change here are used in this zone. Everything else follows your normal settings.");
+}
+void edit_zone(int z) {   // (-1: the normal settings again)
+    forget_levelled();
+    editing = z, query[0] = 0;
+    for (const char *none : { "preferences", "checks", "vr" }) if (z >= 0 && page == page_of(none)) page = HOME;
+    if (z >= 0 && (page == ZONES || (page == HOME && !pinned()))) page = page_of("light");
+    if (z >= 0) tell(say(tr("Editing: %s"), zone_title(z).c_str()), editing_says());
+    show_values();
+}
+// While it stands, the normal settings alone are in the renderer: for a normal setting that moves ones the zone covers
+// (a preset; the lighting, and the upscaling path tracing needs). The zone's go over them again after.
+struct Normally {
+    static inline int depth = 0;
+    bool on;
+    explicit Normally(const std::string &key) {
+        if (depth || laid < 0) { on = false; return; }
+        const ZoneSettings own = merged(laid);
+        on = (key == "preset" ||
+            ((own.count("lighting") || own.count("dlss")) && (key == "lighting" || key == "sun" || key == "sun_maps" || key == "traced" || key == "dlss")));
+        if (on) ++depth, lift();
+    }
+    ~Normally() { if (on) --depth, lay(); }
+};
+
+// DLSS 5's preset remembered as the values it sets, as a zone keeps it: a dial saved before the pick does not come back over
+// it at the next login, nor the preset over a dial put back later. Two presets leave Keep XIris's Lighting as it was saved.
+void keep_dlss5_preset(const std::string &v) {
+    saved.erase("dlss5_preset");
+    for (const auto &[k, x] : dlss5_preset_keys(std::atoi(v.c_str()))) saved[k] = x;
+    write_saved();
+}
 // A change: sent at once; remembered unless it is a check or a slider still being dragged (remembered when let go).
 bool change_ini(const std::vector<std::pair<std::string, std::string>> &lines);
 void set(const std::string &key, const std::string &v, bool keep = true) {
@@ -255,43 +522,83 @@ void set(const std::string &key, const std::string &v, bool keep = true) {
         values_at = 0;   // (read again at once)
         return;
     }
-    if (local(key)) { values[key] = saved[key] = v; write_saved(); return; }
+    if (local(key)) { live[key] = values[key] = saved[key] = v; write_saved(); return; }
+    if (const int z = owner(key); z >= 0) { set_zone(z, key == "dlss5_preset" ? dlss5_preset_keys(std::atoi(v.c_str())) : Lines{ { key, v } }, keep); return; }
     if (const auto *lines = headset_actions(key)) { for (const auto &line : *lines) send("headset " + line); return; }
     if (headset(key)) {   // the headset's own: the renderer keeps them (its 'save')
-        if (send("headset " + headset_line(key, v))) values[key] = v;
+        if (send("headset " + headset_line(key, v))) live[key] = values[key] = v;
         if (keep) send("headset save");
         return;
     }
+    const Normally over(key);
     // The Lighting choice: the sun's, shadow maps' and path tracing's switches, each saved as itself.
     if (key == "lighting") {
-        for (const auto &[k, x] : lighting_keys(int(std::strtod(v.c_str(), nullptr)))) set(k, x, keep);
-        values[key] = text(lighting(values));
+        for (const auto &[k, x] : lighting_keys(int(std::strtod(v.c_str(), nullptr)))) {
+            set(k, x, false);
+            if (keep && remembered(k)) saved[k] = x;
+        }
+        if (keep) write_saved();   // (once for them all)
+        live[key] = values[key] = text(lighting(values));
+        values_at = 0;
         return;
     }
     // A preset of Off (an older word for it) is the Lighting choice's Off: the preset saved before stays.
     if (key == "preset" && std::strtod(v.c_str(), nullptr) == native::LookPresetOff) { set("lighting", "0", keep); return; }
-    if (send(command(key, v))) values[key] = v;
-    if (key == "preset") after_preset(saved, values);
+    if (send(command(key, v))) live[key] = values[key] = v;
+    if (key == "preset") after_preset(saved, values), values_at = 0;
+    if (key == "dlss5_preset") {
+        values_at = 0;   // (it moves the dials: read again at once)
+        if (keep) keep_dlss5_preset(v);
+        return;
+    }
     if (keep && remembered(key)) { saved[key] = v; write_saved(); }
 }
 void remember(const std::string &key) {
     if (headset(key)) { send("headset save"); return; }
+    if (const int z = owner(key); z >= 0) { if (key != "dlss5_preset") set_zone(z, { { key, value(key) } }, true); return; }
+    if (key == "dlss5_preset") { keep_dlss5_preset(value(key)); return; }
     if (remembered(key) && values.count(key)) { saved[key] = values[key]; write_saved(); }
 }
 // A pick in a list or of a mode: sent when it changes the value; the value in use is only remembered (sending a DLSS mode
 // again would make DLSS anew). A preset is set either way: Off in use is the sun's switch, not a preset to remember.
-void pick(const std::string &key, double v) { if (num(values, key) != v || key == "preset") set(key, text(v)); else remember(key); }
+void pick(const std::string &key, double v) {
+    if (key == "fps_background") {
+        if (const int z = owner(key); z >= 0) { set_zone(z, background_keys(int(v)), true); return; }
+        // Even when one limit already matches, remember both together so a new global default cannot split the pair.
+        for (const auto &[k, x] : background_keys(int(v))) {
+            if (value(k) != x) set(k, x, false);
+            saved[k] = x;
+        }
+        write_saved();
+    } else if (num(values, key) != v || key == "preset") set(key, text(v));
+    else remember(key);
+}
+void reset(const std::vector<std::string> &keys);
 // One setting back to its start value, and no longer saved; the headset's own are left as they are.
 void to_default(const std::string &key) {
+    if (const int z = owner(key); z >= 0) { forget_in_zone(z, { key }); return; }
+    if (key == "fps_background") { reset({ key, "render_background" }); return; }
+    if (key == "dlss5_preset") {   // (the values the start preset sets, none saved; all it covers where xiris.ini starts them as no preset)
+        std::vector<std::string> keys;
+        const auto start = values.find("default_" + key);
+        if (start != values.end()) for (const auto &line : dlss5_preset_keys(std::atoi(start->second.c_str()))) keys.push_back(line.first);
+        reset(keys.empty() ? covers(key) : keys);
+        return;
+    }
     if (key == "panel_lang") { set("panel_lang", "0"); return; }
     if (headset(key) || headset_actions(key)) return;
     auto d = values.find("default_" + key);
     const std::string start = local(key) ? local_start(key) : d == values.end() ? std::string() : d->second;
-    if (!start.empty() && start != value(key)) set(key, start);
+    // (Written once, below, where the key is saved no longer; the lighting and the preset have only set's own write.)
+    if (!start.empty() && start != value(key)) {
+        if (local(key)) live[key] = values[key] = start, stale = true;
+        else set(key, start, key == "lighting" || key == "preset");
+    }
     if (key != "preset" && saved.erase(key)) write_saved();   // (the saved preset stays under Off, as when Off is picked)
 }
 // Several settings back (a section's, a page's), the file written once.
 void reset(const std::vector<std::string> &keys) {
+    if (editing >= 0) { forget_in_zone(editing, keys); return; }
     for (const auto &[k, v] : defaults_of(keys, values)) if (!local(k)) set(k, v, false);
     bool forgot = false;
     for (const std::string &k : keys) {
@@ -300,11 +607,12 @@ void reset(const std::vector<std::string> &keys) {
     }
     if (forgot) write_saved();
 }
-void reset_all() {
+void reset_all() {   // (the zones keep theirs: the Zones page removes them)
+    unlaid();
     send("defaults");
     saved.clear();
     write_saved();
-    values_at = 0;   // (read again at once)
+    lay();
 }
 // Home is separate from the look. A section can have both a whole-section pin
 // and individual favourites that survive removing the whole-section pin.
@@ -317,6 +625,7 @@ struct Favourite {
     }
 };
 std::vector<Favourite> home;
+bool pinned() { return !home.empty(); }
 std::string dragging;
 bool home_failed = false;
 std::wstring home_path() { return character_file(character) + L".home"; }
@@ -372,9 +681,12 @@ void apply_pin() {
 // changed before login, or by the character before, is not theirs.
 void set_character(const std::string &name) {
     if (name == character) return;
+    unlaid();
     send("defaults"), values_at = 0;
     character = name, copy_from.clear(), others_at = 0;
     load_saved(name);
+    editing = -1, levelled.clear();
+    load_zones();
     load_home();
     applied = false, next_try = 0;
     static bool told = false;   // (by now the launcher has loaded its plugins)
@@ -391,10 +703,13 @@ void apply_saved(ULONGLONG now) {
     if (applied || character.empty() || now < next_try) return;
     next_try = now + 500;
     if (!read_values()) return;
+    lift(), looked = -1;   // (the zone's go over them after)
     for (const auto &k : order()) {
         auto it = saved.find(k);
         if (it == saved.end() || local(k)) continue;
-        if (auto v = values.find(k); v != values.end() && same(v->second, it->second)) continue;
+        // The quality preset is sent even where its values are the start's (Medium): it also switches the lighting on, which
+        // the start values leave off. A saved Off comes after it.
+        if (auto v = live.find(k); k != "preset" && v != live.end() && same(v->second, it->second)) continue;
         if (send(command(k, it->second))) read_values();   // (a preset moves others)
     }
     applied = true;
@@ -419,6 +734,7 @@ const std::vector<std::string> &others(ULONGLONG now) {
 void use_settings(Saved s) {
     saved = std::move(s);
     write_saved();
+    unlaid();
     send("defaults");
     applied = false, next_try = 0, values_at = 0;
 }
@@ -454,17 +770,42 @@ void import_from(const std::wstring &from) {
 }
 
 // A setting from the chat: "on" and "off" (or "graphics on|off") switch XIris Graphics, "cel on|off" Cel Shading, "hdr on|off" HDR, "pt
-// on|off" Path Tracing (on: the Lighting choice's; off: back to ray tracing), "preset off|low|medium|high|ultra" the Quality
-// Preset (off: the Lighting choice's Off). Set as its row in the panel sets it, so it is kept for the character. False for
+// on|off" Path Tracing (on: the Lighting choice's; off: back to ray tracing), "ambient on|off" Ambient Light ("ambient" alone
+// flips it, for a key bind), "preset off|low|medium|high|ultra" the Quality Preset (off: the Lighting choice's Off). Set as its row in the panel sets it, so it is kept for the character. False for
 // any other words.
 bool chat_setting(const std::string &words) {
+    // Bare "fps" still toggles the counter. Consume malformed subcommands too,
+    // so a typo broadcast to several clients cannot open all their panels.
+    if (words.compare(0, 4, "fps ") == 0 || words.compare(0, 4, "fps\t") == 0) {
+        std::istringstream in(words.substr(4));
+        std::string token, extra;
+        in >> token;
+        const char *key = "fps_limit";
+        uint32_t lowest = 20, rate = 0;
+        if (token == "background") { key = "fps_background"; lowest = 5; }
+        else if (token == "render") { key = "render_fps"; lowest = 5; }
+        else if (token == "renderbg") { key = "render_background"; lowest = 1; }
+        if (lowest != 20) in >> token;
+        if (!(in >> extra) && native::look_parse_fps(token.c_str(), lowest, rate))
+            set(key, std::to_string(rate));
+        else
+            xi12::log("native: panel: invalid fps setting (fps, fps background, fps render or fps renderbg)");
+        return true;
+    }
     char a[16]{}, b[16]{}, extra[2]{};
     const int n = std::sscanf(words.c_str(), "%15s %15s %1s", a, b, extra);
     const std::string name = n == 2 ? a : n == 1 ? "graphics" : "", word = n == 2 ? b : a;
-    static const std::unordered_map<std::string, std::string> switches = { { "graphics", "look" }, { "cel", "cel" }, { "pt", "traced" }, { "hdr", "hdr" } };
+    static const std::unordered_map<std::string, std::string> switches = { { "graphics", "look" }, { "cel", "cel" }, { "pt", "traced" }, { "hdr", "hdr" },
+        { "ambient", "ambient" } };
     if (const auto s = switches.find(name); s != switches.end() && (word == "on" || word == "off")) {
         if (name == "pt" && word == "on") set("lighting", "3");
+        else if (name == "pt" && owned("lighting")) { if (lighting(values) == 3) set("lighting", "2"); }   // (the zone's: one choice)
         else set(s->second, word == "on" ? "1" : "0");
+        return true;
+    }
+    if (n == 1 && word == "ambient") {   // (what the renderer has now, the panel open or not)
+        read_values();
+        set("ambient", value("ambient") == "1" ? "0" : "1");
         return true;
     }
     static const std::vector<std::string> presets = { "low", "medium", "high", "ultra", "off" };   // (the row's values from 1)
@@ -475,7 +816,13 @@ bool chat_setting(const std::string &words) {
 }
 
 void run(const std::string &words) {
-    if (chat_setting(words)) return;
+    // (a setting typed in the chat is for where the character is, not for the zone being edited)
+    const int edited = editing;
+    if (edited >= 0) editing = -1, show_values();
+    const bool chat = chat_setting(words);
+    const bool pages = !chat && (words == "home" || words == "lang" || words == "zones" || !words.compare(0, 5, "find ") || page_of(words) >= 0);
+    if (edited >= 0 && !pages) editing = edited, show_values();
+    if (chat) return;
     if (words.empty() || words == "hide") {   // ("hide": shut, for /xirisvr hide)
         open = words.empty() && !open;
         if (open) values_at = 0;
@@ -483,7 +830,9 @@ void run(const std::string &words) {
         auto it = saved.find("show_fps");
         set("show_fps", it != saved.end() && it->second == "1" ? "0" : "1");
     } else if (words == "home") {
-        open = true, page = -1, query[0] = 0, values_at = 0;
+        open = true, page = HOME, query[0] = 0, values_at = 0;
+    } else if (words == "zones") {
+        open = true, page = ZONES, query[0] = 0, values_at = 0;
     } else if (words == "lang") {
         open = true, page = page_of("preferences"), query[0] = 0, values_at = 0;
     } else if (!words.compare(0, 5, "find ")) {
@@ -616,6 +965,7 @@ void unfollow_game_mouse() {
 }
 
 std::wstring windows_fonts_dir() {
+    if (!fonts_folder.empty()) return fonts_folder;
     wchar_t fonts[MAX_PATH]{};
     const UINT n = GetWindowsDirectoryW(fonts, MAX_PATH);
     return std::wstring(fonts, n < MAX_PATH ? n : 0) + L"\\Fonts\\";
@@ -628,28 +978,35 @@ ImFont *load_base_font() {
                     : nullptr;
     return f ? f : io.Fonts->AddFontDefault();
 }
-ImFont *load_cjk_font(std::initializer_list<const wchar_t *> cjk_fonts) {
+ImFont *load_cjk_font(std::initializer_list<const wchar_t *> cjk_fonts) {   // (null: none of them is here)
     ImGuiIO &io = ImGui::GetIO();
-    ImFont *f = load_base_font();
+    ImFont *f = nullptr;
     const std::wstring dir = windows_fonts_dir();
     ImFontConfig merge{};
     merge.MergeMode = true;
     for (const wchar_t *name : cjk_fonts) {
         const std::wstring path = dir + name;
-        if (GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES &&
-            io.Fonts->AddFontFromFileTTF(narrow(path).c_str(), 16.0f, &merge) != nullptr)
-            break;
+        if (GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES) continue;
+        if (!f) f = load_base_font();
+        if (io.Fonts->AddFontFromFileTTF(narrow(path).c_str(), 16.0f, &merge) != nullptr) return f;
     }
-    return f;
+    return nullptr;
+}
+// A language no font here can draw would be a panel of empty boxes, its Language row too: English instead.
+void no_font_for(const char *name, Lang lang) {
+    xi12::log("native: panel: none of Windows' fonts for %s is on this PC: the panel is in English", name);
+    lang_unreadable(lang);
 }
 void select_locale_font() {
     ImGuiIO &io = ImGui::GetIO();
     const Lang lang = active_lang();
     if (lang == Lang::ZhCN) {
-        if (!font_zh) font_zh = load_cjk_font({L"msyh.ttc", L"simhei.ttf", L"Deng.ttf"});
+        if (!font_zh) font_zh = load_cjk_font({L"msyh.ttc", L"simhei.ttf", L"Deng.ttf", L"msyh.ttf", L"simsun.ttc"});
+        if (!font_zh) no_font_for("Chinese", lang);
         io.FontDefault = font_zh ? font_zh : font_en;
     } else if (lang == Lang::Ja) {
-        if (!font_ja) font_ja = load_cjk_font({L"YuGothM.ttc", L"YuGothR.ttc", L"meiryo.ttc", L"msgothic.ttc", L"msyh.ttc"});
+        if (!font_ja) font_ja = load_cjk_font({L"YuGothM.ttc", L"YuGothR.ttc", L"meiryo.ttc", L"msgothic.ttc", L"msyh.ttc", L"msyh.ttf", L"simsun.ttc"});
+        if (!font_ja) no_font_for("Japanese", lang);
         io.FontDefault = font_ja ? font_ja : font_en;
     } else {
         io.FontDefault = font_en;
@@ -725,9 +1082,13 @@ void mouse_in(unsigned width, unsigned height) {
     ImGuiIO &io = ImGui::GetIO();
     POINT at{};
     RECT client{};
+    // A drag that began on the panel goes on outside the game's window, at the pointer's real place: with none, a slider
+    // went to its lowest value and a dragged corner shrank the panel to its smallest.
+    bool dragging = false;
+    for (int b = 0; b < 3; ++b) dragging |= io.MouseDown[b] && io.MouseDownOwned[b];
     // (over the game's window even while it is behind another: the click that brings it forward is the panel's too)
-    if (GetCursorPos(&at) && WindowFromPoint(at) == window && ScreenToClient(window, &at) && GetClientRect(window, &client) &&
-        client.right > 0 && client.bottom > 0 && PtInRect(&client, at))
+    if (GetCursorPos(&at) && (dragging || WindowFromPoint(at) == window) && ScreenToClient(window, &at) && GetClientRect(window, &client) &&
+        client.right > 0 && client.bottom > 0 && (dragging || PtInRect(&client, at)))
         io.AddMousePosEvent(at.x * float(width) / client.right, at.y * float(height) / client.bottom);   // (the interface's pixels)
     else
         io.AddMousePosEvent(-FLT_MAX, -FLT_MAX);
@@ -736,13 +1097,18 @@ void mouse_in(unsigned width, unsigned height) {
     // Under Windower its add-on keeps clicks on the panel from the game, and so from the game's message loop here too
     // (Windower sees them first): the buttons are read as they are instead, a press and release between two frames included.
     const bool read_buttons = !mouse_file.empty();
+    bool told[3] = {};
     for (const Event &e : now) {
         if (e.button < 0) io.AddMouseWheelEvent(0, e.wheel);
-        else if (!read_buttons) io.AddMouseButtonEvent(e.button, e.down);
+        else if (!read_buttons) io.AddMouseButtonEvent(e.button, e.down), told[e.button] = true;
     }
+    const bool swapped = GetSystemMetrics(SM_SWAPBUTTON) != 0;   // (the keys are the physical buttons)
+    const int keys[3] = {swapped ? VK_RBUTTON : VK_LBUTTON, swapped ? VK_LBUTTON : VK_RBUTTON, VK_MBUTTON};
+    // A button let go over another window: its release went there, and the panel would go on dragging until the next click.
+    if (!read_buttons)
+        for (int b = 0; b < 3; ++b)
+            if (io.MouseDown[b] && !told[b] && !(GetAsyncKeyState(keys[b]) & 0x8000)) io.AddMouseButtonEvent(b, false);
     if (read_buttons) {
-        const bool swapped = GetSystemMetrics(SM_SWAPBUTTON) != 0;   // (the keys are the physical buttons)
-        const int keys[3] = {swapped ? VK_RBUTTON : VK_LBUTTON, swapped ? VK_LBUTTON : VK_RBUTTON, VK_MBUTTON};
         for (int b = 0; b < 3; ++b) {
             const SHORT state = GetAsyncKeyState(keys[b]);
             if ((state & 1) && !(state & 0x8000)) io.AddMouseButtonEvent(b, true);
@@ -769,14 +1135,32 @@ std::string shown(const Row &r, const std::string &v) {
     case Kind::Modes: return n == 1 && !r.dlaa.empty() ? r.dlaa : n >= 0 && n <= 4 ? tr(DLSS_NAMES[int(n)]) : v;
     case Kind::Choice:
         for (const Item &it : r.items) if (it.value == n) return it.label;
-        return v;
+        return r.none.empty() ? v : r.none;
     default: return v;
     }
 }
 // A setting's start value as its row shows it.
 std::string start_shown(const Row &r) {
+    if (r.key == "fps_background") {
+        const int choice = background_choice(values, true);
+        return choice < 0 ? r.none : shown(r, text(choice));
+    }
     return shown(r, local(r.key) ? local_start(r.key) : r.key == "panel_lang" ? "0" : value("default_" + r.key));
 }
+std::string say(const char *fmt, ...) {
+    char s[1024];
+    va_list args;
+    va_start(args, fmt);
+    vsnprintf(s, sizeof s, fmt, args);
+    va_end(args);
+    return s;
+}
+std::string named(int z) { const char *name = zone_name(z); return name ? name : zone_title(z); }
+std::string zone_note(const Row &r) {
+    const int z = owner(r.key);
+    return say(over_caves(r.key, z) ? tr("Set for %s. The Caves & Indoors setting: %s") : tr("Set for %s. Your normal setting: %s"), named(z).c_str(), start_shown(r).c_str());
+}
+bool here_in(int z) { return zone >= 0 && among(z, zone); }
 // What the renderer says the game itself lacks, in the panel's language: whole, or around the program's name.
 std::string notice_said(const std::string &s) {
     const std::string fmt = "The game is limited to 2 GB of address space: %s is not Large Address Aware. This can cause zones to fail to load. See the XIris README for instructions to enable 4 GB support.";
@@ -795,13 +1179,16 @@ void ask(const char *fmt, ...) {
     ImGui::PopTextWrapPos();
     va_end(args);
 }
+// The zones' own colour: the names and reset marks of a zone's settings, the zone in the top line, and on the Zones page
+// the cards in use where the character is.
+constexpr ImU32 MINT = IM_COL32(0x7C, 0xE6, 0xC3, 0xFF);
 // The reset mark: a small circling arrow. True when pressed.
 bool reset_mark(const std::string &key) {
     const float size = ImGui::GetTextLineHeight(), height = ImGui::GetFrameHeight();
     const ImVec2 at = ImGui::GetCursorScreenPos();
     const bool hit = ImGui::InvisibleButton(("##reset_" + key).c_str(), ImVec2(size, height));
     ImDrawList *draw = ImGui::GetWindowDrawList();
-    const ImU32 colour = ImGui::GetColorU32(ImGui::IsItemHovered() ? ImGuiCol_Text : ImGuiCol_SliderGrab);
+    const ImU32 colour = ImGui::IsItemHovered() ? ImGui::GetColorU32(ImGuiCol_Text) : owned(key) ? ImGui::GetColorU32(MINT) : ImGui::GetColorU32(ImGuiCol_SliderGrab);
     const ImVec2 mid(at.x + size * 0.5f, at.y + height * 0.5f);
     const float pi = 3.14159265f, radius = size * 0.3f, from = -pi * 0.5f + 0.7f, line = (std::max)(1.0f, size * 0.09f);
     draw->PathArcTo(mid, radius, from, from + pi * 1.6f, 16);
@@ -835,17 +1222,25 @@ const Shown &pages_now() {   // (once a frame, before any row is drawn: a row dr
     if (!stale && s.lang == lang_generation() && s.font == ImGui::GetFontSize()) return s;
     if (s.lang != lang_generation()) strip_title.clear(), strip_text.clear();
     stale = false, s.lang = lang_generation(), s.font = ImGui::GetFontSize();
-    s.all = all_rows(values);
-    s.use.clear(), s.list = 0;
+    s.all = all_rows(values), s.list = 0;
     const auto width = [](const std::string &t) { return ImGui::CalcTextSize(t.c_str()).x; };
     for (auto &rows : s.all) {
-        for (Row &r : rows) {
+        for (Row &r : rows) {   // (of every row, a zone's or not: the columns stay where they are)
             s.list = (std::max)(s.list, width(r.none));
             for (const Item &it : r.items) s.list = (std::max)(s.list, width(it.label));
             if (r.kind == Kind::Slider) r.number_width = (std::max)(width(shown(r, text(r.lo / r.scale))), width(shown(r, text(r.hi / r.scale))));
         }
-        s.use.push_back(usable(rows));
+        if (editing >= 0) rows = zone_rows(rows, here_in(editing));
+        for (Row &r : rows) {
+            r.zone = !r.key.empty() && owned(r.key);
+            // (a zone's own upscaling mode goes back to the normal one, and under a zone's path tracing the normal one can still be Off)
+            if (r.key == "dlss" && (r.zone || std::strtod(normal("traced").c_str(), nullptr) == 0)) r.reset = changed(values, r.key);
+            if (editing < 0)   // (a reset of several is the normal settings')
+                r.resets.erase(std::remove_if(r.resets.begin(), r.resets.end(), [](const std::string &k) { return owned(k); }), r.resets.end());
+        }
     }
+    s.use.clear();
+    for (const auto &rows : s.all) s.use.push_back(usable(rows));
     s.list += 2 * ImGui::GetStyle().FramePadding.x + ImGui::GetFrameHeight();
     return s;
 }
@@ -874,23 +1269,27 @@ size_t trial_at(const Row &r) {   // where the label's bracket begins (the full-
     const size_t round = r.label.rfind('('), wide = r.label.rfind("\xEF\xBC\x88");
     return round == std::string::npos ? wide : wide == std::string::npos ? round : (std::max)(round, wide);
 }
+// A setting the zone here (or the one edited) has a value of its own for has its name in the accent colour: nothing moves.
 float name_cut(const Row &r, float from, float to, float y, ImGuiCol colour = ImGuiCol_Text) {   // returns where it ends
     const size_t at = trial_at(r);
-    std::string name = r.label.substr(0, at), tag;
+    std::string name = r.label.substr(0, at);
+    std::string tag;
     if (at != std::string::npos) {
         const size_t open = r.label[at] == '(' ? 1 : 3;
         tag = r.label.substr(at + open, r.label.size() - at - 2 * open);
         while (!name.empty() && name.back() == ' ') name.pop_back();
     }
-    const float pad = 6 * scale_now, tag_wide = tag.empty() ? 0 : ImGui::CalcTextSize(tag.c_str()).x + 2 * pad, room = to - (tag.empty() ? 0 : tag_wide + pad);
-    text_cut(name, from, room, y, colour);
+    const float pad = 6 * scale_now, wide = tag.empty() ? 0 : ImGui::CalcTextSize(tag.c_str()).x + 2 * pad, room = to - (wide ? wide + pad : 0);
+    ImGui::PushStyleColor(ImGuiCol_Text, r.zone ? MINT : ImGui::ColorConvertFloat4ToU32(ImGui::GetStyleColorVec4(colour)));
+    text_cut(name, from, room, y);
+    ImGui::PopStyleColor();
     const float end = (std::min)(from + ImGui::CalcTextSize(name.c_str()).x, room);
-    if (tag.empty()) return end;
-    const float left = end + pad, top = y + ImGui::GetStyle().FramePadding.y;
+    if (!wide) return end;
     ImDrawList *d = ImGui::GetWindowDrawList();
-    d->AddRectFilled(ImVec2(left, top - scale_now), ImVec2(left + tag_wide, top + ImGui::GetTextLineHeight() + scale_now), ImGui::GetColorU32(AMBER), 4 * scale_now);
+    const float left = end + pad, top = y + ImGui::GetStyle().FramePadding.y;
+    d->AddRectFilled(ImVec2(left, top - scale_now), ImVec2(left + wide, top + ImGui::GetTextLineHeight() + scale_now), ImGui::GetColorU32(AMBER), 4 * scale_now);
     d->AddText(ImVec2(left + pad, top), ImGui::GetColorU32(IM_COL32(0x20, 0x18, 0x06, 0xFF)), tag.c_str());
-    return left + tag_wide;
+    return left + wide;
 }
 // The cursor put at a place and left there (ImGui wants an item after it, or the window would not grow to it).
 void go_to(const ImVec2 &at) {
@@ -963,7 +1362,7 @@ float reset_width(const char *label) { return ImGui::CalcTextSize(label).x + 2 *
 bool reset_button(const char *label, const std::string &id, float to, float y, const std::string &what) {
     ImGui::SetCursorScreenPos(ImVec2(to - reset_width(label), y));
     ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0, 0, 0, 0));
-    ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_SliderGrab));
+    ImGui::PushStyleColor(ImGuiCol_Text, editing >= 0 ? MINT : ImGui::ColorConvertFloat4ToU32(ImGui::GetStyleColorVec4(ImGuiCol_SliderGrab)));   // (while a zone is edited they are its own)
     const bool hit = ImGui::Button((std::string(label) + "##" + id).c_str());
     ImGui::PopStyleColor(2);
     tell_item(label, what.c_str());
@@ -1018,7 +1417,7 @@ void row(const Row &r, const std::vector<Row> &page_rows, int where = -1, bool a
     const float edge = at.x + wide - mark - style.ItemInnerSpacing.x;   // where the controls end
     ImVec2 next(at.x, at.y + high + style.ItemSpacing.y);
     const float space = ImGui::GetTextLineHeight() * 1.2f;
-    const double current = num(values, r.key);
+    const double current = r.key == "fps_background" ? background_choice(values) : num(values, r.key);
     if (title) {
         const std::string changes = put_back(page_rows, r.resets);
         const float to = edge - (r.head ? high * 1.6f + style.ItemSpacing.x : 0);
@@ -1028,12 +1427,17 @@ void row(const Row &r, const std::vector<Row> &page_rows, int where = -1, bool a
             ImGui::SetNextItemAllowOverlap();
             if (held) ImGui::SetCursorScreenPos(ImVec2(to, at.y));
             if (ImGui::InvisibleButton(r.label.c_str(), ImVec2(edge - (held ? to : at.x), high))) set(r.key, current != 0 ? "0" : "1");
-            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) tell(r.label, r.off ? r.needs : r.help);
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) tell(r.label, r.off ? r.needs : r.zone ? r.help + "\n" + zone_note(r) : r.help);
             draw_switch(current != 0, ImGui::IsItemHovered());
             ImGui::EndDisabled();
         }
         pin(r, end, at.y, true, ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem));
         if (!changes.empty() && reset_button(tr("Reset Group"), "group_" + r.label, to, at.y, changes)) reset(r.resets);
+        if (r.head && r.zone && r.reset && !r.off && editing < 0) {   // (Reset Group leaves what a zone has: its own way back)
+            ImGui::SetCursorScreenPos(ImVec2(at.x + wide - mark, at.y));
+            if (reset_mark(r.key)) to_default(r.key);
+            tell_item(r.label.c_str(), (r.help + "\n" + zone_note(r)).c_str());
+        }
         if (alone && r.note.empty()) { go_to(ImVec2(at.x, at.y + high)); return; }   // (no space under it: centred in its card)
         go_to(next);
         rule();
@@ -1063,14 +1467,14 @@ void row(const Row &r, const std::vector<Row> &page_rows, int where = -1, bool a
     const bool hot = ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) && ImGui::IsMouseHoveringRect(at, ImVec2(at.x + wide, at.y + row_height));
     if (hot) {
         ImGui::GetWindowDrawList()->AddRectFilled(ImVec2(at.x - 4 * scale_now, at.y), ImVec2(at.x + wide, at.y + row_height), ImGui::GetColorU32(ImGuiCol_Text, 0.05f), style.FrameRounding);
-        tell(r.label, (r.off ? r.needs + "\n" : std::string()) + r.help);
+        tell(r.label, (r.off ? r.needs + "\n" : std::string()) + r.help + (r.zone ? "\n" + zone_note(r) : std::string()));
         if (ImGui::IsMouseClicked(ImGuiMouseButton_Right) && r.reset) to_default(r.key);
     }
     ImGui::BeginDisabled(r.off);
     float name_end;
     if (wrap) {
         const ImVec2 pos(at.x + in, at.y + style.FramePadding.y);
-        ImGui::GetWindowDrawList()->AddText(nullptr, 0, pos, ImGui::GetColorU32(ImGuiCol_Text), r.label.c_str(), nullptr, label_width);
+        ImGui::GetWindowDrawList()->AddText(nullptr, 0, pos, r.zone ? ImGui::GetColorU32(MINT) : ImGui::GetColorU32(ImGuiCol_Text), r.label.c_str(), nullptr, label_width);
         name_end = pos.x + label_width;
     } else name_end = name_cut(r, at.x + in, edge - taken - space, at.y);
     if (r.kind == Kind::Toggle) {   // (its whole line)
@@ -1304,9 +1708,9 @@ void your_settings(ULONGLONG now) {
         }
     }
     if (ImGui::Button(tr("Reset All Settings"))) ImGui::OpenPopup("##xiris_reset");
-    tell_item(tr("Reset All Settings"), tr("Restores default settings now and for future sessions, including setting Lighting to Off. VR headset placement, language, Expanded Texture Memory, Home pins and saved troubleshooting settings are preserved."));
+    tell_item(tr("Reset All Settings"), tr("Restores default settings now and for future sessions, including setting Lighting to Off. VR headset placement, language, Expanded Texture Memory, Home pins, zone settings and saved troubleshooting settings are preserved."));
     if (ImGui::BeginPopup("##xiris_reset")) {
-        ask("%s", tr("Restore default settings? Lighting will be turned off and saved adjustments reset. VR headset placement, language, Expanded Texture Memory, Home pins and troubleshooting settings will be kept."));
+        ask("%s", tr("Restore default settings? Lighting will be turned off and saved adjustments reset. VR headset placement, language, Expanded Texture Memory, Home pins, zone settings and troubleshooting settings will be kept."));
         if (ImGui::Button((std::string(tr("Reset Everything")) + "##xiris_reset").c_str())) { reset_all(); ImGui::CloseCurrentPopup(); }
         ImGui::SameLine();
         if (ImGui::Button((std::string(tr("Cancel")) + "##xiris_reset").c_str())) ImGui::CloseCurrentPopup();
@@ -1323,7 +1727,7 @@ void last_line() {
     char out[128] = "", whose[160];
     if (!latest.empty()) snprintf(out, sizeof out, tr("XIris %s is available."), latest.c_str());
     snprintf(whose, sizeof whose, tr("Settings for %s"), character.c_str());
-    const std::string says = save_failed || home_failed ? std::string(tr("Changes applied, but could not be saved for the next session."))
+    const std::string says = save_failed || home_failed || zones_failed ? std::string(tr("Changes applied, but could not be saved for the next session."))
         : character.empty() ? std::string(tr("Changes apply immediately. Your character's saved settings will load when you log in."))
         : std::string(whose) + " | " + tr("Changes apply immediately and are saved.");
     const ImGuiStyle &style = ImGui::GetStyle();
@@ -1339,6 +1743,43 @@ void last_line() {
     if (ImGui::SmallButton(tr("Download"))) open_download();
 }
 
+// In the top line's empty middle: the zone being edited; else, where the zone here has settings of its own, that it has,
+// and the way to them. Nothing else gives way to it: a long name is cut.
+void zone_slot(float from, float to, float y) {
+    const ImGuiStyle &style = ImGui::GetStyle();
+    const float pad = style.FramePadding.x, high = ImGui::GetFrameHeight();
+    const auto tint = [](ImU32 alpha) { return (MINT & ~IM_COL32_A_MASK) | (alpha << IM_COL32_A_SHIFT); };
+    if (editing < 0 && laid < 0) return;
+    const float done = editing < 0 ? 0 : reset_width(tr("Done"));
+    std::string whose;
+    int top = laid;   // (the click opens the zone's own, else Caves & Indoors')
+    if (editing < 0) for (const int layer : layers(laid)) if (const auto own = zones.find(layer); own != zones.end() && !own->second.empty()) whose += (whose.empty() ? "" : " + ") + named(layer), top = layer;
+    const std::string says = editing < 0 ? say(tr("Zone settings: %s"), whose.c_str()) : say(tr("Editing: %s"), zone_title(editing).c_str());
+    const float wide = (std::min)(ImGui::CalcTextSize(says.c_str()).x + 2 * pad, to - from - done);
+    if (wide <= 2 * pad) return;
+    from += std::floor((to - from - wide - done) / 2);   // (centred in it)
+    if (editing >= 0) ImGui::GetWindowDrawList()->AddRectFilled(ImVec2(from, y), ImVec2(from + wide + done, y + high), tint(0x30), style.FrameRounding);
+    ImGui::SetCursorScreenPos(ImVec2(from, y));
+    const bool go = ImGui::InvisibleButton("##xiris_zone", ImVec2(wide, high));
+    if (editing < 0 && ImGui::IsItemHovered()) ImGui::GetWindowDrawList()->AddRectFilled(ImVec2(from, y), ImVec2(from + wide, y + high), ImGui::GetColorU32(ImGuiCol_FrameBgHovered), style.FrameRounding);
+    ImGui::PushStyleColor(ImGuiCol_Text, MINT);
+    text_cut(says, from + pad, from + wide - pad + 1, y);
+    ImGui::PopStyleColor();
+    if (editing < 0) {
+        const auto caves = zones.find(CAVES);
+        tell_item(says.c_str(), zone_indoors(laid) && caves != zones.end() && !caves->second.empty() ? tr("Settings kept for this place are in use, their names in color. Changing one changes it where it was set: for this zone, or for every cave and indoor zone. Point at one to see which. Click to see and change them all.") : tr("This zone has settings of its own, their names in color. Changing one changes it for this zone only. Click to see and change them all."));
+        if (go) edit_zone(top);
+        return;
+    }
+    tell_item(says.c_str(), editing_says().c_str());
+    ImGui::SetCursorScreenPos(ImVec2(from + wide, y));
+    for (const auto &[part, alpha] : { std::pair{ ImGuiCol_Button, 0x38u }, std::pair{ ImGuiCol_ButtonHovered, 0x60u }, std::pair{ ImGuiCol_ButtonActive, 0x80u } }) ImGui::PushStyleColor(part, tint(alpha));
+    const bool finished = ImGui::Button((std::string(tr("Done")) + "##xiris_zone").c_str());
+    ImGui::PopStyleColor(3);
+    tell_item(tr("Done"), tr("Back to your normal settings. Zone settings are saved as you change them."));
+    if (finished) edit_zone(-1), page = ZONES;
+}
+
 // The top: XIris Graphics, the lighting drawn and its quality preset, and the cross that closes the panel.
 void top_line() {
     const std::vector<Row> top = rows("top", values);
@@ -1349,6 +1790,7 @@ void top_line() {
     ImVec2 at = ImGui::GetCursorScreenPos();
     const float right = at.x + ImGui::GetContentRegionAvail().x;
     ImGui::PushFont(nullptr, style.FontSizeBase * 1.15f);
+    ImGui::SetCursorScreenPos(ImVec2(at.x, at.y + std::floor((high - ImGui::GetTextLineHeight()) / 2)));   // (everything on this line has one middle)
     ImGui::TextUnformatted("XIris");
     ImGui::PopFont();
     ImGui::SameLine();
@@ -1357,8 +1799,10 @@ void top_line() {
     draw_switch(num(values, "look") != 0, ImGui::IsItemHovered());
     tell_item(look.label.c_str(), look.help.c_str());
     ImGui::SameLine();
+    ImGui::SetCursorScreenPos(ImVec2(ImGui::GetCursorScreenPos().x, at.y + style.FramePadding.y));
     ImGui::TextDisabled("%s    %s", this_version().c_str(), header_rate);
-    const float left = ImGui::GetItemRectMax().x + style.ItemSpacing.x;
+    // (the room of a longer rate, so what follows stands still)
+    const float left = (std::max)(ImGui::GetItemRectMax().x, ImGui::GetItemRectMin().x + ImGui::CalcTextSize((this_version() + "    000 FPS    000.0 ms").c_str()).x) + style.ItemSpacing.x;
     const auto name = [&](const Item &it) { return it.value == 0 ? std::string(tr("Off")) : it.label; };   // (short: not "Off (Game's Lighting)")
     float modes = 0, presets = ImGui::CalcTextSize(preset.none.c_str()).x;
     for (const Item &it : mode.items) modes += ImGui::CalcTextSize(name(it).c_str()).x + 2 * pad;
@@ -1374,9 +1818,20 @@ void top_line() {
         d->AddLine(ImVec2(mid.x - a, mid.y - a), ImVec2(mid.x + a, mid.y + a), colour, 1.5f * scale_now);
         d->AddLine(ImVec2(mid.x + a, mid.y - a), ImVec2(mid.x - a, mid.y + a), colour, 1.5f * scale_now);
     }
-    const float need = modes + style.ItemSpacing.x + presets, cross = high + style.ItemSpacing.x;
-    if (left + need + cross <= right) at.x = right - cross - need;
+    // (the lighting's reset mark at its left and the zone's place have their room always, so neither moves anything)
+    const bool own = owned("lighting"), whole = editing < 0;   // (a zone has no Quality Preset)
+    const float mark = ImGui::GetTextLineHeight() + style.ItemSpacing.x, need = mark + modes + style.ItemSpacing.x + presets, cross = high + style.ItemSpacing.x;
+    const float slot = reset_width(tr("Done")) + 6 * ImGui::GetFontSize(), line = at.y;
+    float slot_to = right - cross;
+    if (left + slot + need + cross <= right) at.x = right - cross - need, slot_to = at.x;
     else at.y += high + style.ItemSpacing.y;   // (a narrow window: on a line of their own)
+    zone_slot(left, slot_to, line);
+    if (own) {
+        ImGui::SetCursorScreenPos(at);
+        if (reset_mark("lighting")) to_default("lighting");
+        tell_item(mode.label.c_str(), zone_note(mode).c_str());
+    }
+    at.x += mark;
     d->AddRectFilled(at, ImVec2(at.x + modes, at.y + high), ImGui::GetColorU32(ImGuiCol_FrameBg), style.FrameRounding);
     const int now = lighting(values);
     float x = at.x;
@@ -1387,20 +1842,20 @@ void top_line() {
         ImGui::BeginDisabled(mode.off || it.off);
         if (ImGui::InvisibleButton(("##lighting_" + text(it.value)).c_str(), ImVec2(w, high))) pick("lighting", it.value);
         const bool on = int(it.value) == now, hot = ImGui::IsItemHovered();
-        tell_item(mode.label.c_str(), mode.help.c_str());
+        tell_item(mode.label.c_str(), (own ? mode.help + "\n" + zone_note(mode) : mode.help).c_str());
         if (on || hot) d->AddRectFilled(ImVec2(x, at.y), ImVec2(x + w, at.y + high), ImGui::GetColorU32(on ? ImGuiCol_Header : ImGuiCol_FrameBgHovered), style.FrameRounding);
         d->AddText(ImVec2(x + pad, at.y + style.FramePadding.y), ImGui::GetColorU32(on || hot ? ImGuiCol_Text : ImGuiCol_TextDisabled), s.c_str());
         ImGui::EndDisabled();
         x += w;
     }
-    if (at.x + need > right) at.y += high + style.ItemSpacing.y, x = at.x - style.ItemSpacing.x;   // (too long a language for that line: the preset under it)
+    if (at.x + need - mark > right) at.y += high + style.ItemSpacing.y, x = at.x - style.ItemSpacing.x;   // (too long a language for that line: the preset under it)
     ImGui::SetCursorScreenPos(ImVec2(x + style.ItemSpacing.x, at.y));
     ImGui::SetNextItemWidth(presets);
-    ImGui::BeginDisabled(preset.off);
-    list(preset, num(values, "preset"));
+    ImGui::BeginDisabled(preset.off || !whole);
+    list(preset, whole ? num(values, "preset") : std::atof((laid >= 0 ? preset_under : live["preset"]).c_str()));
     ImGui::EndDisabled();
-    tell_item(preset.label.c_str(), preset.help.c_str());
-    for (const Row &r : top) if (r.kind == Kind::State) dim_line(r.label);
+    tell_item(preset.label.c_str(), whole ? preset.help.c_str() : tr("The Quality Preset is the same in every zone."));
+    if (whole || here_in(editing)) for (const Row &r : top) if (r.kind == Kind::State) dim_line(r.label);
 }
 
 // The pages down the left side, under the search. A page nothing on it can act now is left out (the one shown stays).
@@ -1421,17 +1876,19 @@ void side(const Shown &s) {
         text_cut(title, at.x + ImGui::GetStyle().FramePadding.x, at.x + wide - ImGui::GetStyle().FramePadding.x, at.y, waits ? ImGuiCol_TextDisabled : ImGuiCol_Text);
         ImGui::PopID();
     };
-    entry(-1, tr("Home"));
+    entry(HOME, tr("Home"));
     const auto &list = pages();
     std::string group;
-    // Keep headset controls above the two utility pages.
-    const int prefs = page_of("preferences"), vr = page_of("vr");
-    for (int n = 0; n < int(list.size()); ++n) {
-        const int i = n == prefs ? vr : n == vr ? prefs : n;
-        if (n == prefs) group = list[prefs].group;
+    // XIris's own at the end: the zones, the headset's, then the two utility pages.
+    const int prefs = page_of("preferences"), vr = page_of("vr"), checks = page_of("checks");
+    std::vector<int> pages_down;
+    for (int i = 0; i < int(list.size()); ++i) if (i != prefs && i != vr && i != checks) pages_down.push_back(i);
+    pages_down.insert(pages_down.end(), { ZONES, vr, prefs, checks });
+    for (const int i : pages_down) {
+        if (i == ZONES) group = list[prefs].group;
         else if (i != prefs && !list[i].group.empty()) group = list[i].group;
         // A page with nothing to set now is dimmed and says what it needs; one that can have nothing here is not there.
-        if (s.use[i].empty() && i != page && (i == vr || s.all[i].empty())) continue;
+        if (i != ZONES && s.use[i].empty() && i != page && (i == vr || s.all[i].empty())) continue;
         if (!group.empty()) {
             ImGui::Dummy(ImVec2(0, 2 * scale_now));
             ImGui::PushFont(nullptr, ImGui::GetStyle().FontSizeBase * 0.8f);
@@ -1439,6 +1896,11 @@ void side(const Shown &s) {
             ImGui::TextDisabled("%s", group.c_str());
             ImGui::PopFont();
             group.clear();
+        }
+        if (i == ZONES) {
+            entry(ZONES, tr("Zones"));
+            if (page == ZONES && editing >= 0) edit_zone(-1);   // (as Done)
+            continue;
         }
         entry(i, list[i].word == "checks" ? tr("Help & Diagnostics") : list[i].title, s.use[i].empty());
     }
@@ -1509,7 +1971,11 @@ void cards(const Shown &s, bool on_home) {
             for (size_t p = 0; p < s.all.size(); ++p) {
                 const auto &rows = s.all[p];
                 auto it = std::find_if(rows.begin(), rows.end(), [&](const Row &r){ return r.group_id == fav.id; });
-                if (it != rows.end()) { draw(p, rows, size_t(it-rows.begin()), &fav); break; }
+                if (it == rows.end()) continue;
+                // (while a zone is edited: a card none of whose pinned settings a zone can have is left out)
+                if (editing < 0 || fav.has("*") || std::any_of(it, rows.end(), [&](const Row &r) { return r.group_id == fav.id && !r.key.empty() && fav.has(r.key); }))
+                    draw(p, rows, size_t(it-rows.begin()), &fav);
+                break;
             }
         }
     } else {
@@ -1536,7 +2002,158 @@ void cards(const Shown &s, bool on_home) {
     if (!ImGui::IsMouseDown(0)) dragging.clear();
     ImGui::SetCursorScreenPos(ImVec2(start.x, (std::max)(bottom[0], bottom[1])));
     ImGui::Dummy(ImVec2(0, 0));
-    if (on_home && !count) dim_line(tr("Pin your favorite settings or groups to build your own Home page. Hover over a setting or group to find its pin."));
+    if (on_home && !count) dim_line(!home.empty() ? tr("None of your pinned settings can be different in a zone.") : tr("Pin your favorite settings or groups to build your own Home page. Hover over a setting or group to find its pin."));
+}
+
+// The Zones page: the zone here to add, and each zone with settings of its own: what it changes, and what to do with it.
+std::string zone_says(const Shown &s, int z, const ZoneSettings &own) {
+    std::vector<const Row *> rows_of;
+    const std::vector<Row> top = rows("top", values);
+    for (const Row &r : top) if (r.key == "lighting") rows_of.push_back(&r);
+    for (const auto &page_rows : s.all) for (const Row &r : page_rows) if (!r.key.empty()) rows_of.push_back(&r);
+    std::string list;
+    int count = 0;
+    const auto add = [&](const std::string &s) { list += (count++ ? ", " : "") + s; };
+    ZoneSettings rest = own;
+    for (const Row *r : rows_of) {
+        if (r->key == "dlss5_preset" || !has_own(own, r->key)) continue;   // (its settings are listed)
+        if (r->key == "fps_background") {
+            Values v;
+            for (const std::string &k : covers(r->key)) v[k] = own.count(k) ? own.at(k) : base(k, z), rest.erase(k);
+            const int choice = background_choice(v);
+            add(r->label + " " + (choice < 0 ? r->none : shown(*r, text(choice))));
+        } else add(r->label + " " + shown(*r, own.at(r->key))), rest.erase(r->key);
+    }
+    for (const auto &k : order()) if (const auto it = rest.find(k); it != rest.end()) add(k + " " + it->second);   // (one with no row: from the chat)
+    if (own.empty()) return tr("No changes yet.");
+    return say(count == 1 ? tr("%d setting") : tr("%d settings"), count) + ": " + list;
+}
+void zones_page(const Shown &s) {
+    const ImGuiStyle &style = ImGui::GetStyle();
+    page_title(tr("Zones"));
+    dim_line(tr("Give a zone its own settings. Only the ones you change for it are used there, and everything else follows your normal settings. For example, if you add a zone and change only Minimum Brightness, that is the only thing different while you are in it."));
+    ImGui::Spacing();
+    const bool known = zone >= 0 && !character.empty();
+    if (!known) dim_line(tr("Log in to add the zone you are in."));
+    else if (!zone) dim_line(tr("This place can't have settings of its own. It uses your normal settings."));
+    else if (!zones.count(zone) && ImGui::Button(say("+  %s##xiris_zone_add", say(tr("Add %s"), zone_title(zone).c_str()).c_str()).c_str())) { zones[zone]; change_zones(); return; }
+    ImGui::Spacing();
+    std::vector<int> list;
+    for (const auto &z : zones) if (z.first != CAVES) list.push_back(z.first);
+    std::sort(list.begin(), list.end(), [](int a, int b) { return (a == zone) != (b == zone) ? a == zone : named(a) < named(b); });
+    list.insert(list.begin(), CAVES);   // (always there)
+    static int copy_to = -1;         // the zone picked in Copy To, waiting for a yes
+    static char find[64] = "";
+    // (two columns of cards where there is room, as on the other pages: cards)
+    const ImVec2 start = ImGui::GetCursorScreenPos();
+    const float gap = 12 * scale_now, room = ImGui::GetContentRegionAvail().x;
+    const bool two = room >= ImGui::GetFontSize() * 42;
+    const float width = two ? (room - gap) / 2 : room;
+    float bottom[2]{ start.y, start.y };
+    int count = 0;
+    std::function<void()> act;       // (done after the list is drawn: it may change it)
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, IM_COL32(21,25,48,255));
+    ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 12 * scale_now);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(12 * scale_now, 6 * scale_now));
+    for (const int z : list) {
+        const auto found = zones.find(z);
+        const ZoneSettings own = found == zones.end() ? ZoneSettings() : found->second;
+        ImGui::PushID(z);
+        const int col = two ? count++ % 2 : 0;
+        ImGui::SetCursorScreenPos(ImVec2(start.x + col * (width + gap), bottom[col]));
+        const bool on = here_in(z);   // (lit: in use where the character is)
+        ImGui::PushStyleColor(ImGuiCol_Border, on ? MINT : ImGui::GetColorU32(ImGuiCol_Border));
+        ImGui::BeginChild("##zone", ImVec2(width, 0), ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_AlwaysAutoResize,
+                          ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+        ImGui::PopStyleColor();
+        if (on) {   // (a still glow, from the border in)
+            ImDrawList *d = ImGui::GetWindowDrawList();
+            const ImVec2 a = ImGui::GetWindowPos(), b(a.x + ImGui::GetWindowWidth(), a.y + ImGui::GetWindowHeight());
+            const int steps = (std::max)(1, int(7 * scale_now));
+            ImGui::PushClipRect(ImGui::GetCurrentWindow()->ParentWindow->ClipRect.Min, ImGui::GetCurrentWindow()->ParentWindow->ClipRect.Max, false);
+            for (int k = 1; k <= steps; ++k) {
+                const float share = 1 - float(k) / float(steps + 1), in = float(k);
+                d->AddRect(ImVec2(a.x + in, a.y + in), ImVec2(b.x - in, b.y - in), (MINT & ~IM_COL32_A_MASK) | (ImU32(70 * share * share) << IM_COL32_A_SHIFT), (std::max)(0.f, 12 * scale_now - in));
+            }
+            ImGui::PopClipRect();
+        }
+        const std::string edit = tr("Edit"), copy = tr("Copy to…"), remove = z == CAVES ? tr("Clear") : tr("Remove");
+        const ImVec2 at = ImGui::GetCursorScreenPos();
+        const float right = at.x + ImGui::GetContentRegionAvail().x, high = ImGui::GetFrameHeight();
+        const float buttons = reset_width(edit.c_str()) + reset_width(copy.c_str()) + reset_width(remove.c_str()) + 2 * style.ItemSpacing.x;
+        const float name_to = right - buttons - style.ItemSpacing.x;
+        const float name_end = (std::min)(name_to, at.x + ImGui::CalcTextSize(zone_title(z).c_str()).x + 1), round = 5 * scale_now;
+        if (ImGui::InvisibleButton("##name", ImVec2((std::max)(1.f, name_end + round - at.x), high))) act = [z] { edit_zone(z); };
+        if (ImGui::IsItemHovered()) ImGui::GetWindowDrawList()->AddRectFilled(ImVec2(at.x - round, at.y), ImVec2(name_end + round, at.y + high), ImGui::GetColorU32(ImGuiCol_FrameBgHovered), style.FrameRounding);
+        ImGui::PushStyleColor(ImGuiCol_Text, on ? MINT : ImGui::GetColorU32(ImGuiCol_PlotLines));
+        text_cut(zone_title(z), at.x, name_end, at.y);
+        ImGui::PopStyleColor();
+        tell_item(zone_title(z).c_str(), tr("Opens these settings on the usual pages."));
+        ImGui::SetCursorScreenPos(ImVec2(right - buttons, at.y));
+        if (ImGui::Button(edit.c_str())) act = [z] { edit_zone(z); };
+        tell_item(edit.c_str(), tr("Opens these settings on the usual pages."));
+        ImGui::SameLine();
+        ImGui::BeginDisabled(own.empty());
+        if (ImGui::Button(copy.c_str())) copy_to = -1, find[0] = 0, ImGui::OpenPopup("##copy");
+        ImGui::EndDisabled();
+        tell_item(copy.c_str(), tr("Gives another zone the same settings."));
+        ImGui::SameLine();
+        ImGui::BeginDisabled(z == CAVES && own.empty());
+        if (ImGui::Button(remove.c_str())) {
+            if (own.empty()) act = [z] { zones.erase(z); change_zones(); };
+            else ImGui::OpenPopup("##remove");
+        }
+        ImGui::EndDisabled();
+        tell_item(remove.c_str(), z == CAVES ? tr("Takes all of these settings off. Caves and indoor zones follow your normal settings again.") : tr("Takes the zone off the list. Its settings are no longer used there."));
+        if (z == CAVES) dim_line(tr("The starting point for every cave and indoor zone. What you change here is used in all of them instead of your normal settings. To make one zone different, add it and change it there: its own settings win, and everything else still comes from here.")), ImGui::Spacing();
+        dim_line(zone_says(s, z, own));
+        if (ImGui::BeginPopup("##remove")) {
+            ask(z == CAVES ? tr("Clear the settings of %s?") : tr("Remove %s and its settings?"), zone_title(z).c_str());
+            if (ImGui::Button(remove.c_str())) act = [z] { zones.erase(z); change_zones(); }, ImGui::CloseCurrentPopup();
+            ImGui::SameLine();
+            if (ImGui::Button(tr("Cancel"))) ImGui::CloseCurrentPopup();
+            ImGui::EndPopup();
+        }
+        if (ImGui::BeginPopup("##copy")) {
+            const auto copy_over = [z](int to) { return [z, to] { const ZoneSettings from = zones[z]; zones[to] = from; change_zones(); }; };
+            if (copy_to >= 0) {
+                ask(tr("Replace the settings %s has now with those of %s?"), zone_title(copy_to).c_str(), zone_title(z).c_str());
+                if (ImGui::Button(tr("Replace"))) act = copy_over(copy_to), ImGui::CloseCurrentPopup();
+                ImGui::SameLine();
+                if (ImGui::Button(tr("Cancel"))) ImGui::CloseCurrentPopup();
+            } else {
+                ask(tr("Copy the settings of %s to:"), zone_title(z).c_str());
+                ImGui::SetNextItemWidth(ImGui::GetFontSize() * 24);
+                ImGui::InputTextWithHint("##find", tr("Search zones"), find, sizeof find, follow_game_keyboard() ? 0 : ImGuiInputTextFlags_ReadOnly);
+                if (ImGui::BeginChild("##zones", ImVec2(ImGui::GetFontSize() * 24, high * 10))) {
+                    std::vector<int> to = zones_by_name(find);   // (Caves & Indoors and the Mog House first)
+                    if (const auto it = std::find(to.begin(), to.end(), zone); it != to.end()) std::rotate(to.begin(), it, it + 1);   // (the zone here first)
+                    for (const int t : to) {
+                        if (t == z) continue;
+                        const auto has = zones.find(t);
+                        const std::string note = has != zones.end() && !has->second.empty() ? tr("has settings") : "";
+                        ImGui::PushStyleColor(ImGuiCol_Text, t == zone ? MINT : ImGui::GetColorU32(ImGuiCol_Text));
+                        const bool picked = ImGui::Selectable((zone_title(t) + (note.empty() ? "" : "  " + note)).c_str(), false, ImGuiSelectableFlags_NoAutoClosePopups);
+                        ImGui::PopStyleColor();
+                        if (picked) {
+                            if (has != zones.end() && !has->second.empty()) copy_to = t;
+                            else act = copy_over(t), ImGui::CloseCurrentPopup();
+                        }
+                    }
+                }
+                ImGui::EndChild();
+            }
+            ImGui::EndPopup();
+        }
+        ImGui::EndChild();
+        bottom[col] = ImGui::GetItemRectMax().y + gap;
+        ImGui::PopID();
+    }
+    ImGui::PopStyleVar(2);
+    ImGui::PopStyleColor();
+    ImGui::SetCursorScreenPos(ImVec2(start.x, (std::max)(bottom[0], bottom[1])));
+    ImGui::Dummy(ImVec2(0, 0));
+    if (act) act();
 }
 
 void page_now(const Shown &s, ULONGLONG now) {
@@ -1549,7 +2166,8 @@ void page_now(const Shown &s, ULONGLONG now) {
         return;
     }
     if (page != page_drawn) page_drawn = page, ImGui::SetScrollY(0);
-    if (page == -1) {
+    if (page == ZONES) { zones_page(s); return; }
+    if (page == HOME) {
         page_title(tr("Home"));
         if (home.size() > 1) dim_line(tr("Drag groups by their titles to rearrange your Home page."));
         cards(s, true);
@@ -1612,13 +2230,30 @@ void panel_window(ULONGLONG now) {
     const ImVec2 screen = ImGui::GetIO().DisplaySize;
     const auto at_most = [&](float w, float h, float share) { return ImVec2((std::min)(w * scale_now, screen.x * share), (std::min)(h * scale_now, screen.y * share)); };
     static float drawn_scale = 0;   // (another Panel Scale or screen: the window's own size goes with it)
-    const ImGuiWindow *was = ImGui::FindWindowByName("###xiris_panel");
-    if (was && drawn_scale && drawn_scale != scale_now)
-        ImGui::SetNextWindowSize(ImVec2(was->SizeFull.x * scale_now / drawn_scale, was->SizeFull.y * scale_now / drawn_scale));
-    else ImGui::SetNextWindowSize(at_most(1100, 730, 0.9f), ImGuiCond_FirstUseEver);
+    const ImVec2 least = at_most(520, 360, 1);
+    ImVec2 most = screen;
+    if (ImGuiWindow *was = ImGui::FindWindowByName("###xiris_panel")) {
+        // The whole panel stays in the game's window, its close button and corner too: also one saved partly outside, or in
+        // a game window that is smaller now.
+        const float grown = drawn_scale ? scale_now / drawn_scale : 1;
+        const ImVec2 size(std::clamp(was->SizeFull.x * grown, least.x, screen.x), std::clamp(was->SizeFull.y * grown, least.y, screen.y));
+        const ImVec2 at(std::clamp(was->Pos.x, 0.0f, screen.x - size.x), std::clamp(was->Pos.y, 0.0f, screen.y - size.y));
+        if (grown != 1) ImGui::SetNextWindowSize(size);
+        if (at.x != was->Pos.x || at.y != was->Pos.y) ImGui::SetNextWindowPos(at);
+        // An edge or corner being dragged goes to the window's own edge and no further (the pointer may be outside it).
+        const ImGuiID held = ImGui::GetActiveID();
+        const auto edge = [&](ImGuiDir side) { return held == ImGui::GetWindowResizeBorderID(was, side); };
+        const bool right_corner = held == ImGui::GetWindowResizeCornerID(was, 0), left_corner = held == ImGui::GetWindowResizeCornerID(was, 1);
+        if (right_corner || edge(ImGuiDir_Right)) most.x = screen.x - at.x;
+        if (left_corner || edge(ImGuiDir_Left)) most.x = at.x + size.x;
+        if (right_corner || left_corner || edge(ImGuiDir_Down)) most.y = screen.y - at.y;
+        if (edge(ImGuiDir_Up)) most.y = at.y + size.y;
+    } else {
+        ImGui::SetNextWindowSize(at_most(1100, 730, 0.9f), ImGuiCond_FirstUseEver);
+        ImGui::SetNextWindowPos(ImVec2(40 * scale_now, 40 * scale_now), ImGuiCond_FirstUseEver);
+    }
     drawn_scale = scale_now;
-    ImGui::SetNextWindowPos(ImVec2(40 * scale_now, 40 * scale_now), ImGuiCond_FirstUseEver);
-    ImGui::SetNextWindowSizeConstraints(at_most(520, 360, 1), screen);
+    ImGui::SetNextWindowSizeConstraints(least, most);
     if (ImGui::Begin("XIris###xiris_panel", &open, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse)) {
         if (value("ready") != "1") {
             ImGui::TextUnformatted(tr("Starting XIris…"));
@@ -1722,7 +2357,8 @@ void frame_times(bool bar) {
     }
     if (const char *by = frame_limit(values); *by) ImGui::TextUnformatted(tr(by));
 }
-void fps_window(bool overlay) {
+void update_fps() {
+    if (!ticks_per_second.QuadPart) QueryPerformanceFrequency(&ticks_per_second);
     LARGE_INTEGER t;
     QueryPerformanceCounter(&t);
     const double s = double(t.QuadPart) / ticks_per_second.QuadPart;
@@ -1734,10 +2370,12 @@ void fps_window(bool overlay) {
         int n = snprintf(line, sizeof line, "FPS %.0f", fps_frames / (s - fps_since));
         const std::string kind = value("state_shown");
         const double shown = num(values, "state_shown_fps");
-        if ((kind == "fg" || kind == "sw") && shown > 0) snprintf(line + n, sizeof line - n, "\n%s %.0f", kind == "fg" ? "FG" : "SW", shown);
+        if ((kind == "fg" || kind == "sw" || kind == "render") && shown > 0) snprintf(line + n, sizeof line - n, "\n%s %.0f", kind == "fg" ? "FG" : kind == "render" ? "Render" : "SW", shown);
         fps_text = line, fps_since = s, fps_frames = 0;
     }
-    if (!overlay || fps_text.empty()) return;
+}
+void fps_window() {
+    if (fps_text.empty()) return;
     ImGui::SetNextWindowPos(ImVec2(10, 10), ImGuiCond_FirstUseEver);
     ImGui::SetNextWindowBgAlpha(0.6f);
     if (ImGui::Begin("##xiris_fps", nullptr, CORNER | ImGuiWindowFlags_AlwaysAutoResize)) {
@@ -1756,6 +2394,7 @@ void notice_window(const std::string &notice) {
 }
 
 void init(HWND w, const std::wstring &dll_folder) {
+    unlaid();   // (a new device starts from the start values)
     window = w;
     folder = dll_folder + L"\\xiris\\settings\\";
     ini = dll_folder + L"\\xiris.ini";
@@ -1803,12 +2442,20 @@ void in_world(uint32_t id, const char *name) {
     seen = id, told_early = false;
 }
 
-ImDrawData *frame(unsigned width, unsigned height) {
+void in_zone(int number) { if (number >= 0) zone = zone_name(number) ? number : 0; }   // (between zones: the last one stands)
+
+ImDrawData *frame(unsigned width, unsigned height, bool draw) {
     std::vector<std::string> now_queue;
     { std::lock_guard<std::mutex> lock(queue_mutex); now_queue.swap(queue); }
     for (const auto &words : now_queue) run(words);
     const ULONGLONG now = GetTickCount64();
     apply_saved(now);
+    if (applied && !character.empty() && zone >= 0 && zone != looked) {
+        lay();
+        if (laid >= 0) xi12::log("native: panel: zone %d has %u settings of its own", zone, unsigned(merged(zone).size()));
+    }
+    if (!open && !levelled.empty()) forget_levelled();
+    if (!open && editing >= 0) editing = -1, show_values();
     auto fps = saved.find("show_fps");
     const bool fps_on = fps != saved.end() && fps->second == "1";
     if (!values_at || now - values_at >= (open ? 250u : fps_on ? 500u : 1000u)) read_values();
@@ -1825,6 +2472,9 @@ ImDrawData *frame(unsigned width, unsigned height) {
         set_typing(false);
         return nullptr;
     }
+    if (open || fps_on) update_fps();
+    else fps_since = -1;
+    if (!draw) return nullptr;
     if (!context) make_context();
     ImGui::SetCurrentContext(context);
     select_locale_font();
@@ -1839,8 +2489,7 @@ ImDrawData *frame(unsigned width, unsigned height) {
     keys_in();
     ImGui::NewFrame();
     if (labels) lamp_labels_window(width, height);
-    if (open || fps_on) fps_window(fps_on);
-    else fps_since = -1;
+    if (fps_on) fps_window();
     if (open) panel_window(now);
     if (!notice.empty()) notice_window(notice_said(notice));
     ImGui::Render();

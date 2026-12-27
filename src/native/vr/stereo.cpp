@@ -441,18 +441,12 @@ namespace xi12::native
         }
         struct Vertex { float x, y, z, rhw, u, v; };
         const Vertex vertices[] = {{x,y,0,1,0,0}, {x+w,y,0,1,1,0}, {x,y+h,0,1,0,1}, {x+w,y+h,0,1,1,1}};
-        const auto va = r_->upload(sizeof vertices, 16);
-        if (!va.cpu) return false;
-        memcpy(va.cpu, vertices, sizeof vertices);
         VSCommon common{};
         common.viewport[2] = float(panel_width_);
         common.viewport[3] = float(panel_height_);
         common.depth[1] = 1;
         common.half_pixel[0] = 1.f / panel_width_;
         common.half_pixel[1] = -1.f / panel_height_;
-        const auto constants = r_->upload(sizeof common, 256);
-        if (!constants.cpu) return false;
-        memcpy(constants.cpu, &common, sizeof common);
         image.upload_dirty(device);
         r_->transition(image.res, image.state, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
         D3D12_CPU_DESCRIPTOR_HANDLE srvs[8];
@@ -466,18 +460,27 @@ namespace xi12::native
             s.MaxAnisotropy = 1;
             s.ComparisonFunc = D3D12_COMPARISON_FUNC_NEVER;
         }
+        // The sampler, then the room (the constants, then the corners, in one piece), before anything is bound: a full sampler
+        // heap or upload ring ends the list, and what was bound goes with it.
+        const D3D12_GPU_DESCRIPTOR_HANDLE sampler_table = r_->gpu_sampler_table(samplers, 4);
+        constexpr UINT corners = (sizeof common + 15) & ~15u;
+        const auto constants = r_->upload(corners + sizeof vertices, 256);
+        if (!constants.cpu) return false;
+        memcpy(constants.cpu, &common, sizeof common);
+        memcpy(constants.cpu + corners, vertices, sizeof vertices);
+        r_->ensure_open();
         auto *list = r_->list;
         list->SetGraphicsRootSignature(r_->root);
         list->SetPipelineState(pointer_pso_);
         list->SetGraphicsRootConstantBufferView(3, constants.gpu);
         list->SetGraphicsRootDescriptorTable(4, r_->gpu_srv_table(srvs, 8));
-        list->SetGraphicsRootDescriptorTable(5, r_->gpu_sampler_table(samplers, 4));
+        list->SetGraphicsRootDescriptorTable(5, sampler_table);
         bind_panel();
         const D3D12_VIEWPORT viewport{0, 0, float(panel_width_), float(panel_height_), 0, 1};
         const D3D12_RECT scissor{0, 0, LONG(panel_width_), LONG(panel_height_)};
         list->RSSetViewports(1, &viewport);
         list->RSSetScissorRects(1, &scissor);
-        const D3D12_VERTEX_BUFFER_VIEW vb{va.gpu, sizeof vertices, sizeof(Vertex)};
+        const D3D12_VERTEX_BUFFER_VIEW vb{constants.gpu + corners, sizeof vertices, sizeof(Vertex)};
         list->IASetVertexBuffers(0, 1, &vb);
         list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
         list->DrawInstanced(4, 1, 0, 0);

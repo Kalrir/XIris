@@ -214,6 +214,10 @@ void effect_screen_measure() {
     if(!before) return;
     const D3D12_RESOURCE_DESC d=world_picture_->res->GetDesc();
     const float w=float(d.Width),h=float(d.Height);
+    // (the nearest the camera first: the pass has room for 64)
+    std::sort(effect_lights_.begin(),effect_lights_.end(),[this](const EffectLight &a,const EffectLight &b) {
+        return effect_light_distance2(a,effect_lights_eye_)<effect_light_distance2(b,effect_lights_eye_);
+    });
     LookPasses::MovedNames circles{};
     std::vector<EffectScreenColour> at;
     const auto &m=motion_now_.vp;
@@ -328,7 +332,7 @@ void effect_light_corners_stream(UINT first,UINT count) {
 // Each group's strength (Effect Lighting's sliders), 0 for none.
 float effect_group_dial(uint32_t group) const {
     const auto &o=look_used_;
-    if(group==EffectBodies) return o.lamps_flames ? 1.f : 0.f;   // (Realistic Light Sources' own, not Effect Lighting's)
+    if(group==EffectBodies) return o.lamps_own ? 1.f : 0.f;   // (Ray-Traced Lamps' own, not Effect Lighting's)
     if(!o.effect_light) return 0.f;
     switch(group) {
     case EffectSpells: return o.spell_light;   case EffectAbilities: return o.ability_light; case EffectSkills: return o.skill_light;
@@ -375,14 +379,14 @@ EffectLightNow effect_light_enter(uintptr_t element) {
         if(group==EffectGlows || group==EffectEmotes) effect_light_source_=s.script;   // (each character's its own light)
         if(group && s.file) {
             if(effect_leftovers_.size()>=512)   // (the long gone, now and then)
-                for(auto i=effect_leftovers_.begin(); i!=effect_leftovers_.end();) i=r_.frame-i->second.frame>=600 ? effect_leftovers_.erase(i) : std::next(i);
-            effect_leftovers_[s.file]={group,uint32_t(who),r_.frame,{s.actors[0],s.actors[1]}};
+                for(auto i=effect_leftovers_.begin(); i!=effect_leftovers_.end();) i=picture_frame()-i->second.frame>=600 ? effect_leftovers_.erase(i) : std::next(i);
+            effect_leftovers_[s.file]={group,uint32_t(who),picture_frame(),{s.actors[0],s.actors[1]}};
         }
         effect_light_actors_[0]=s.actors[0]; effect_light_actors_[1]=s.actors[1];
     } else if(s.ended && s.file) {
         const auto left=effect_leftovers_.find(s.file);
         if(left!=effect_leftovers_.end()) {
-            if(r_.frame-left->second.frame<600) {   // (10 s at 60 FPS)
+            if(picture_frame()-left->second.frame<600) {   // (10 s at 60 FPS)
                 group=left->second.group,who=EffectWho(left->second.who);
                 effect_light_actors_[0]=left->second.actors[0]; effect_light_actors_[1]=left->second.actors[1];
             }
@@ -394,7 +398,7 @@ EffectLightNow effect_light_enter(uintptr_t element) {
         const uintptr_t body=s.script ? s.actors[0] : s.rides;
         const auto &r=GameTime::entity_ranges();
         const uint32_t model=body && !s.action ? effect_actor_model(body) : UINT32_MAX;
-        if(model!=UINT32_MAX && !(look_used_.lamps_crystals && crystal_model(model)) &&
+        if(model!=UINT32_MAX && !crystal_model(model) &&
            effect_body_glow(s.script!=0,s.status,s.ended,effect_actor_index(body),r.players,r.players_end,s.file,model)) {
             group=EffectBodies; who=WhoUnknown; effect_light_source_=body+effect_body_part(model,s.links>1 ? s.chain[1] : 0); effect_light_actors_[0]=body; effect_light_actors_[1]=0;
         }
@@ -408,18 +412,18 @@ void effect_light_leave(const EffectLightNow &prior) {
     effect_light_kind_=prior.kind; effect_light_source_=prior.source; effect_light_actors_[0]=prior.actors[0]; effect_light_actors_[1]=prior.actors[1];
 }
 // ... and whether it is a glowing crystal's picture (its generator a placed picture of the zone painted as a crystal),
-// while crystals give light: its flame, -1 none.
+// with lamps of our own: its flame, -1 none.
 int32_t effect_crystal_enter(uintptr_t element) {
     const int32_t prior=effect_crystal_;
     effect_crystal_=-1;
-    if(look_used_.lamps_crystals && look_used_.lamps_own && scenery_ && scenery_->registry.lamps) {
+    if(look_used_.lamps_own && scenery_ && scenery_->registry.lamps) {
         const int32_t f=LampRegistry::flame_of(effect_generator(element));
         const auto &flames=scenery_->registry.lamps->flames();
         if(f>=0 && size_t(f)<flames.size() && flames[size_t(f)].glow==GlowCrystal) effect_crystal_=f;
     }
     return prior;
 }
-// Flame-first lamps (lamps_flames, a trial): a flame or lamp of the whole game's list (LampFlame::lamp) whose picture is
+// Flame-first lamps: a flame or lamp of the whole game's list (LampFlame::lamp) whose picture is
 // being drawn (its flame; -1: none), and each such flame as the game last drew it, by its number, for this zone
 // (sun_epoch_): the frame, the colour its draws added (its texture's mean times the game's colour factors and its
 // opacity; summed over the frame's draws), the brightest of them (`now`: its strongest channel), where its draws'
@@ -436,7 +440,7 @@ int32_t effect_crystal_enter(uintptr_t element) {
 // the game has run it in view without drawing it, in seconds (a fire's pictures come in bursts); `seen_from`: the farthest from the camera it has been drawn
 // (look_lamps_frame).
 int32_t effect_flame_=-1;
-// The sea the game draws past the water it marks (Water (Trial): water_map.hpp's WaterSheets): the generator of the
+// The sea the game draws past the water it marks (our water: water_map.hpp's WaterSheets): the generator of the
 // zone's own placed picture being drawn, while it is one whose draws are still looked at (0: none), and each such
 // generator's draws looked at in its first three frames drawn (for the zone's water map's generation).
 uintptr_t effect_sea_=0;
@@ -473,7 +477,7 @@ uintptr_t effect_sea_enter(uintptr_t element) {
     const uintptr_t g=effect_generator(element);
     if(!g) return prior;
     const auto found=effect_sea_seen_.find(g);
-    effect_sea_hidden_=found!=effect_sea_seen_.end() && found->second.peek+1>=r_.frame && found->second.peek<=r_.frame;
+    effect_sea_hidden_=found!=effect_sea_seen_.end() && found->second.peek+1>=r_.frame && found->second.peek<=r_.frame;   // allow(frame-number): the peek is made as the game runs its effects, in every update
     if(found!=effect_sea_seen_.end() && found->second.frames>=3 && found->second.frame!=r_.frame) return prior;
     if(found!=effect_sea_seen_.end() && r_.frame<found->second.again) return prior;
     if(LampRegistry::zone_picture(g)) effect_sea_=g;
@@ -484,7 +488,7 @@ uintptr_t effect_sea_enter(uintptr_t element) {
 // one height), at least 32 units each way, within a unit of a level the zone's water gives, is the sea there. One of any
 // size over water the zone's file gives no height gives it its own (SceneRegistry::note_water_body), level to half a unit:
 // the steam and rings on a spring lie over it.
-void effect_sea_note(D3DPRIMITIVETYPE type,UINT primitives) {
+void effect_sea_note(D3DPRIMITIVETYPE type,UINT primitives) try {
     SeaSeen &seen=effect_sea_seen_[effect_sea_];
     if(seen.frame!=r_.frame) { seen.frame=r_.frame; ++seen.frames; }
     if(glow_view_frame_!=r_.frame || !effect_light_vertices_ || effect_light_vertex_count_<3 || (vs_&0x80000000) ||
@@ -551,13 +555,17 @@ void effect_sea_note(D3DPRIMITIVETYPE type,UINT primitives) {
     if(!scene.note_water_sheet(s)) return;
     if(effect_sea_said_<16) log("native: water: the game's sea sheet at %.2f over %.0f %.0f to %.0f %.0f taken as water (%zu sheets, the map %d x %d squares of %.0f units)%s",
         s.height,s.x0,s.z0,s.x1,s.z1,scene.water_sheet_list.size(),scene.water_sheets.width,scene.water_sheets.height,WaterSheets::kCell,++effect_sea_said_==16 ? "; no more said this zone" : "");
+} catch(const std::exception &) {
+    // No memory left, inside the game's draw: this sheet is not taken, and as the water map may be half changed by it the
+    // scene is read anew (SceneRegistry::begin_guarded).
+    scenery_->registry.memory_short=true;
 }
 struct FlameDrawn { uint64_t frame=0; float colour[3]{},now=0,size=0,seen_from=0,missed=0,off[3]{}; bool placed=false; uint32_t elsewhere=0; };
 std::unordered_map<uint32_t,FlameDrawn> flame_drawn_;
 int32_t effect_flame_enter(uintptr_t element) {
     const int32_t prior=effect_flame_;
     effect_flame_=-1;
-    if(look_used_.lamps_flames && look_used_.lamps_own && scenery_ && scenery_->registry.lamps) {
+    if(look_used_.lamps_own && scenery_ && scenery_->registry.lamps) {
         const int32_t f=LampRegistry::flame_of(effect_generator(element));
         const auto &flames=scenery_->registry.lamps->flames();
         if(f>=0 && size_t(f)<flames.size() && (flames[size_t(f)].lamp || flames[size_t(f)].glow_kind>=0)) effect_flame_=f;   // (or a glow: glow_table.hpp)
@@ -655,7 +663,18 @@ void effect_light_note(UINT primitives) {
     }
     // Where the draw's own origin lands: through its world and view matrices into the camera's space, then by this
     // frame's main camera back into the world (the game places some effects in the camera's space with a plain view).
-    const XMMATRIX world=XMLoadFloat4x4(reinterpret_cast<const XMFLOAT4X4 *>(&xf_[10])),view=XMLoadFloat4x4(reinterpret_cast<const XMFLOAT4X4 *>(&xf_[0]));
+    XMMATRIX world=XMLoadFloat4x4(reinterpret_cast<const XMFLOAT4X4 *>(&xf_[10]));
+    const XMMATRIX view=XMLoadFloat4x4(reinterpret_cast<const XMFLOAT4X4 *>(&xf_[0]));
+    // A card the game pushed out to the camera's near depth (note_flame_card: one beside or just behind the camera, as a
+    // weapon's glow round a character the camera brushes past) counts at its own place: from where it was drawn, the
+    // light landed tens to hundreds of units off along the eye's line, a light that flew across the view as the camera
+    // turned (the retail video of December 20, 2026). A push not known gives no light.
+    if(flame_card_.kind) {
+        XMFLOAT4X4 drawn,put;
+        memcpy(&drawn,&xf_[10],64);
+        if(flame_card_.kind==2 || !card_draw_world(drawn,flame_card_.built,flame_card_.card,put)) return;
+        world=XMLoadFloat4x4(&put);
+    }
     const XMVECTOR seen=XMVector3TransformCoord(XMVectorZero(),world*view);
     if(!(XMVectorGetX(XMVector3LengthSq(seen))>0.25f)) return;   // (at the eye itself: a draw whose corners carry their own places)
     XMFLOAT3 at; XMStoreFloat3(&at,XMVector3TransformCoord(seen,back));

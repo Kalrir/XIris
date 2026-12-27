@@ -1,6 +1,7 @@
 // The game's clock as XIris keeps it (src/native/game_clock.hpp), offline: the tick every reader gets at steady and uneven frame
 // rates, a stall, and the frame limit's rate in each case.
 #include "game_clock.hpp"
+#include "background_startup.hpp"
 #include "guarded_read.hpp"
 #include <windows.h>
 #include <cmath>
@@ -16,6 +17,153 @@ using xi12::native::WaitClock;
 int main() {
     unsigned checks = 0;
 #define CHECK(x) do { ++checks; if (!(x)) { std::printf("FAIL %d: %s\n", __LINE__, #x); return 1; } } while (0)
+    {
+        FrameLimit limit;
+        limit.in_world = true;
+        limit.setting = 60;
+        xi12::native::RenderClock render;
+        CHECK(limit.render_rate() == 0 && render.due(0, 0) && render.due(0, 0));
+        limit.render_background = 10;
+        CHECK(limit.render_rate() == 0);
+        limit.in_front = false;
+        CHECK(limit.per_second() == 60 && limit.render_rate() == 10);
+        GameStep game;
+        double ticks = 0;
+        for (int i = 0; i < 600; ++i) {
+            ticks += game.next(1.0 / limit.per_second());
+            CHECK(render.due(limit.render_rate(), 1.0 / 60) == (i % 6 == 0));
+        }
+        CHECK(ticks == 600);
+        limit.render_background = 1;
+        for (int i = 0; i < 120; ++i)
+            CHECK(render.due(limit.render_rate(), 1.0 / 60, limit.in_front) == (i % 60 == 0));
+        limit.render_front = 1;
+        limit.in_front = true;
+        CHECK(render.due(limit.render_rate(), 0.001, limit.in_front));
+        CHECK(!render.due(1, 0.1, true));
+        limit.render_background = 10;
+        limit.render_front = 17;
+        int pictures = 0;
+        for (int i = 0; i < 600; ++i) pictures += render.due(limit.render_rate(), 1.0 / 60);
+        CHECK(pictures == 170);
+        CHECK(render.due(10, 0) && render.due(10, 2) && !render.due(10, 0.01));
+        CHECK(render.due(0, 0));
+        CHECK(render.due(1, 0, false) && !render.due(1, 0.6, false));
+        render.reset();
+        CHECK(!render.due(1, 0.6, false) && render.due(1, 0.5, false) && render.due(1, 0.01, true));
+        limit.setting = 1;
+        limit.vsync = true;
+        limit.refresh = 120;
+        CHECK(limit.per_second() == 120);
+        limit.vr = true;
+        CHECK(limit.render_rate() == 0);
+        limit.vr = false;
+        limit.shown = 2;
+        CHECK(limit.render_rate() == 0);
+        limit.shown = 1;
+        limit.in_world = false;
+        CHECK(limit.render_rate() == 0);
+    }
+    // What a draw marked in the last picture counts as lately drawn at the next one, however many updates lie between, and
+    // no longer once a whole picture went by without it.
+    for (const unsigned limit : {0u, 45u, 30u, 10u, 1u}) {
+        xi12::native::RenderClock render;
+        uint64_t mark = UINT64_MAX, previous = UINT64_MAX;
+        int pictures = 0;
+        for (uint64_t frame = 0; frame < 600; ++frame) {
+            if (!render.due(limit, 1.0 / 60)) continue;
+            const bool drawn = pictures % 5 != 3;   // (left out of every fifth picture)
+            if (pictures) CHECK(xi12::native::drawn_lately(mark, frame, previous) == (pictures % 5 != 4));
+            if (drawn) mark = frame;
+            CHECK(xi12::native::drawn_lately(mark, frame, previous));   // drawn in this picture, or in the last
+            previous = frame;
+            ++pictures;
+        }
+        CHECK(pictures >= 10);
+    }
+    // One minute per setting. No identity, warm-up samples or latency fallback.
+    for (const unsigned engine : {15u, 30u}) {
+        xi12::native::BackgroundStartup startup;
+        xi12::native::RenderClock render;
+        FrameLimit saved;
+        saved.setting = 60;
+        saved.background = engine;
+        saved.render_background = 1;
+        saved.in_front = false;
+        saved.vsync = true;
+        saved.refresh = 60;
+        auto next = saved;
+        startup.apply(next, 1000, false);
+        CHECK(next.per_second() == 60 && next.render_rate() == 0);
+        CHECK(render.due(next.render_rate(), 0.01, false));
+        next = saved;
+        next.in_world = true;
+        startup.apply(next, 5000, true);
+        CHECK(next.per_second() == engine && next.render_rate() == 1);
+        int pictures = 0;
+        for (unsigned i = 0; i < engine * 60; ++i)
+            pictures += render.due(next.render_rate(), 1.0 / engine, false);
+        CHECK(pictures == 60);
+        CHECK(render.due(1, 2.4, false) && !render.due(1, 0.01, false));
+        CHECK(next.per_second() == engine && next.render_rate() == 1);
+        next = saved;
+        startup.apply(next, 68000, false);  // within 90 s, but this is a zone change
+        CHECK(next.per_second() == 30 && next.render_rate() == 0);
+        CHECK(render.due(next.render_rate(), 0.01, false) && render.due(0, 0.01, false));
+        next = saved;
+        next.in_world = true;
+        startup.apply(next, 72000, true);
+        CHECK(next.per_second() == engine && next.render_rate() == 1);
+        CHECK(render.due(1, 0.01, false) && !render.due(1, 0.01, false));
+        next.in_front = true;
+        CHECK(next.per_second() == 60 && render.due(next.render_rate(), 0.001, true));
+        CHECK(saved.background == engine && saved.render_background == 1);
+    }
+    {
+        xi12::native::BackgroundStartup startup;
+        FrameLimit saved;
+        saved.setting = 60;
+        saved.background = 5;
+        auto next = saved;
+        startup.apply(next, 100, false);
+        CHECK(next.background == 5);  // in front
+        saved.in_front = false;
+        next = saved;
+        startup.apply(next, 150, false);
+        CHECK(next.per_second() == 5);  // default, no render limit
+        saved.render_background = 1;
+        for (int mode : {0, 1, 2}) {
+            next = saved;
+            if (mode == 0) next.vr = true;
+            if (mode == 1) next.shown = 2;
+            if (mode == 2) next.background = 0;
+            startup.apply(next, 200, false);
+            CHECK(next.background == (mode == 2 ? 0u : 5u));
+        }
+        next = saved;
+        next.setting = 20;
+        startup.apply(next, 90099, false);
+        CHECK(next.per_second() == 20);
+        next = saved;
+        startup.apply(next, 90100, false);
+        CHECK(next.per_second() == 5);
+        next = saved;
+        startup.apply(next, 90200, true);
+        CHECK(next.per_second() == 30);  // entity arrived before the zone marker
+        next = saved;
+        next.setting = 20;
+        startup.apply(next, 95000, false);
+        CHECK(next.per_second() == 20);
+        xi12::native::BackgroundStartup backwards;
+        next = saved;
+        backwards.apply(next, 400, false);
+        CHECK(next.per_second() == 60);
+        next = saved;
+        backwards.apply(next, 350, false);
+        CHECK(next.per_second() == 5);
+        backwards.apply(next, 800, false);
+        CHECK(next.per_second() == 5);
+    }
     // A steady rate held by the limit: whole 60ths only, the game's own 60 a second, and spread evenly.
     for (const double rate : {165.0, 144.0, 120.0, 60.0, 45.0, 30.0}) {
         GameStep s;
@@ -84,6 +232,13 @@ int main() {
         for (int frame = 0; frame < 600; ++frame) total += s.next(1 / 60.0, frame < 300 ? 3 : 1);
         CHECK(std::fabs(total - (900 + 300)) <= 1 && std::fabs(s.real - 1) < 1e-9);
     }
+    // More frames than the count can hold (2^32: weeks without a limit): the ticks go on as before.
+    {
+        GameStep s;
+        s.count = 0xFFFFFFFEu;
+        for (int frame = 0; frame < 4; ++frame) CHECK(std::isfinite(s.next(1 / 60.0)) && std::isfinite(s.carry));
+        for (int frame = 0; frame < 8; ++frame) CHECK(s.next(1 / 60.0) == 1);
+    }
     // The limit's rate.
     FrameLimit l;
     l.in_world = true;
@@ -143,6 +298,21 @@ int main() {
         CHECK(g.per_second() == 0);   // the screen not known and no limit: no wait of ours
         g.refresh = 165, g.shown = 4, g.setting = 1;
         CHECK(std::fabs(g.per_second() - (165 - 165 * 165 / 3600.0) / 4) < 1e-9);   // 4x with G-Sync: 39.3 real for 157.4 shown
+        // Background FPS counts the game's updates (docs/FRAME-RATE.md): the frames made do not divide it, Max FPS still caps it.
+        g.setting = 144, g.in_front = false;
+        for (const uint32_t frames : { 1u, 2u, 4u })
+            for (const uint32_t behind : { 5u, 10u, 15u, 30u }) {
+                g.shown = frames, g.background = behind;
+                CHECK(g.per_second() == behind);
+            }
+        g.shown = 2, g.setting = 20, g.background = 15;
+        CHECK(g.per_second() == 10);
+        g.setting = 0, g.refresh = 0;
+        CHECK(g.per_second() == 15);   // no limit and the screen not known: the background's alone
+        g.setting = 144, g.background = 0;
+        CHECK(g.per_second() == 72);   // Same as Max FPS
+        g.background = 15, g.in_front = true;
+        CHECK(g.per_second() == 72);   // in front it says nothing
     }
 
     // The waits counted in frames. A countdown of 60 the game lowers once a frame at 150 frames a second: held to 30 a second.

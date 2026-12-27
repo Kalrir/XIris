@@ -1,6 +1,7 @@
 #pragma once
 #include "client_discovery.hpp"
 #include "game_clock.hpp"
+#include "background_startup.hpp"
 #include "game_waits.hpp"
 #include <windows.h>
 #include <string>
@@ -15,8 +16,8 @@ size_t tick_calls_move(ClientText text, const uintptr_t (&ticks)[2], uintptr_t a
 
 // The game's clock, ours. The game counts each frame as at least a whole 60th of a second (its tick), so it runs fast above
 // 60 frames a second and slow between 30 and 60. XIris answers the game's two tick functions itself (GameStep; smooth motion
-// in game_smooth.cpp), sets the game's own frame limit off and holds the rate (FrameLimit). Found and patched once for the
-// process at the first device, left in until the game ends. Left out (the game's own timing stays) when anything does not
+// in game_smooth.cpp), sets the game's own frame limit off and holds the rate (FrameLimit). Found and patched once for
+// each copy of the game at its first device, left in until the game ends. Left out (the game's own timing stays) when anything does not
 // match, or when another frame-rate tool (TrueFPS, FrameFix) is loaded first; one loaded after keeps its own limit and
 // XIris's steps aside.
 class GameTime {
@@ -33,12 +34,16 @@ public:
     // Why the game's own timing holds (for the panel), or nullptr while XIris's does.
     const char *why() const;
     // The interval the limit held the last frame to, seconds (0: no limit of ours): frame generation spaces its frames by it.
+    bool draw_frame() const { return draw_; }
+    bool render_limited() const { return render_.rate != 0; }
+    uint32_t render_rate() const { return render_.rate; }
+    void force_draw() { draw_ = true; render_.reset(); }
     double interval() const { return interval_; }
     // The routines given their own step now, and how many the client has (for the panel).
     static unsigned routines_on();
     static unsigned routines_present() { return routines_; }
     // The game's own event flag is set now (a talk, a cutscene: the game hands its control handle to the event's NPC).
-    static bool in_event() { return cutscene_.event_flag && *reinterpret_cast<const uint8_t *>(cutscene_.event_flag); }
+    static bool in_event();
     // The tick as the game's own call returning to `ret` reads it now: XIris's answer for that call site while its tick
     // functions are in (smooth_tick), else the game's tick function at `stock`. For XIris's copies of the game's routines.
     static float tick_at(uintptr_t ret, uintptr_t stock);
@@ -47,10 +52,18 @@ public:
         return !ranges_.players_end || (index >= ranges_.players && index < ranges_.players_end);
     }
     static const EntityRanges &entity_ranges() { return ranges_; }   // (all 0: not found)
+#ifdef XI12_SCENE_DEBUG
+    // The device test, where no game is loaded: a clock that patches nothing, so the frame limits hold, always in the world.
+    static void stand_in();
+#endif
 private:
-    void wait(double per_second);
+    static void forget();   // nothing of the copy of the game found last is read any more
+    void wait(double per_second, bool precise);
     double cutscene_speed(uintptr_t entity, uint32_t setting, bool in_world);
     GameStep step_{};
+    RenderClock render_{};
+    BackgroundStartup startup_{};
+    bool draw_ = true;
     HANDLE timer_ = nullptr;
     LARGE_INTEGER frequency_{}, last_{};
     LONGLONG deadline_ = 0;
@@ -63,6 +76,10 @@ private:
     std::string paused_menu_;
     GameWaits waits_{};
     static bool installed_, other_tool_;
+#ifdef XI12_SCENE_DEBUG
+    static bool stand_in_;
+#endif
+    static HMODULE module_;   // the copy of the game the rest was found in (null: none)
     static const char *why_;
     static unsigned routines_;
     static GameClockSites sites_;

@@ -82,10 +82,18 @@ end
 local MOUSE = GAME and CMD .. '.mouse'
 local BUTTON = { [1] = 1, [2] = 1, [3] = 1, [4] = 2, [5] = 2, [6] = 2, [7] = 3, [8] = 3, [9] = 3 }   -- (Windower's types: the window messages from WM_MOUSEMOVE on)
 local PRESS = { [1] = true, [3] = true, [4] = true, [6] = true, [7] = true, [9] = true }
-local kept = {}
+local kept, next_ask = {}, 0
 local function panel_has_mouse()
     local f = MOUSE and io.open(MOUSE, 'r')
-    if not f then return false end
+    if not f then
+        -- Gone: the renderer's graphics device was made again (the game left for the PlayOnline viewer and started from it
+        -- once more), or the line at load was never answered. Asked for again, at most every 5 s, never behind another line.
+        if MOUSE and #queue == 0 and not waiting and now() >= next_ask then
+            next_ask = now() + 5
+            send('panel mouse-file')
+        end
+        return false
+    end
     local taken = f:read(1) == '1'
     f:close()
     return taken

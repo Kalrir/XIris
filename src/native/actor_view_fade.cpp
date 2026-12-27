@@ -70,7 +70,7 @@ bool inputs(uintptr_t actor,BodyNearInput &in) {
 // Observes the ONE native point call inside the native producer. The validated call is at a point with an empty
 // x87 stack; forwards the exact ABI once. Only diagnostic/private memory is changed. Native R/r/scalar are copied
 // from this call site's verified stack layout, not reconstructed from a later frame's camera/pose snapshot.
-uint32_t __fastcall observe_point(uintptr_t actor,void *,uint32_t id,float *out) {
+__declspec(noinline) uint32_t __fastcall observe_point(uintptr_t actor,void *,uint32_t id,float *out) {
     const auto stack=uintptr_t(_AddressOfReturnAddress())+12;
     const auto result=reinterpret_cast<Point>(rd<uintptr_t>(rd<uintptr_t>(actor)+0x1c4))(actor,id,out);
     if(auto *o=object(actor)) {

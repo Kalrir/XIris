@@ -37,15 +37,22 @@ class LookMaps {
         Cascade cascade[kCascades];
     };
     ~LookMaps() { close(); }
-    // The pipelines and the maps on `device`, their views in `scene`'s heap (taken back by close()).
+    // The pipelines (those let_go() left stay) and the maps on `device`, their views in `scene`'s heap (taken back by
+    // let_go() and close()).
     HRESULT open(ID3D12Device *device, LookScene &scene);
-    bool ready() const { return root_ != nullptr; }
+    bool ready() const { return maps_[0] != nullptr; }   // (all or none: a failed open closes)
+    // The maps and their memory, the GPU done with them; the pipelines stay for the next open().
+    void let_go();
+    // Whether the last draw recorded left the maps readable; put back when its list is thrown away and never runs.
+    bool readable() const { return reading_; }
+    void readable(bool was) { reading_ = was; }
     // In job slot `r`'s list: the maps for `slot`'s picture. The Info's address (look_sun.hlsl's t0), or 0: no light.
     D3D12_GPU_VIRTUAL_ADDRESS draw(ID3D12GraphicsCommandList *list, const Slot &slot, unsigned r, const wchar_t *mapping, FILE *log);
     void close();
 
   private:
     template <class T> using ComPtr = Microsoft::WRL::ComPtr<T>;
+    HRESULT make_pipelines();
     HRESULT upload(UINT64 size, ComPtr<ID3D12Resource> &out, void **mapped);
     ID3D12Resource *pool(const Slot &slot, const wchar_t *mapping, FILE *log);
     ComPtr<ID3D12Device> dev_;

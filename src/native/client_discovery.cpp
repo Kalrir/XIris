@@ -63,6 +63,58 @@ uintptr_t ClientText::data_operand(uintptr_t address, size_t length) const {
     return in(data_start, data_size) || in(rdata_start, rdata_size) ? value : 0;
 }
 
+SceneDrawSite discover_scene_draw(ClientText text) {
+    const auto entry = text.find("F6 41 04 04 74 19 8B 44 24 04 C6 05");
+    // The short jz must lead to the one-argument return. Never copy it to a trampoline.
+    if (!entry || !text.matches(entry + 0x1f, "C2 04 00")) return {};
+    uintptr_t call = 0;
+    const auto *bytes = reinterpret_cast<const uint8_t *>(text.start);
+    for (size_t i = 0; i + 5 <= text.size; ++i) {
+        if (bytes[i] != 0xe8 || text.branch(text.start + i) != entry) continue;
+        if (call) return {};
+        call = text.start + i;
+    }
+    return call ? SceneDrawSite{entry, call} : SceneDrawSite{};
+}
+
+uintptr_t discover_model_draw(ClientText text) {
+    const auto entry = text.find("83 EC 50 53 55 56 57 8B D9 6A 00 89");
+    if (!entry) return 0;
+    // sub esp,50h and four saved registers put args 5 and 6 at esp+74h and esp+78h.
+    // Accept only a pair of explicit zero stores through those pointers at the same
+    // stack depth (including the temporary push 0), followed by the six-argument return.
+    const auto *p = reinterpret_cast<const uint8_t *>(entry);
+    const auto available = text.size - (entry - text.start);
+    unsigned outputs[2]{};
+    // With the temporary push still on the stack, this client loads both output
+    // pointers before storing zero. The intervening byte moves only use DL.
+    // Match the whole sequence, never assume arbitrary instructions preserve EAX/ECX.
+    if (text.matches(entry + 0x24, "8B 44 24 78 8A 91 21 09 00 00 8B 4C 24 7C "
+                                   "C7 00 00 00 00 00 88 54 24 17 C7 01 00 00 00 00"))
+        outputs[1] = 3;
+    for (size_t i = 11; outputs[1] != 3 && i + 10 <= available && i < 256; ++i) {
+        if (p[i] == 0xc2 && p[i+2] == 0) break;
+        if (p[i] != 0x8b || (p[i+1] & 0xc7) != 0x44 || p[i+2] != 0x24) continue;
+        const unsigned reg = (p[i+1] >> 3) & 7, offset = p[i+3];
+        if (reg == 4 || reg == 5 || offset < 0x74 || offset > 0x7c || offset % 4) continue;
+        const auto *store = p + i + 4;
+        if (!((store[0] == 0xc7 && store[1] == reg && !word(entry + i + 6)) ||
+              (store[0] == 0x83 && store[1] == (0x20 | reg) && store[2] == 0))) continue;
+        for (unsigned depth = 0; depth < 2; ++depth) {
+            if (offset == 0x74 + depth * 4) outputs[depth] |= 1;
+            if (offset == 0x78 + depth * 4) outputs[depth] |= 2;
+        }
+    }
+    if (outputs[0] != 3 && outputs[1] != 3) return 0;
+    // The observed ret is at +0x14C0. Require all four saved registers in
+    // reverse order at the first stack restore, even in the extended window.
+    const auto limit = (std::min)(available, size_t(8192));
+    for (size_t i = 11; i + 6 <= limit; ++i)
+        if (p[i] == 0x83 && p[i+1] == 0xc4 && p[i+2] == 0x50 && p[i+3] == 0xc2)
+            return text.matches(entry + i - 4, "5F 5E 5D 5B 83 C4 50 C2 18 00") ? entry : 0;
+    return 0;
+}
+
 bool discover_eye_processor(ClientText text, uintptr_t vtable, EyeProcessor &out) {
     out = {};
     // All three methods must belong to the same loaded, read-only native table.
@@ -741,7 +793,7 @@ const char *discover_transport_caster(ClientText text, const WorldCasterLayout &
         return "actor server hide flag";
 
     out = {draw, position, angles, identity, z, y, x, translate, list, word(draw + 0x20),
-        *reinterpret_cast<const uint8_t *>(draw + 0x4c), word(position + 2), word(angles + 2), matrix,
+        *reinterpret_cast<const uint8_t *>(draw + 0x4c), word(position + 2), word(angles + 2),
         *reinterpret_cast<const uint8_t *>(next + 3), hide.offset, hide.bit};
     return nullptr;
 }
@@ -786,13 +838,10 @@ const char *discover_world_caster_layout(ClientText text, const EnvironmentHooks
     if (count != byte(next + 17) || byte(groups + 2) != byte(step + 31))
         return "inconsistent scenery pool or group count";
 
-    const auto area = instance + 0xa3d;
-    const auto area_state = text.matches(area, "8B 85 ?? ?? ?? ?? 8B 8E ?? ?? ?? ?? 3B C1 0F 84 ?? ?? ?? ?? 85 C9 89 8D ?? ?? ?? ?? 0F 84") &&
-        word(area + 2) == word(area + 24) ? word(area + 2) : 0;
     out = {pool + int8_t(byte(pool_test + 13)), pool + int8_t(count), pool + int8_t(byte(walk + 13)),
         byte(next_pool + 10), word(next + 11), byte(walk + 24), byte(lod + 7), byte(transform + 2), word(alpha + 3),
         byte(groups + 2), byte(groups + 5), byte(step + 35), byte(draw + 36), byte(draw + 14),
-        word(step + 9), byte(blend + 3), byte(draw + 2), byte(draw + 33), area_state};
+        word(step + 9), byte(blend + 3), byte(draw + 2), byte(draw + 33)};
 
     const auto fixed_call = next_pool - 0x16;
     if (text.matches(fixed_call, "8B 44 24 18 39 58 ?? 74 ?? 8B C8 8D 41 ?? 8B CD 50 E8")) {
@@ -829,7 +878,7 @@ const char *discover_world_caster_layout(ClientText text, const EnvironmentHooks
                     part_bias + byte(fixed_blend + 3) == out.mesh_blend &&
                     list_offset < count_offset && count_offset < record_step) {
                     out.fixed = {byte(records + 13), byte(records + 10), record_step,
-                        list_offset, count_offset, byte(fixed_bind + 15)};
+                        list_offset, count_offset};
                     out.fixed.call = records + 0x2e; out.fixed.routine = fixed;
                 }
             }
@@ -854,7 +903,7 @@ const char *discover_world_caster_layout(ClientText text, const EnvironmentHooks
         text.matches(texture, "85 C0 74 ?? 8B 48 ?? 85 C9 74 ?? 8B C1 EB ?? 8B 40 ?? 8B 0D") &&
         text.matches(environment.projection_call - 0x770, "8B 15 ?? ?? ?? ?? 6A 05 6A 19 8B 42 0C 50 8B 08 FF 91 C8 00 00 00 8B 15 ?? ?? ?? ?? 6A 60 6A 18") &&
         text.matches(environment.projection_call - 0x5f4, "8B 15 ?? ?? ?? ?? 6A 06 6A 04 53 8B 42 0C 50 8B 08 FF 91 FC 00 00 00 8B 15 ?? ?? ?? ?? 6A 02 6A 05 53 8B 42 0C 50 8B 08 FF 91 FC 00 00 00 8B 15 ?? ?? ?? ?? 57 6A 06 53")) {
-        out.cutout = {byte(split + 2), byte(split + 0x13), word(split + 0x16), word(clip_box + 14), byte(split + 0x22),
+        out.cutout = {byte(split + 2), byte(split + 0x13), word(split + 0x16), byte(split + 0x22),
             word(split + 0x48), word(split + 0x64), byte(instance + 0x11f4), byte(texture + 6), byte(texture + 0x11)};
     }
 
@@ -913,7 +962,6 @@ const char *discover_world_caster_layout(ClientText text, const EnvironmentHooks
     for (unsigned i = 0; i < pixel_lines; ++i)
         if (line(pixel_table, i) != pixel[i])
             return nullptr;
-    out.cutout.packed_mode = word(mode + 2);
     out.cutout.packed_vertices = word(packed + 13);
     out.cutout.packed_triangles = byte(packed + 31);
     out.cutout.packed_stride = byte(packed + 7);
@@ -1011,19 +1059,6 @@ const char *discover_actor_render(ClientText text, ActorRender &out) {
         !text.matches(x87 + 0x93, "8B 82 8E 00 00 00 8B 9A 96 00 00 00 89 44 24 18 8B 82 92 00 00 00 8B 54 24 2C 89 44 24 1C") ||
         !text.matches(x87 + 0xb7, "8B 82 9A 00 00 00"))
         return "deformation dispatcher or model resource fields";
-    render.cpu_feature[0] = text.branch(render.deform + 3);
-    render.cpu_feature[1] = text.branch(render.deform + 12);
-    constexpr uint8_t getter_a[]{0x8a, 0x40, 9, 0xc3};
-    constexpr uint8_t getter_b[]{0x8a, 0x40, 12, 0xc3};
-    const auto valid_getter = [&](uintptr_t entry, const uint8_t *tail) {
-        return text.contains(entry, 9) && *reinterpret_cast<const uint8_t *>(entry) == 0xa1 &&
-            std::memcmp(reinterpret_cast<const void *>(entry + 5), tail, 4) == 0;
-    };
-    if (!valid_getter(render.cpu_feature[0], getter_a) || !valid_getter(render.cpu_feature[1], getter_b) ||
-        !text.data_operand(render.cpu_feature[0] + 1) ||
-        word(render.cpu_feature[0] + 1) != word(render.cpu_feature[1] + 1)) {
-        render.cpu_feature[0] = render.cpu_feature[1] = 0;
-    }
     render.resources = data(text, "83 C4 04 8D 4C 24 1C 50 51 8B 0D ?? ?? ?? ?? E8 ?? ?? ?? ??", 11);
     render.textures = data(text, "8B 54 24 1C 8B 0D ?? ?? ?? ?? 8D 46 02 52 50 E8 ?? ?? ?? ??", 6);
     render.device = data(text, "8D 4C 24 3C 50 51 E8 ?? ?? ?? ?? 8B 0D ?? ?? ?? ?? 83 C4 08", 13);
@@ -1179,13 +1214,6 @@ const char *discover_actor_pose(ClientText text, ActorPose &out) {
     pose.primary_light = data(text, "FF 92 BC 01 00 00 50 A1 ?? ?? ?? ?? 83 C0 34 8D 4C 24 54 50", 8);
     if (!pose.constrain || !pose.constraint_value || !pose.blend || !pose.position || !pose.prepare_lights || !pose.primary_light)
         return "diagnostic pose constraints or provisional lighting";
-
-    const auto allocate = text.find("56 68 C8 00 00 00 8B F1 E8 ?? ?? ?? ?? 83 C4 04 85 C0 74 ?? 8B C8 E8");
-    const auto constructor = text.branch(allocate + 0x16);
-    if (allocate && constructor &&
-        text.matches(constructor, "53 56 8B F1 57 8D 4E 08 C7 06 ?? ?? ?? ?? E8") &&
-        text.matches(constructor + 0x5f, "C7 86 ?? ?? ?? ?? 00 00 80 BF C7 86 ?? ?? ?? ?? FF FF FF FF 8B C6 5F 5E 5B C3"))
-        pose.initial_skeleton_blend = word(constructor + 0x61);
 
     out = pose;
     return nullptr;

@@ -278,7 +278,7 @@ bool replay_prepare(Image *picture) {
     bt.BlendOp=bt.BlendOpAlpha=D3D12_BLEND_OP_ADD;
     p.DepthStencilState.DepthEnable=TRUE; p.DepthStencilState.DepthWriteMask=D3D12_DEPTH_WRITE_MASK_ZERO;
     p.DepthStencilState.DepthFunc=D3D12_COMPARISON_FUNC_LESS_EQUAL;
-    replay_fan_pso_.Reset(); replay_copy_pso_.Reset();
+    r_.release_later(replay_fan_pso_.Detach()); r_.release_later(replay_copy_pso_.Detach());   // (the last frame may still be drawing with them)
     if (FAILED(r_.dev->CreateGraphicsPipelineState(&p,IID_PPV_ARGS(&replay_fan_pso_)))) return false;
     // the copy into the picture: straight
     bt.BlendEnable=FALSE; p.DepthStencilState=D3D12_DEPTH_STENCIL_DESC{}; p.DSVFormat=DXGI_FORMAT_UNKNOWN;
@@ -399,10 +399,10 @@ void replay_called(uintptr_t element,size_t before,uint64_t flushes) {
     }
     else replay_rep_walk_=UINT64_MAX;
 }
-void replay_hooks() {   // once, from the first draw the replay sees
-    static bool tried=false;
-    if (tried) return;
-    tried=true;
+bool replay_hooks_tried_=false;
+void replay_hooks() {   // once a device, from the first draw the replay sees (its teardown takes them out again; another's stay its own)
+    if (replay_hooks_tried_ || replay_device_) return;
+    replay_hooks_tried_=true;
     const ClientText t=ClientText::loaded(uintptr_t(GetModuleHandleW(L"FFXiMain.dll")));
     const uintptr_t walk=t.find("51 A1 ?? ?? ?? ?? 53 8B D9 55 8B 88 90 0A 00 00 56 57 8B AC 88 10 0A 00 00");
     const uintptr_t particle=walk && t.matches(walk+0x3b,"68") ? *reinterpret_cast<const uint32_t *>(walk+0x3c) : 0;
@@ -451,6 +451,7 @@ void replay_teardown() {
     if (replay_runs_ || !replay_why_.empty())
         log("native: spell distortion: %llu runs, %llu steps (%llu held again without the game's call, %llu blending nothing left out, "
             "%llu lost), %llu in the longest run",replay_runs_,replay_steps_n_,replay_repeats_,replay_still_,replay_lost_,replay_most_);
+    replay_steps_.clear(); replay_copy_held_=false;   // (a frame that never ended: nothing draws them now)
     for (const auto &[why,n]:replay_why_) log("native: spell distortion: %llu draws not a step (%s)",n,why.c_str());
     if (replay_device_==this) { game::remove(replay_particle_patch_); game::remove(replay_walk_patch_); replay_device_=nullptr; }
 }

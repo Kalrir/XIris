@@ -16,10 +16,10 @@ cbuffer lamp_job : register(b1) {
                              // 0: the meters take no lamps); z: how many wide lamps; w: a lamp's own body (within 1 unit
                              // of its light) takes its light whichever way it faces
     uint4 lamp_columns;      // x, y: the grid's columns across world x and z (0: none)
-    float4 lamp_grid;        // x, y: the grid's corner (world x, z); z: one over a column's width
+    float4 lamp_grid;        // x, y: the grid's corner (world x, z); z: one over a column's width; w: nothing
     float4 lamp_at[LAMPS_MAX];      // each: its point in the world; w: its reach
     float4 lamp_colour[LAMPS_MAX];  // each: its colour times its power; w: its width in units (soft shadows; below 0: lamp_stop)
-    uint4 lamp_kinds[LAMPS_MAX / 64];   // two bits a lamp (lamp i: word i / 16): 0 the game's light where the game has it,
+    uint4 lamp_kinds[LAMPS_MAX / 64];   // two bits a lamp (lamp i: word i / 16): 0 the game's light where the game has it (no halo),
                                         // 1 the game's light lit from the lamp you see, 2 a light of our own, 3 a spell's
                                         // (effect_lights.inl: spell_ball below)
     uint4 lamp_own[LAMPS_MAX / 16];     // a byte a lamp (lamp i: word i / 4): its own body, which never blocks its light

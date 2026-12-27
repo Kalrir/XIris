@@ -8,6 +8,7 @@ namespace xi12::native {
 
 ZoneEnvironment *ZoneEnvironment::active_ = nullptr;
 uintptr_t ZoneEnvironment::celestial_stock_ = 0;
+uintptr_t ZoneEnvironment::projection_stock_ = 0;
 namespace {
 // The time-of-day reader and its detour: kept for the module's life, so a call that reaches the hook after the environment
 // shut down (a patch chained over ours) still runs the game's routine.
@@ -43,6 +44,7 @@ bool ZoneEnvironment::init(IDirect3DDevice8 &device, PublishLight publish, World
     const uint32_t relative = uint32_t(reinterpret_cast<uintptr_t>(&projection_hook) - hooks_.projection_call - 5);
     device_ = &device;
     publish_ = publish;
+    projection_stock_ = hooks_.set_transform;
     active_ = this;
     if (!game::write_code(hooks_.projection_call + 1, &relative, sizeof relative)) {
         active_ = nullptr;
@@ -286,6 +288,9 @@ void ZoneEnvironment::producer_hook() {
 }
 
 HRESULT __fastcall ZoneEnvironment::projection_hook(uintptr_t wrapper, void *, DWORD state, const D3DMATRIX *matrix) {
+    // As celestial_hook: reached after the environment shut down (its restore failed, or a patch is chained over ours).
+    if (!active_)
+        return reinterpret_cast<SetTransform>(projection_stock_)(wrapper, state, matrix);
     auto &env = *active_;
     const HRESULT hr = reinterpret_cast<SetTransform>(env.hooks_.set_transform)(wrapper, state, matrix);
     const auto renderer = reinterpret_cast<uintptr_t>(matrix) - env.hooks_.projection_offset;
@@ -357,8 +362,14 @@ uint32_t ZoneEnvironment::local_name(char (&name)[29]) {
     return local_id_;
 }
 
-void ZoneEnvironment::end_frame() {
-    if (active_ == this && !fresh_)
+// A deliberately omitted scene has no projection sample. Use the same entity as the
+// movement clock, and keep a missing zone distinct from an undiscovered zone marker.
+bool ZoneEnvironment::in_world(uintptr_t local) const {
+    return player_.entries ? local && (!sets_.zone || zone_kind().known) : fresh_ && light_.player;
+}
+
+void ZoneEnvironment::end_frame(bool expect_light) {
+    if (active_ == this && expect_light && !fresh_)
         ++frames_without_light_;
     fresh_ = false;
     // This frame's arc calls (already handed to the frame recorder): into the session's totals and the recent window

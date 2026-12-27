@@ -53,8 +53,8 @@ inline uint32_t clip_size(uint32_t raw) {
     return bytes;
 }
 
-inline Animation body(uint32_t actor, uint32_t bones, uint32_t frame) {
-    Animation input{frame, bones, 0, 0};
+inline Animation body(uint32_t actor) {
+    Animation input{};
     std::memcpy(input.position, reinterpret_cast<const void *>(actor + 0x678), 12);
     std::memcpy(input.direction, reinterpret_cast<const void *>(actor + 0x688), 12);
     input.scale[0] = read<float>(actor + 0x698);
@@ -116,7 +116,7 @@ void motions(uint32_t motion_start, uint32_t model, F &&visit) {
             if (count++ == 128)
                 throw std::runtime_error("Motion queue exceeds verified bound");
             auto handle = sampled ? rd(node + 0x34) : 0, next = rd(node + 4);
-            visit(node, handle, Motion{0, layer, 0, sampled ? read<float>(node + 0x24) : 0.f,
+            visit(node, handle, Motion{layer, sampled ? read<float>(node + 0x24) : 0.f,
                               read<float>(node + 0x10), read<float>(node + 0x1c),
                               next ? read<float>(next + 0x10) : 0.f});
         }

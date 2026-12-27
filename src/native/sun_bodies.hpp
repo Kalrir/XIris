@@ -67,6 +67,13 @@ inline bool sun_body_hue(const float *light, const float *zone) {
     return true;
 }
 
+// What a character keeps of one of its own directional lights that is no copy of the zone's, in a cave whose fixed light
+// the meters carry (`left`: 1 less the cave's share): that light again, whatever its angle (Kuftal Tunnel's points 35
+// degrees off the zone's). With our own lamps off, a light of another hue may be the game's lamp and stays whole.
+inline float sun_body_cave_keep(const float *light, const float *zone, bool our_lamps, float left) {
+    return left < 1.f && (our_lamps || sun_body_hue(light, zone)) ? left : 1.f;
+}
+
 // How a copy is told. Strict (the game's daylight layers, compared in the view's space): within kSunAngleDegrees and
 // between kSunShare and kSunShareMax of the zone light's brightness. Body (a character, in the world's space): within
 // kSunAngleDegrees at any brightness that is not black; a light straight down (within kSunAngleDegrees of +y) needs the
@@ -214,6 +221,8 @@ public:
         while ((uint64_t(smallest) << orders_) < size) ++orders_;
         ++orders_;   // order k: smallest << k bytes; the last is the whole pool
         free_.assign(orders_, {});
+        // Room for every block of each size now: none is asked for when blocks go in and out (forget() runs with no memory left).
+        for (uint32_t k = 0; k < orders_; ++k) free_[k].reserve(size_t(1) << (orders_ - 1 - k));
         free_[orders_ - 1].push_back(0);
         taken_.assign(size / smallest, 0);
     }

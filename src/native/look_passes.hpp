@@ -31,7 +31,8 @@ public:
                      // This frame's motion picture (the depth's size, made with the kinds): the lines' history follows it,
                      // and a made frame's shapes move along it. fresh: this frame's motion starts afresh (no history).
                      // share: a made frame of frame generation, its share of the way back to the frame before (0: real).
-                     D3D12_CPU_DESCRIPTOR_HANDLE motion; bool has_motion, fresh; float share; };
+                     // previous_picture: the frame the last picture was drawn in (game updates without one can lie between).
+                     D3D12_CPU_DESCRIPTOR_HANDLE motion; bool has_motion, fresh; float share; uint64_t previous_picture; };
     // Other programs' outlines (actor_outlines.hpp): the rings' mask and its bodies' depth (LookMotion::rings, the
     // window's size); the world depth (the world picture's real size, width x height) and the frame's camera shift it was
     // drawn with (its pixels, y down); the largest ring asked for (pixels of the window, copies round the circle).

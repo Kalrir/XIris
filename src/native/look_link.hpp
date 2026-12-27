@@ -92,6 +92,9 @@ class LookLink {
     // A new generation of shared textures (sizes and formats from `g`; its number is assigned here). The caller keeps
     // the old textures until its own GPU is done with them.
     bool publish(const look::Generation &g, Textures &out);
+    // Nothing has wanted the pictures for a while: the helper lets go of the last generation too (it otherwise keeps it until
+    // a newer one). The caller lets go of its own; the next publish makes new ones.
+    void let_pictures_go();
     // The gate, at the cut, with no CPU wait: alive, Ready, `generation` acknowledged, done not past the last hand-off.
     bool usable(uint64_t generation, const char *&why);
     // On the renderer's queue, right after the inputs' submission: writes the slot (its n is set here), then
@@ -160,11 +163,16 @@ class LookLink {
     // helper's state for them (look::PartOff / PartReady / PartFailed and why).
     ID3D12Resource *bounce_light() const { return bounce_light_.Get(); }
     ID3D12Resource *bounce_reach() const { return bounce_reach_.Get(); }
-    // Bounce light's two pictures made now, if they are not (once a link: after a failure, not again). True: they are
-    // there, and a generation may then ask the helper to open bounce light (look::GenerationBounce).
+    // Bounce light's two pictures made now, if they are not (once a link: after a failure, not again; ones that were let go
+    // are tried again every 30 seconds). True: they are there, and a generation may then ask the helper to open bounce light
+    // (look::GenerationBounce).
     bool make_bounce();
     // ... let go (the helper could not open bounce light: it holds none of them then).
     void drop_bounce();
+    // Nothing has wanted bounce light for a while: its two pictures let go, and the helper's own memory for it with them
+    // (it keeps its programs). make_bounce brings both back, with no new generation. Only once bounce_status says ready.
+    void let_bounce_go();
+    bool bounce_resting() const { return bounce_resting_; }   // ... let go so, and not made again yet
     // They were tried on this link and are not there (no memory, or let go after the helper's failure).
     bool bounce_unmade() const { return bounce_tried_ && !bounce_light_; }
     void bounce_status(long &state, unsigned &result) const;
@@ -239,5 +247,8 @@ class LookLink {
     bool nvidia_early_ = false;
     uint32_t light_early_ = look::EarlyAll;   // (every part at the start, as before version 54, unless the renderer says)
     bool bounce_tried_ = false;               // make_bounce tried on this link
+    ULONGLONG bounce_tried_at_ = 0;           // ... when last
+    bool bounce_resting_ = false;             // let_bounce_go let them go: they may be made again
+    uint64_t bounce_number_ = 0;              // the last pair made (Control::bounce_pictures)
 };
 }

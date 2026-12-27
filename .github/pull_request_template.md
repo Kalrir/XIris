@@ -4,6 +4,8 @@
 
 ## Why
 
+## The same mistake elsewhere: what I searched for, and what I found.
+
 ## Tested
 
 <!-- What was run, where, and the numbers: the offline tests (scripts\Test.ps1), and for anything on screen a picture before and after. -->

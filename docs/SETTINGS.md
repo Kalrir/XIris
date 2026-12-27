@@ -14,6 +14,33 @@ Drag a Home section by its title to move it. Widen the panel for two columns. Ea
 layout are kept separately from shared looks in `xiris\settings\characters\<name>.txt.home`.
 The header shows the game frame rate and average time per frame before frame generation.
 
+Under **Display → Frame Rate**, **Max FPS** sets the overall limit. **Background FPS** applies when
+you switch away or minimize the game. With many characters open, choose **1 FPS** for one frame
+and up to 15 game updates per second, or **1 FPS (Faster Response)** for one frame and up to 30 updates.
+Both pause **XIris Graphics** in the background and resume it when you switch back.
+
+Choosing a number or **Same as Max FPS** restores drawing on every background update. **Custom**
+appears when the background limits set in chat or `xiris.ini` don't match a menu choice.
+You can set a separate drawing limit for the active window in chat or `xiris.ini`. Changing
+**Background FPS** preserves that limit. See [frame rate settings](FRAME-RATE.md) for examples, exceptions and loading behavior.
+
+**Zones** (`/xiris zones`) gives a zone its own settings. **+ Add** puts the zone you are in on the list; click a zone to
+change its settings on the usual pages, and **Done** (at the top) goes back. Only what you change there is used in that
+zone: everything else follows your normal settings, now and when you change those later. A setting put back to its normal
+value is no longer the zone's own. A zone can have its own Lighting mode and nearly every other setting, upscaling, frame
+generation, frame rates and DLSS 5 too. The Quality Preset, V-Sync, HDR, the headset's settings and the panel's own are the
+same everywhere. Path Tracing needs upscaling: with it Off, a zone with Path Tracing uses Quality.
+While you are in a zone with settings of its own, its name stands in mint at the top of the panel (click it to open them) and the
+names of those settings are in mint too: changing one there changes it for that zone, and its reset mark (↺) puts it back to
+your normal setting. You can change a zone you are not in, but you see it only once you are there. The cards
+for where you are light up in mint. **Copy to…** gives another zone the same settings. Zone settings are kept for each character, in
+`xiris\settings\characters\<name>.txt.zones`; a settings code and Copy From leave them out, and Reset All Settings keeps them.
+
+**Caves & Indoors**, always first on that page, holds settings for every cave and indoor zone at once: the zones the game
+itself lights as indoors (not Al'Taieu, which is open ground). They go over your normal settings, and a zone's own settings go
+over them, so resetting a cave zone's setting puts it back to the Caves & Indoors one where there is one. **Mog House** is one
+entry for every Mog House, both floors: add it while you are in one, or pick it in **Copy to…**; it counts as indoors.
+
 The pages are down the left side. The panel shows what can act now: a setting that needs another lighting, another card
 or a switch that is off is not there, and neither is a page with nothing to set. A feature's switch is on its heading:
 switch it on and its settings appear under it. Point at a setting and the strip at the bottom says what it does.
@@ -37,11 +64,17 @@ character, as a click in the panel is, and reaches only the game it is typed in:
 
 | Command | Setting |
 | --- | --- |
-| `/xiris off`, `/xiris on` (or `/xiris graphics off`, `on`) | XIris Graphics. Off shows the game's own picture: everything XIris adds waits, except V-Sync, HDR, Max FPS, Background FPS, Cutscene Speed and Maximum LOD |
+| `/xiris fps` | Toggle the FPS counter |
+| `/xiris fps 60` | Max FPS. Accepts `20` to `1000`, `screen` or `off` |
+| `/xiris fps render 30` | Frames per second while active. Accepts `5` to `1000` or `off` |
+| `/xiris fps background 15` | Background game updates per second. Accepts `5` to `1000` or `off` |
+| `/xiris fps renderbg 1` | Background frames per second. Accepts `1` to `1000` or `off` |
+| `/xiris off`, `/xiris on` (or `/xiris graphics off`, `on`) | XIris Graphics. Off shows the game's own picture: everything XIris adds waits, except V-Sync, Max FPS, Background FPS, drawing limits, Cutscene Speed and Ambient Light |
 | `/xiris preset off`, `low`, `medium`, `high`, `ultra` | Quality Preset. `off` sets Lighting to Off (the game's own lighting); the preset picked before stays under it |
 | `/xiris pt off`, `/xiris pt on` | Lighting: `on` picks Path Tracing, `off` goes back to Ray Tracing. Where path tracing cannot run, the panel's top says what it needs |
 | `/xiris cel off`, `/xiris cel on` | Cel Shading |
-| `/xiris hdr off`, `/xiris hdr on` | HDR, while Windows' HDR is on for the screen |
+| `/xiris ambient` (on, or off when it is on), `/xiris ambient on`, `off` | Ambient Light. `/xiris ambient` alone can go on a key (Windower's `bind`, Ashita's `/bind`) to switch it with one key |
+| `/xiris hdr off`, `/xiris hdr on` | HDR, while Windows' HDR is on for the screen and XIris Graphics is on |
 
 Several games at once (multiboxing) each keep their own settings: a change in one game never reaches another, even when
 they all start from the same folder. A character who has no saved settings yet starts from the look saved before XIris
@@ -84,18 +117,18 @@ greyed with Lighting Off, and keeps its level under it.
 | Page | What is there |
 |---|---|
 | (top of the panel) | XIris Graphics (off: the game's original look, to compare), Lighting, Quality Preset |
-| Display | V-Sync, Max FPS (Match Display at start; the game keeps its normal speed at any rate), Background FPS, FPS Counter (`/xiris fps`) and, under it, Frame Time Breakdown (where the graphics card's time goes and what holds the frame rate; one frame in eight is measured, only while it shows); Frame Generation and its Frame Generator: NVIDIA's (2x on RTX 40 and newer, 3x and 4x on RTX 50, with NVIDIA Reflex on while it runs) or AMD's FSR (2x, on any card). Without G-Sync the frames shown follow the screen's refresh, so frame generation holds the game at the refresh divided by 2, 3 or 4 (82.5 FPS at 2x on a 165 Hz screen), whatever Max FPS says; HDR (a trial, off at first, while Windows' HDR is on for the screen: menus, chat and names at Paper White (Brightness), 200 nits at first start or, with Use Windows Setting, Windows' own SDR content brightness; Peak Brightness; Sunlight and Sky Brightness); Cutscene Speed |
+| Display | V-Sync, Max FPS (Match Display at start; the game keeps its normal speed at any rate; loading screens, the title screen and character selection follow it too), Background FPS, FPS Counter (`/xiris fps`) and, under it, Frame Time Breakdown (where the graphics card's time goes and what holds the frame rate; one frame in eight is measured, only while it shows); Frame Generation and its Frame Generator: NVIDIA's (2x on RTX 40 and newer, 3x and 4x on RTX 50, with NVIDIA Reflex on while it runs) or AMD's FSR (2x, on any card). Without G-Sync the frames shown follow the screen's refresh, so frame generation holds the game at the refresh divided by 2, 3 or 4 (82.5 FPS at 2x on a 165 Hz screen), whatever Max FPS says; HDR (a trial, off at first, while Windows' HDR is on for the screen: menus, chat and names at Paper White (Brightness), 200 nits at first start or, with Use Windows Setting, Windows' own SDR content brightness; Peak Brightness; Sunlight and Sky Brightness); Cutscene Speed (2x to 6x; dialogue choices stay at normal speed while open) |
 | Image Quality | Upscaler: Automatic (DLSS where it runs, else FSR), NVIDIA DLSS or AMD FSR; its modes: Off (at first start), DLAA (FSR: Native AA), Quality, Balanced, Performance; Render Scale. Sharpening (10% at first start), Maximum Level of Detail (LOD), Anisotropic Filtering; Draw Distance (off at first: the zone's land out to 2000 units, past where the game's camera lists stop it); Brightness, Contrast, Dark Areas (only the dark parts), Color and Warmth, -100 to +100% (0% at first: the picture as it is), for the world alone, not menus, chat or names |
-| Light & Shadow | Sun & Moon (Enhanced Sun & Moon Lighting and Shadow Strength under Shadow Maps, light angle, soft shadows and their softness, terrain shadow smoothing); Shadow Darkness, Character Shadow Darkness, Original Surface Shading; Night Darkness, Minimum Brightness, Cave Brightness (how bright caves, rooms and covered places are, 0 to 200 %; a zone the game itself marks as a cave counts as covered throughout, and when the weather turns a zone between sunlight and cave light, XIris follows the game's blend; a line under it says what XIris takes the zone to be); Global Illumination (its intensity, skylight, secondary bounces, color bleeding), Ambient Occlusion (AO, on characters too); with Path Tracing: light bounces, lamp sampling, Ray Reconstruction Model, AMD Ray Regeneration; Distant Lighting (on: sun and moon shadows and Global Illumination as far as the land drawn; off: they fade out by about 350 units) |
-| Environmental Lighting | Every light the game places in the scenery: intensity, Indirect Lamp Lighting (0 % leaves lamps out of GI), range, shadow softness, draw distance; whether crystals give light (lit windows always do), Realistic Light Sources (a trial); Illuminated Lanterns, light halos; Avatar & Monster Glow, Character Brightness (players, NPCs and monsters, in every XIris lighting mode) and path tracing's Character Ambient Light (the even light that keeps them from going dark in shade, 0 to 200 %; 100 %: as the ground around them). The big glows the game draws around far houses show only with Lighting Off |
-| Effect Lighting | The strength of spells, job abilities, weapon skills, monster moves, pets, summons and trusts, items, crafting and weapon glows, 0 to 300 % each, 0 % that kind's light off; whose effects give light: yours, other players', monsters' and NPCs'; range; the maximum number of lights at once |
+| Light & Shadow | Sun & Moon (Enhanced Sun & Moon Lighting and Shadow Strength under Shadow Maps, light angle, soft shadows and their softness, terrain shadow smoothing); Shadow Darkness, Character Shadow Darkness, Original Surface Shading; Ambient Light (off at first; with every lighting, Off and XIris Graphics off too: nothing the game or XIris lights gets less even light than its Ambient Intensity, 50 % at first, keeping its colour; in place of Windower's `game_forceambientlight` and Ashita's `/ambient`, which have no effect on the world XIris draws); Night Darkness, Minimum Brightness, Cave Brightness (how bright caves, rooms and covered places are, 0 to 200 %; a zone the game itself marks as a cave counts as covered throughout, and when the weather turns a zone between sunlight and cave light, XIris follows the game's blend; a line under it says what XIris takes the zone to be); Global Illumination (its intensity, skylight, secondary bounces, color bleeding), Ambient Occlusion (AO, on characters too); with Path Tracing: light bounces, lamp sampling, Ray Reconstruction Model, AMD Ray Regeneration; Distant Lighting (on: sun and moon shadows and Global Illumination as far as the land drawn; off: they fade out by about 350 units) |
+| Environmental Lighting | Every light the game places in the scenery: intensity, Indirect Lamp Lighting (0 % leaves lamps out of GI), range, shadow softness, draw distance; Illuminated Lanterns, light halos; Avatar & Monster Glow; Character Brightness (players, NPCs and monsters, 50 to 300 %, in every XIris lighting mode). The big glows the game draws around far houses show only with Lighting Off |
+| Effect Lighting | The strength of spells, job abilities, weapon skills, monster moves, pets, summons and trusts, items, crafting, weapon glows and job emotes, 0 to 300 % each, 0 % that kind's light off; whose effects give light: yours, other players', monsters' and NPCs'; range; the maximum number of lights at once |
 | Atmosphere | Volumetric lighting and god rays, ground mist, weather-based fog (0 %: off); with a Draw Distance, Distant Fog (on: the game's fog kept near you; off: stretched out to the Draw Distance, as a raised game draw distance does) |
-| Surfaces & Water | Material Detail (a trial); reflections and water reflections (Ray Tracing and Path Tracing); Enhanced Water Rendering (a trial) |
+| Surfaces & Water | Material Detail (a trial); reflections and water reflections (Ray Tracing and Path Tracing; 0 %: none) |
 | Cel Shading | Off at start: inked outlines with their strength, width, detail lines and distance, and flat shading with its number of tones |
 | DLSS 5 | A trial, off at first. Where its file from NVIDIA is missing, the page says so; on another maker's card there is no such page |
 | Preferences | Panel Scale (100%: as big as Windows' display scaling makes other programs), Language (PC-wide in `xiris\settings\language.txt`, kept across characters and Reset All Settings; Auto follows Windows' display language; ships with English, Simplified Chinese and Japanese in `xiris\lang\`, with optional user overrides in `xiris\settings\lang\<code>.txt` and `/xiris lang auto\|en\|zh\|ja`), Check for Updates; Expanded Texture Memory (on at first, for every character, from the game's next start: 320 MB for the game's textures and models instead of 192, where the game has 4 GB to work with; a line under it says what the game has now, or why it cannot); Share (puts a code for your look on the clipboard and shows it), Import (a box to paste or type such a code in), Copy From and Reset All Settings (Lighting goes to Off; headset placement, language, Expanded Texture Memory, Home pins and troubleshooting settings are kept). The search also finds a setting by the name it had before |
 | Help & Diagnostics | Every diagnostic view (the light's parts, GI's probes, where no sky is seen, the shadow check, motion and depth, generated frames), light sources, material map coverage, and switches for comparing. Each turns on what it needs while it shows and puts it back after; they reset at every start. At the top, **Copy Report Info** puts what a report needs on the clipboard: XIris, Windows, graphics card and driver, the launcher with its plugins and add-ons, and the settings you changed, without character or folder names; the box under it shows what was copied. Frame Time shows where the graphics card's time goes, and Troubleshooting Settings takes lines of `xiris.ini`, typed or pasted (see [The settings file](#the-settings-file)) |
-| VR | In the headset only: VR DLSS, lens edge optimization, Spacewarp, VR render scale, the menu panel, names and the camera |
+| VR | In the headset only: VR DLSS, lens edge optimization, Spacewarp, Run One Frame Ahead, VR render scale, the menu panel, names and the camera |
 
 With XIris Graphics on, the lighting chosen determines which settings can run. Ray Tracing and Path Tracing always run
 with Enhanced Sun & Moon Lighting, and Path Tracing also turns on Global Illumination and Ray-Traced Lamps: their
@@ -114,10 +147,11 @@ Ray Tracing and Path Tracing, where GI lights them. None of these has a switch.
 | Soft edges and shadow darkness | Off | With Enhanced Sun & Moon Lighting | Available |
 | Volumetric lighting, ground mist, weather-based fog and god rays | Off | Available (volumetric lighting in sunlit zones) | Available (volumetric lighting in sunlit zones) |
 | GI with Avatar & Monster Glow, ambient occlusion, ray-traced lamps, and path tracing | Off | Unavailable | Available with their usual prerequisites |
-| Cel shading in flat mode, lamp draw distance, the motion and depth views, and the held time of day | Available | Available | Available |
+| Lamp draw distance | Off | Available | Available |
+| Cel shading in flat mode, the motion and depth views, and the held time of day | Available | Available | Available |
 | DLSS and FSR upscaling | On supported hardware | On supported hardware | On supported hardware |
 
-The words that open the pages: `display`, `image`, `light`, `lamps`, `effects`, `sky`, `surfaces`, `cel`,
+The words that open the pages: `zones`, `display`, `image`, `light`, `lamps`, `effects`, `sky`, `surfaces`, `cel`,
 `dlss5`, `preferences`, `checks` and `vr`. The older words still find theirs: `upscaling` and `dlss` open Image Quality,
 `sun`, `shadows`, `ao`, `gi`, `quality`, `pt`, `shade` and `brightness` Light & Shadow, `diagnostics` Diagnostics.
 
@@ -136,7 +170,7 @@ the button.
 ## The settings file
 
 XIris needs no settings file. For problem solving, a text file `xiris.ini` beside `d3d8.dll` can change how it starts, one
-`key = value` per line:
+`key = value` per line. Where the values are `1` and `0`, `on` and `off` work too:
 
 | Key | Values | |
 |---|---|---|
@@ -148,7 +182,13 @@ XIris needs no settings file. For problem solving, a text file `xiris.ini` besid
 | `native.hdr_peak` | `0` (default: the screen's own), or 200 to 10000 | HDR's Peak Brightness in nits: the most XIris lighting's highlights reach. |
 | `native.hdr_sun` | `1` to `3` (default `1.5`) | HDR's Sunlight Brightness: sunlit and moonlit surfaces at this many times the game's light, shadows as they are (`1`: as the game draws it). With XIris lighting. |
 | `native.hdr_sky` | `1` to `3` (default `1.5`) | HDR's Sky Brightness: the open sky at this many times the game's (`1`: as the game draws it). With XIris lighting. |
-| `native.fps_limit` | `screen` (default), `off`, or 20 to 1000 | The frame limit from the first frame. |
+| `native.fps_limit` | `screen` (default), `off`, or 20 to 1000 | Max FPS from the first frame. This ceiling also applies in the background. |
+| `native.fps_background` | `off` (default) or 5 to 1000 | Additional update limit when inactive. See [loading exceptions](FRAME-RATE.md) when background rendering is limited. |
+| `native.render_fps` | `off` (default) or 5 to 1000 | Active frames per second. With `off`, every update draws a frame. |
+| `native.render_background` | `off` (default) or 1 to 1000 | Background frames per second. With `off`, every update draws a frame. |
+| `native.render_skip_ui` | 1 (default) or 0 | On skipped pictures, suppress draws and clears to a confirmed intermediate UI composition surface. Set to 0 to disable. |
+| `native.render_skip_scene` | 1 (default) or 0 | On skipped pictures, ask the game to omit 3D scene drawing once XIris has identified the world picture. Set to 0 to disable. |
+| `native.render_skip_models` | 1 (default) or 0 | On skipped pictures, omit the game's skeletal mesh drawing and vertex skinning. Set to 0 to disable. |
 | `native.nvidia_dir` | a folder | Where `nvngx_dlss.dll` (and `nvngx_dlssd.dll`, `nvngx_dlssg.dll`) is, when it is not beside `xiris-helper.exe`. |
 | `native.upscaler` | `auto` (default), `dlss`, `fsr` | Which upscaler runs the upscaling modes. AMD's files are always beside `xiris-helper.exe`. |
 | `native.framegen_by` | `auto` (default), `dlss`, `fsr` | Who makes frame generation's frames: NVIDIA's, or AMD's FSR (2x, on any card). |

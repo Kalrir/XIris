@@ -103,11 +103,12 @@ std::string report_text(const std::string &version, const std::string &system, c
     s += "Launcher: " + (game.launcher.empty() ? std::string("none found") : game.launcher) + "\n";
     s += "System: " + system + "\n";
     s += "Graphics card: " + get("state_card") + "\n";
-    s += "Picture: window " + get("state_window") + ", world " + get("state_world") + ", HDR " + (num(v, "hdr") ? "on" : "off") +
+    s += "Picture: window " + get("state_window") + ", world " + get("state_world") + ", HDR " + (num(v, "hdr") && num(v, "look") ? "on" : "off") +
          (num(v, "state_vr") ? ", in the headset" : "") + "\n";
     s += std::string("Lighting: ") + (num(v, "look") ? LIGHT[std::clamp(lighting(v), 0, 3)] : "XIris Graphics off") +
          ", preset " + PRESET[preset >= 1 && preset <= 4 ? preset : 0] + "\n";
     if (const std::string zone = get("state_zone"); !zone.empty()) s += "Zone number: " + zone + "\n";
+    if (const std::string own = get("zone_settings"); !own.empty()) s += "This zone's own settings: " + own + "\n";
 
     std::vector<std::string> all;
     char ms[64];
@@ -124,8 +125,10 @@ std::string report_text(const std::string &version, const std::string &system, c
     for (const auto &[k, x] : start) all.push_back(k + "=" + x);
     if (!all.empty()) s += "In xiris.ini: " + list(all) + "\n";
     all.clear();
-    for (const char *k : { "look_reason", "fallback", "helper_why", "rt_why", "dlss_why", "fsr_why", "framegen_why", "dlss5_why", "timing_why", "zone_notice", "memory_notice" })
+    for (const char *k : { "look_reason", "fallback", "helper_why", "rt_why", "dlss_why", "fsr_why", "framegen_why", "dlss5_why", "timing_why", "zone_notice" })
         if (const std::string why = get(std::string("state_") + k); !why.empty()) all.push_back(std::string(k) + ": " + why);
+    // (in fixed words: the notice names the program the game runs in, and a private server's own can be named after the server)
+    if (!get("state_memory_notice").empty()) all.push_back("memory_notice: the game has 2 GB of address space");
     if (!all.empty()) s += "XIris says: " + list(all) + "\n";
 
     if (!game.launcher.empty()) s += "Plugins" + count(game.plugins) + list(game.plugins) + "\n";

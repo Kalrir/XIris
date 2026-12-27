@@ -2,31 +2,19 @@
 #include <cstdint>
 
 namespace xi12::scene {
-// Versioned local IPC. All offsets/counts are bytes or fixed-width elements.
-// IDs are session-local, monotonically assigned; no game/COM pointers cross
-// IPC.
+// What our own characters are made from. (Once sent to another program; nothing crosses a process with these now.)
 #pragma pack(push, 4)
-// Appearance (empty payload, id=actor) starts its observed draw list this
-// frame. Absence of Appearance retains the previous list; lifetime comes from
-// Actor. Following arrays: uint16 bone words[2*(one+two)], remap[remaps],
-// duplicate[duplicates], float source[one*6+two*14] (plus mirror source if
-// present), normalized commands.
+// one, two: how many vertices follow one bone, and two.
 struct Mesh {
-    uint32_t one, two, duplicates, mirrored, remaps, commands_bytes;
+    uint32_t one, two, duplicates, mirrored, remaps;
 };
-struct Pose {
-    uint64_t revision;
-    uint32_t frame, bones;
-}; // then float4x4[bones]
 struct Motion {
-    uint64_t clip;
-    uint32_t layer, reserved;
+    uint32_t layer;
     float time, weight, amount, next;
 };
 struct Animation {
-    uint32_t frame, bones, nodes, reserved;
     float position[3], direction[3], scale[3]; // scale in x,y,z order
-}; // id=model; then bone mask bytes[bones], Motion[nodes]
+};
 enum RenderField : uint32_t {
     ZEnable,
     ZWrite,
@@ -108,7 +96,5 @@ struct RecipeDraw {
     uint32_t authored[11]; // Original 44-byte V2 material recipe; no pointers.
 };
 #pragma pack(pop)
-static_assert(sizeof(Mesh) == 24 && sizeof(Pose) == 16);
-static_assert(sizeof(Animation) == 52 && sizeof(Motion) == 32);
 static_assert(sizeof(Draw) == 40 && sizeof(Light) == 104);
 } // namespace xi12::scene

@@ -672,7 +672,7 @@ void CharacterEyeVisibility::begin(const SceneRegistry &scene) {
     for (auto &p : s.pages) p->pending.clear();
     s.lookup.clear();
     for (auto it = s.elements.begin(); it != s.elements.end();) {
-        if (s.records[it->second].answer[0].frame + 1 < s.frame) {
+        if (s.records[it->second].answer[0].frame + 1 < s.frame) {   // allow(frame-number): the headset's, which has no drawing limit
             s.free_elements.push_back(it->second); it = s.elements.erase(it);
         } else { s.lookup[it->first] = it->second; ++it; }
     }
@@ -879,8 +879,7 @@ void CharacterEyeVisibility::eye(unsigned i, Image &depth, unsigned width, unsig
         float far_z = 1;
         unsigned behind = 0;
         bool clipped = false;
-        const auto cdx = read<uintptr_t>(s.cdx_slot),
-                   stack = read<uintptr_t>(read<uintptr_t>(s.resources_slot) + 0xdc8),
+        const auto stack = read<uintptr_t>(read<uintptr_t>(s.resources_slot) + 0xdc8),
                    top = stack + 0x98 + read<uint8_t>(stack + 0x158) * 0x18;
         const auto saved_width = read<uint32_t>(top + 8), saved_height = read<uint32_t>(top + 12);
         write(top + 8, e.width);
@@ -968,7 +967,7 @@ const CharacterEyeAnswer &CharacterEyeVisibility::test(const SceneObject &o) {
     }
     const auto actor = o.actor, entity = o.entity;
     const auto flags = read<uint32_t>(entity + 0x120);
-    const bool test_now = r.door || !r.cached[i] || r.asked[i] + 1 != s.frame || r.tested[i] + 3 < s.frame || s.force ||
+    const bool test_now = r.door || !r.cached[i] || r.asked[i] + 1 != s.frame || r.tested[i] + 3 < s.frame || s.force ||   // allow(frame-number): the headset's, which has no drawing limit
                           read<uint8_t>(actor + 0x9f8) || (flags & 0x180) ||
                           ((s.counter % 4) == read<int>(actor + 0x9f0));
     r.asked[i] = s.frame;

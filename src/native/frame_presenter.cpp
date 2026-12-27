@@ -32,7 +32,7 @@ bool FramePresenter::start(Renderer &r) {
         release();
         return false;
     }
-    if (!r.swap_onto(queue_)) {   // (back on the game's queue, or none: the device reports itself lost then)
+    if (!r.swap_onto(queue_)) {   // (back on the game's queue, or none: the renderer's present tries again)
         why_ = "the swap chain could not be made on its queue";
         release();
         return false;
@@ -45,15 +45,25 @@ bool FramePresenter::start(Renderer &r) {
     for (auto &v : slot_value_) v = 0;
     next_slot_ = current_ = 0;
     spacing_ = 0;
+    coarse_ = false;
     last_real_.QuadPart = last_show_.QuadPart = 0;
     shown_ = made_shown_ = skipped_ = withheld_ = failed_ = 0;
-    thread_ = std::thread([this] { run(); });
+    try {
+        thread_ = std::thread([this] { run(); });
+    } catch (const std::exception &) {   // (no room for its stack in the 32-bit game)
+        r.swap_onto(r.queue);
+        renderer_ = nullptr;
+        release();
+        why_ = "its thread could not be started";
+        return false;
+    }
     why_ = "on";
     return true;
 }
 
 void FramePresenter::stop() {
     if (!renderer_) return;
+    renderer_->wait_idle();   // (first, as drain(): the thread may be waiting for a stalled helper that only these waits rescue)
     {
         std::lock_guard<std::mutex> lock(mutex_);
         stop_ = true;
@@ -80,6 +90,12 @@ void FramePresenter::release() {
     if (queue_) queue_->Release();
     list_ = nullptr, fence_ = nullptr, queue_ = nullptr;
     for (HANDLE *h : {&fence_event_, &slot_event_, &game_event_, &timer_}) { if (*h) CloseHandle(*h); *h = nullptr; }
+}
+
+void FramePresenter::shutdown() {
+    stop();
+    if (views_) views_->Release();
+    views_ = nullptr;
 }
 
 bool FramePresenter::vsync() const { return renderer_ && (renderer_->sync_interval != 0 || vblank_); }
@@ -154,6 +170,14 @@ void FramePresenter::until(LARGE_INTEGER when) {
         LARGE_INTEGER due;
         due.QuadPart = -LONGLONG(double(left - spin) * 1e7 / double(frequency_.QuadPart));   // relative, 100 ns units
         if (SetWaitableTimerEx(timer_, &due, 0, nullptr, nullptr, nullptr, 0)) WaitForSingleObject(timer_, 1000);
+    }
+    // Windows before 10 1803, or a Wine that refuses the timer: short sleeps while more than 2 ms are left, so a core is not
+    // kept busy all the time. Where one takes over 8 ms (Windows' coarse clock) the frames would come late: spun from then on.
+    while (!timer_ && !coarse_ && when.QuadPart - now.QuadPart > 4 * spin) {
+        const LONGLONG before = now.QuadPart;
+        Sleep(1);
+        QueryPerformanceCounter(&now);
+        coarse_ = now.QuadPart - before > 16 * spin;
     }
     do { YieldProcessor(); QueryPerformanceCounter(&now); } while (now.QuadPart < when.QuadPart);
 }
@@ -241,8 +265,7 @@ void FramePresenter::run() {
                     until(at);   // (the first no sooner than a step after the last real frame, each next a step after it)
                 }
                 QueryPerformanceCounter(&last_made_);
-                present(j, j.made[i], j.slot * (kMade + 1) + i, j.worlds.made[i] != nullptr);
-                ++made_shown_;
+                if (present(j, j.made[i], j.slot * (kMade + 1) + i, j.worlds.made[i] != nullptr)) ++made_shown_;
             }
             if (!vsync) {
                 LARGE_INTEGER at;
@@ -251,9 +274,9 @@ void FramePresenter::run() {
             }
         } else if (j.count)
             skipped_ += j.count;   // the next frame is already here: the real one at once
-        present(j, j.real, j.slot * (kMade + 1) + kMade, j.worlds.real != nullptr);
+        const bool real_shown = present(j, j.real, j.slot * (kMade + 1) + kMade, j.worlds.real != nullptr);
         QueryPerformanceCounter(&last_real_);
-        ++shown_;
+        if (real_shown) ++shown_;   // (one that failed is counted in failed_ alone, as a made one is)
         {
             std::lock_guard<std::mutex> lock(mutex_);
             slot_value_[j.slot] = value_;   // (the real copy's signal; the made one's came before it)

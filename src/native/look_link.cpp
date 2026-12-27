@@ -16,15 +16,18 @@ constexpr ULONGLONG kSetupTimeoutMs = 60000;
 // make the driver compile).
 constexpr ULONGLONG kStallMs = 1000, kSettleMs = 5000;
 constexpr uint64_t kSettleHandOffs = 120;
+// Bounce light's pictures, let go and wanted again, with no room for them now: how long until the next try.
+constexpr ULONGLONG kBounceRetryMs = 30000;
 // The parts of the helper's job a hand-off asks for, each with shaders of its own.
 struct Part {
     const char *name;
     bool used;
 };
 constexpr unsigned kParts = 13;
+constexpr uint32_t kBouncePart = 1u << 6;   // bounce light's place in parts_of
 void parts_of(const look::Slot &s, Part (&parts)[kParts]) {
     const Part all[kParts] = {{"upscaling", s.sr != 0}, {"shadow maps", s.sun && s.sun_maps}, {"traced shadows", s.sun && !s.sun_maps},
-                              {"our sunlight", s.sun_own != 0}, {"lamps", s.lamp_direct > 0}, {"light shafts", s.shaft_strength > 0},
+                              {"our sunlight", s.sun_own != 0}, {"lamps", look::lamps_drawn(s)}, {"light shafts", s.shaft_strength > 0},
                               {"bounce light", s.bounce != 0}, {"path tracing", s.traced != 0}, {"water", s.water > 0},
                               {"frame generation", s.between != 0}, {"DLSS 5", s.nr != 0}, {"bodies", s.bodies != 0}, {"ground mist", s.mist > 0}};
     std::memcpy(parts, all, sizeof all);
@@ -175,7 +178,7 @@ bool LookLink::start(ID3D12Device *dev, ID3D12Fence *own, const std::wstring &ex
             fg_skip_.Reset();
         }
     }
-    bounce_tried_ = false;
+    bounce_tried_ = bounce_resting_ = false;
     if (SUCCEEDED(hr) && (light_early_ & look::EarlyBounce))
         make_bounce();   // (bounce light at the helper's start; else when it is first wanted)
     if (SUCCEEDED(hr)) {
@@ -241,16 +244,18 @@ bool LookLink::start(ID3D12Device *dev, ID3D12Fence *own, const std::wstring &ex
 bool LookLink::make_bounce() {
     if (bounce_light_ && bounce_reach_)
         return true;
-    if (bounce_tried_ || !dev_ || !control_)
+    if (!dev_ || !control_ || (bounce_tried_ && !(bounce_resting_ && awake_ms() - bounce_tried_at_ >= kBounceRetryMs)))
         return false;
     // Without them (no memory) the link works on, and bounce light is reported unavailable.
     bounce_tried_ = true;
+    bounce_tried_at_ = awake_ms();
+    ++bounce_number_;   // (a name of its own each time: the helper may still hold the last pair)
     wchar_t name[128];
-    look::object_name(name, name_, L"bouncelight");
+    look::object_name(name, name_, L"bouncelight", bounce_number_);
     HRESULT made = make_shared(dev_, DXGI_FORMAT_R16G16B16A16_FLOAT, look::bounce_light_width, look::bounce_light_height,
                                D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, name, bounce_light_, bounce_handles_[0]);
     if (SUCCEEDED(made)) {
-        look::object_name(name, name_, L"bouncereach");
+        look::object_name(name, name_, L"bouncereach", bounce_number_);
         made = make_shared(dev_, DXGI_FORMAT_R16G16_FLOAT, look::bounce_reach_width, look::bounce_reach_height,
                            D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, name, bounce_reach_, bounce_handles_[1]);
     }
@@ -259,6 +264,10 @@ bool LookLink::make_bounce() {
         drop_bounce();
         return false;
     }
+    bounce_resting_ = false;
+    used_parts_ &= ~kBouncePart;   // (every meter is measured in the next hand-off with it: a first run, on a slow card a long one)
+    look::write64(control_->bounce_pictures, bounce_number_);
+    SetEvent(wake_);
     return true;
 }
 
@@ -267,6 +276,28 @@ void LookLink::drop_bounce() {
         close(h);
     bounce_light_.Reset();
     bounce_reach_.Reset();
+    if (control_)
+        look::write64(control_->bounce_pictures, 0);
+}
+
+void LookLink::let_bounce_go() {
+    if (!control_ || !bounce_light_)
+        return;
+    drop_bounce();
+    bounce_tried_ = false;
+    bounce_resting_ = true;
+    SetEvent(wake_);
+}
+
+void LookLink::let_pictures_go() {
+    if (!control_)
+        return;
+    look::write64(control_->published, 0);
+    // (Their names too: an open handle keeps a picture. A helper still opening them finds none, and passes over them.)
+    for (auto &generation : texture_handles_)
+        for (HANDLE &h : generation)
+            close(h);
+    SetEvent(wake_);
 }
 
 void LookLink::poll() {
@@ -365,10 +396,12 @@ void LookLink::check(uint64_t own_done) {
     if (const uint64_t past = (std::max)(done_->GetCompletedValue(), between_->GetCompletedValue()); past > last_n_) {
         const uint64_t done = past;
         // A helper that ends releases the shared fence to its maximum before its process object is signalled
-        // (seen offline); UINT64_MAX is also what a lost device of ours reads.
+        // (seen offline: 0.1 s before on a quiet PC, seconds on a busy one); UINT64_MAX is also what a lost device of ours reads.
         if (WaitForSingleObject(process_, 200) == WAIT_OBJECT_0) {
             GetExitCodeProcess(process_, &code);
             fail("the helper ended (exit code %lu)", code);
+        } else if (done == UINT64_MAX && dev_ && dev_->GetDeviceRemovedReason() == S_OK) {   // (no hand-off's number: only its end)
+            fail("the helper ended (Windows is still closing it: no exit code yet)");
         } else {
             fail("its done fence is past the last hand-off (%llu of %llu)", static_cast<unsigned long long>(done),
                  static_cast<unsigned long long>(last_n_));
@@ -378,7 +411,8 @@ void LookLink::check(uint64_t own_done) {
     // New pictures, and DLSS's feature with them, are opened on the helper's CPU with no hand-off
     // owed; a helper stuck there (in NVIDIA's DLL, say) is ended after a minute without progress (each new generation
     // restarts the clock, so a window being dragged never counts), and a new try can start another.
-    if (const uint64_t published = look::read64(control_->published); published != look::read64(control_->acknowledged)) {
+    // (Published 0: the pictures were let go, and nothing is waited for.)
+    if (const uint64_t published = look::read64(control_->published); published && published != look::read64(control_->acknowledged)) {
         const ULONGLONG now = awake_ms();
         if (opening_ != published) {
             opening_ = published;
@@ -391,7 +425,9 @@ void LookLink::check(uint64_t own_done) {
     // The stall clock counts only work the helper owes: inputs given, no answer yet. It resets whenever done moves.
     if (inputs_->GetCompletedValue() > done) {
         const ULONGLONG now = awake_ms();
-        const ULONGLONG limit = first_run_ ? kSetupTimeoutMs : done + 1 < settled_ ? kSettleMs : kStallMs;   // (nothing waits for a first run)
+        // (Nothing waits for a first run; but an answer owed before it is one our queue does wait for, under the ordinary limit.)
+        const bool in_first = first_run_ && done + 1 >= first_run_;
+        const ULONGLONG limit = in_first ? kSetupTimeoutMs : done + 1 < settled_ ? kSettleMs : kStallMs;
         if (!stall_since_ || done != stall_done_) {
             stall_since_ = now;
             stall_done_ = done;
@@ -399,7 +435,7 @@ void LookLink::check(uint64_t own_done) {
             if (limit == kStallMs)
                 fail("no answer from the helper for a second (hand-off %llu)", static_cast<unsigned long long>(done + 1));
             else
-                fail("no answer from the helper for %llu seconds %s (hand-off %llu)", limit / 1000, first_run_ ? "in a first run" : "soon after a first run",
+                fail("no answer from the helper for %llu seconds %s (hand-off %llu)", limit / 1000, in_first ? "in a first run" : "soon after a first run",
                      static_cast<unsigned long long>(done + 1));
         }
     } else {
@@ -709,6 +745,9 @@ void LookLink::sun_status(long &state, unsigned &result, unsigned &casters, unsi
 
 void LookLink::bounce_status(long &state, unsigned &result) const {
     state = control_ ? InterlockedCompareExchange(&control_->bounce_state, 0, 0) : look::PartOff;
+    // (Ready for these two pictures, not for ones let go meanwhile: the helper may not have seen the change yet.)
+    if (state == look::PartReady && (!bounce_light_ || look::read64(control_->bounce_opened) != bounce_number_))
+        state = look::PartOff;
     result = control_ ? unsigned(InterlockedCompareExchange(&control_->bounce_result, 0, 0)) : 0;
 }
 
@@ -839,6 +878,7 @@ void LookLink::release() {
         close(h);
     bounce_light_.Reset();   // (the renderer holds its own references while its frames may read them)
     bounce_reach_.Reset();
+    bounce_resting_ = false;
     if (control_)
         UnmapViewOfFile(control_);
     control_ = nullptr;

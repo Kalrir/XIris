@@ -100,7 +100,7 @@ cbuffer job : register(b0) {
     float4 cave;             // x: how much of the zone's light is a cave's fixed one (the game's own marker), 0 the sun and moon
                              // to 1: every spot counts that much closed in for the game's light made ours (tune.y);
                              // path tracing: an HDR world's dials (1: as the game draws it), y the sun's or moon's share
-                             // on a lit surface, z the open sky; w the dial on characters' least light (path tracing)
+                             // on a lit surface, z the open sky
     float4 water_sun;        // what the water mirrors (Water (Trial)): toward the sun as the game has it (world, unit),
     float4 water_glow;       // the colour of the game's glow round it (black: none this frame), and the fog over what is
     float4 water_fog;        // mirrored: where it starts, ends and is whole (z 0: none), its colour (bits, 0x00RRGGBB)
@@ -405,7 +405,7 @@ void meters(uint3 group : SV_GroupID, uint thread : SV_GroupIndex) {
     const int3 cell = first + ((place - first) & (count - 1));
     const float spacing = bounce_grid[0].w * float(1u << (2u * uint(g)));   // (bounce_step 4; bounce_grid[g].w is 0 until the grid may be read)
     const float3 at = bounce_meter(cell, spacing);
-    uint meter = uint(place.z * count.x * count.y) + group.x;   // after the finer grids' meters (bounce_meter_base)
+    uint meter = uint(place.z * count.x * count.y) + group.x;   // after the finer grids' meters (bounce_meters_before)
     for (int k = 0; k < g; ++k)
         meter += uint(kBounceCount[k].x * kBounceCount[k].y * kBounceCount[k].z);
     const bool fresh = (rows.w & 1) || any(cell < before[g].xyz) || any(cell >= before[g].xyz + count);
@@ -670,8 +670,14 @@ bool truth_lamp_blocked(uint i, float3 p, float3 face, float lift, bool along, f
     // (a light wider than its stop, a crystal's: the ray ends where it enters the light's ball, on its way to the
     // point picked within it)
     const float toward = dot(to, aim), enter = toward - sqrt(max(stop * stop - (dot(to, to) - toward * toward), 0));
-    return truth_blocked(p + truth_off(face, aim, along) * lift, aim, (stop > 1 ? enter : far - stop) - lift, body_gap, rng, false,
-                         lamp_own_body(i));
+    const float reach = (stop > 1 ? enter : far - stop) - lift;
+    // (the point picked can be nearer than the light's own, within the stop: nothing is left to ask, and a ray may not end
+    // before it starts. truth_blocked's random number is drawn all the same, so the ones after it stay as they were.)
+    if (!(reach > 0)) {
+        truth_random(rng);
+        return false;
+    }
+    return truth_blocked(p + truth_off(face, aim, along) * lift, aim, reach, body_gap, rng, false, lamp_own_body(i));
 }
 float3 truth_lamp(uint i, float3 p, float3 n, float3 face, float lift, bool along, float body_gap, inout uint rng) {
     const float3 gives = truth_lamp_gives(i, p, n, face, along);
@@ -1261,10 +1267,9 @@ bool truth_pixel(uint2 px, inout uint rng, uint bounces, bool cached, out float3
     const float d = s.d;
     const uint2 l = s.l;
     const bool marked = s.marked, character = s.character, wet = s.wet, own_water = s.own_water, sea = s.sea;
-    const float glowing = s.glowing, flash = s.flash, keep = s.keep, lift = s.lift, map_rough = s.map_rough, gear = s.gear;
+    const float glowing = s.glowing, flash = s.flash, keep = s.keep, lift = s.lift;
     const float shallow = s.shallow;
     const float3 own = s.own, n = s.n, p = s.p, face = s.face, card = s.card, water_at = s.at;
-    const uint finish = s.finish;
     // (a character's own limbs within a quarter unit of its pixel pass, as the sun pass's)
     float3 by_lamps;
     truth_glass = !marked && ((l.y >> 1) & 1) != 0;   // a lamp's glass (our scenery's mark), for this point's own lamps only
@@ -1414,20 +1419,18 @@ bool truth_pixel(uint2 px, inout uint rng, uint bounces, bool cached, out float3
     if (bounces_only) bounced /= 1 - mirror_odds;
     if (steady) bounced = held;
     const float3 lifted = open * max(least_here - held, 0);
+    float3 light = direct + bounced + lifted;
+    switch (traced_job.y) {   // the check views (look_protocol.hpp's TracedView...)
+    case 1: light = direct; break;
+    case 2: light = bounced; break;
+    case 3: light = lifted; break;
+    case 4: light = max(held, least_here); break;
+    }
     // A character's pixel (marked, and no card of its own stored at its depth: look_sun.hlsl's card_at) at the
     // characters' dial, the sun's or moon's share below too. Its traced light at 1.3 times the dial: the game lights a
     // character by a copy of the sun about 1.3 times the world's, so the dial's 1 keeps it as bright as today's picture.
-    // The least light is no light the game gives it so: as the ground beside it takes it, at a dial of its own (cave.w).
-    // (At 1.3 times too it was nine tenths of a character's light in shade, flat from every side.)
     const float body = character ? asfloat(traced_job.z) : 1;
-    const float traced_gain = character ? 1.3 * body : 1, least_gain = character ? cave.w * body : 1;
-    float3 light = (direct + bounced) * traced_gain + lifted * least_gain;
-    switch (traced_job.y) {   // the check views (look_protocol.hpp's TracedView...)
-    case 1: light = direct * traced_gain; break;
-    case 2: light = bounced * traced_gain; break;
-    case 3: light = lifted * least_gain; break;
-    case 4: light = held * traced_gain + max(least_here - held, 0) * least_gain; break;
-    }
+    if (character) light *= 1.3 * body;
     float mirror = 0;
     float3 seen = 0;
     // Water over this pixel (truth_water): what the game draws of the water stays (its plane, and its moving water laid

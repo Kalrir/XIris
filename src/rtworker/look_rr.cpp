@@ -40,7 +40,9 @@ bool Rr::start(Ngx &ngx) {
     if (GetEnvironmentVariableW(L"XI12_NO_RR", no_rr, 4) == 1 && no_rr[0] == L'1')
         available = 0;
     if (!available)
-        return fail("NGX says Ray Reconstruction is not available (is nvngx_dlssd.dll beside nvngx_dlss.dll?)", unsigned(init_result));
+        return fail(needs_driver ? "NGX says Ray Reconstruction needs a newer NVIDIA driver"
+                                 : "NGX says Ray Reconstruction is not available (is nvngx_dlssd.dll beside nvngx_dlss.dll?)",
+                    needs_driver ? unsigned(NVSDK_NGX_Result_FAIL_OutOfDate) : unsigned(init_result));
     unsigned r = 0;
     if (!ngx_params(params_, r))
         return fail("NGX gave no parameter block", r);

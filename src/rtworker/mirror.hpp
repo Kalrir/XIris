@@ -86,7 +86,7 @@ inline void copy_rows(ID3D12GraphicsCommandList *list, ID3D12Resource *mirror, I
 // `rows` marked for the bytes [at, at + count) of a mirror whose rows hold `row` bytes each.
 inline void mark(std::vector<bool> &rows, uint64_t row, uint64_t at, uint64_t count) {
     for (uint64_t r = at / row; count && r <= (at + count - 1) / row && r < rows.size(); ++r)
-        rows[r] = true;
+        rows[size_t(r)] = true;
 }
 
 // The helper's side for a bodies pool: the rows `slot`'s bodies use, from the mirror into our own pool.

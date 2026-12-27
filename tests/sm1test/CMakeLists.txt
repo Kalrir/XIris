@@ -1,5 +1,6 @@
 cmake_minimum_required(VERSION 3.15)
 project(sm1test CXX)
+include(../../src/warnings.cmake)
 
 # Offline test of the D3D8 shader translator (src/native/sm1.cpp): 32-bit like the DLL it ships in.
 #   cmake -S tests/sm1test -B tests/sm1test/build -G "Visual Studio 17 2022" -A Win32 -DCMAKE_SYSTEM_VERSION=10.0.26100.0

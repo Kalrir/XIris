@@ -3,6 +3,8 @@
 // scripted tests). The master switch `look off` gives today's path whatever the other choices are.
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
+#include <cstring>
 #include <functional>
 #include <string>
 
@@ -29,6 +31,13 @@ struct LookOptions {
     // The player's own Brightness, Contrast, Dark Areas, Color and Warmth of the finished world (graded, look_passes.cpp), under the names and
     // the interface: each -1 to 1, 0 the picture as it is. With Lighting Off too.
     float picture_brightness = 0.f, picture_contrast = 0.f, picture_dark = 0.f, picture_color = 0.f, picture_warmth = 0.f;
+    // Ambient Light, in place of Windower's game_forceambientlight and Ashita's /ambient (they set the game's ambient on its
+    // way to the device, and our own drawing of the world reads the zone's ambient from the game: theirs never reached it):
+    // nothing lit by the game's light or ours gets less flat light than `ambient_level` (0 to 1; 1 lit full and flat), its
+    // tint kept (look_ambient_floor). With every lighting, Off too, and with XIris Graphics off. `ambient` is its switch,
+    // apart from the level so "/xiris ambient" flips it and the level stays.
+    uint32_t ambient = 0;
+    float ambient_level = 0.5f;
     // Cel Shading: a drawn look on the finished world, after DLSS and before the names and the interface. `cel` is the
     // switch for all of it; off, nothing is drawn whatever the values below, which are kept for when it is on again.
     // Outlines: inked lines where the depth breaks (a character against what is behind it, a roof against the sky), always
@@ -144,6 +153,11 @@ struct LookOptions {
     // the helper puts each lamp's light back per pixel where a ray reaches; `lamp_strength` scales it (0 to 3), and
     // `lamp_reach` how far it carries (1: the game's reach; to 4: the same light near the lamp, fading out that many
     // times farther; the meters then take the same reach). Off is the game's lamp light as before.
+    // Each lamp is flame-first: every flame and lamp of the whole game's list (flame_table.hpp) gives a light from its own
+    // picture once the game has drawn it in this zone: at the flame's place, its colour and its share of full strength as
+    // the game draws it, its reach and power by its drawn size (lamp_of_size). A light the game hangs within 4 units of it
+    // gives way to it. One not drawn yet takes the game's light by it, unless the model that holds it names its kind
+    // (lamp_kinds.inl): that one is lit from the start, by its schedule. Crystals and lit windows are lamps too.
     uint32_t lamps_own = 0;
     float lamp_strength = 1.f, lamp_reach = 1.f;
     // `lamp_size`: a lamp's width in units (0 to 1; 0: a point, hard shadow edges): the edge of a lamp's shadow softens
@@ -155,19 +169,13 @@ struct LookOptions {
     // what it is, its reach and its strength. `lamps_all`: every lamp whose light comes within 300 units of the
     // character is lit (up to 512), in the picture and the light meters alike; off, the 32 nearest (as before).
     uint32_t lamps_balls = 0, lamps_heat = 0, lamps_all = 0;
-    // Flame-first lamps, a trial beside the rules above (with lamps as our own lights): every flame and lamp of the whole
-    // game's list (flame_table.hpp) gives a light from its own picture once the game has drawn it in this zone: at the
-    // flame's place, its colour and its share of full strength as the game draws it, its reach and power by its drawn
-    // size (lamp_of_size). A light the game hangs within 4 units of it gives way to it. One not drawn yet stays as above,
-    // unless the model that holds it names its kind (lamp_kinds.inl): that one is lit from the start, by its schedule.
-    uint32_t lamps_flames = 0;
-    // The game's water, a trial (with our own light): where the game marks water (the zone's water map, water_map.hpp:
-    // what characters wade and splash by), the colours the game paints under the water's level stay whatever Baked
+    // The game's water, with our own light, always (no setting: look_effective switches it off with that light): where the
+    // game marks water (the zone's water map, water_map.hpp: what characters wade and splash by), the colours the game paints under the water's level stay whatever Baked
     // Shading says (they are the game's water in Windurst and 79 other zones), and path tracing's water mirror lies on
     // all such water, the sea the game draws as a moving sheet included, and shows what the view does: no land the game
-    // leaves out of it, the sky as drawn with its moon, and a soft sun (look_bounce.hlsl's water_sky). Off: the water
-    // mirror on the game's water planes only, as before.
-    uint32_t water = 0;
+    // leaves out of it, the sky as drawn with its moon, and a soft sun (look_bounce.hlsl's water_sky). (0 in the Hall of
+    // the Gods: look_frame.inl.)
+    uint32_t water = 1;
     // The living sky, a trial: the game's sky drawn livelier, steered by its own colours this hour and weather, in every
     // zone with a sky (special skies too): the dome's colours lifted (`sky_colour`, 1 the trial's own amount), the low
     // sun's glow along the horizon and on the clouds' sun side and twilight's pink band opposite it (`sky_glow`; none
@@ -195,11 +203,6 @@ struct LookOptions {
     // How many times farther away the zone's lamps stay in sight (a lamp's flame, glow and crystal: the effects the zone's
     // data file places, and the scenery piece they hang in), 1 to 5; 1: the game's (25 to 55 units for most lamps).
     float lamps_far = 3.f;
-    // Crystals as lamps (with lamps as our own lights; lit windows always are): a kind of placed picture painted as a
-    // crystal (LampGlow, by its textures' names) takes the game's light near it
-    // and gives lamps of its kind a light only while this is on. Off, it looks as the game draws it and a light the
-    // game hung by it stays where the game has it.
-    uint32_t lamps_crystals = 1;
     // Where the light meters see no open sky (a closed-in room, hall or cave in a zone lit by the sun or moon: the
     // Metalworks' lifts, the Eldieme Necropolis), with bounce light: the game's light kept as it gives it, its ambient and
     // the zone's light at cave_light, nothing traced, no meters' light, our lamps on top
@@ -256,15 +259,11 @@ struct LookOptions {
     // today's light (the sun, lamp, contact shading and soft edges' passes). `traced_bounces` 1 to 3: how many bounces are
     // traced before the meters' light is read (1 the least grain).
     uint32_t traced = 0, traced_bounces = 1;
-    // ... `traced_characters` (0.5 to 3): the dial on characters' light, the sun's or moon's share on them included:
-    // path tracing's (look_bounce.hlsl's truth_pixel) and, with rays or shadow maps, their draws' own (device.cpp's body_dial).
-    // Path tracing is the darker of the two: the game has a character take the light from all round at twice what it takes
-    // a light from one side at, which the draws keep, and path tracing has one colour, 1.3 times the second, for both. `traced_view`: a
-    // check view of its light (look_protocol.hpp's TracedView...; not remembered by the add-on).
+    // ... `traced_characters` (0.5 to 3): Character Brightness, the dial on characters' light, the sun's or moon's share on
+    // them included, in every lighting mode of ours: path tracing's light takes it in the helper (look_bounce.hlsl's
+    // truth_pixel), with ray tracing or shadow maps their own draws do (look_body_dial). `traced_view`: a check view of path
+    // tracing's light (look_protocol.hpp's TracedView...; not remembered by the add-on).
     float traced_characters = 1.f;
-    // ... `traced_ambient` (0 to 2): the dial on the least light (min_light) characters take under path tracing; 1: as much as
-    // the ground beside them, 0: traced light alone.
-    float traced_ambient = 1.f;
     uint32_t traced_view = 0;
     // ... `traced_lamps`: how many lamps and torches a pixel picks at random each frame, by how much each would give (0:
     // a ray to every lamp in reach, as today's lamp pass; 1 or 2: the cost no longer grows with the lamps). `traced_preset`:
@@ -279,8 +278,7 @@ struct LookOptions {
     float traced_shine = 0.f, traced_rough = 0.35f;
     // Water that mirrors, with path tracing or ray tracing (there with bounce light and lamps as our own lights): the sky,
     // the shore and the buildings, more the flatter you look across it.
-    // The water itself stays the game's. Without Water (Trial), only where a zone's scenery holds the game's own water planes (models named
-    // "water...": Bastok Markets); where the water is the game's effect alone (Windurst Waters) there is no mirror yet.
+    // The water itself stays the game's (`water`).
     // 0 none (the start), to 1.
     float traced_water = 0.f;
     // Material maps (material_maps.hpp, Vana Client-compatible material pack read from `native.material_pack`): with our own light,
@@ -324,12 +322,12 @@ struct LookOptions {
     // off (for filming): `sun_run`, a check the same way; it holds the time of day by itself, `sun_stage` or not.
     uint32_t sun_run = 0;
     float sun_day_minutes = 1.f;
-    // Player settings outside the look (the master switch leaves them alone): vertical sync, the game's own
-    // character shadows (its simple shadows under characters, which the ray-traced sun does not replace yet), and full
-    // detail: every scenery piece drawn with its most detailed model at every distance, ours and the game's (no swap to
-    // plainer stand-ins farther away; the lodfix add-on built in).
+    // Player settings outside the look (the master switch leaves them alone): vertical sync and the game's own
+    // character shadows (its simple shadows under characters, off while ours are drawn). And full detail, with any
+    // lighting but only with the master on: every scenery piece drawn with its most detailed model at every distance,
+    // ours and the game's (no swap to plainer stand-ins farther away; the lodfix add-on built in).
     uint32_t vsync = 0, game_shadows = 0, detail = 0;
-    // HDR output (screen_hdr.hpp; outside the master switch as vsync): on, while Windows shows HDR on the window's screen
+    // HDR output (screen_hdr.hpp; with any lighting, but only with the master switch on): on, while Windows shows HDR on the window's screen
     // the picture goes out as HDR10, the game's white at `hdr_white` nits (0: Windows' own SDR content brightness, else
     // 80 to 480); off, the 8-bit picture as before. With the helper's light (an HDR world), its light above white goes up to
     // `hdr_peak` nits (0: the screen's own, as Windows has it; else 200 to 10000), the sun's or moon's share on lit surfaces
@@ -338,8 +336,9 @@ struct LookOptions {
     float hdr_white = 200.f, hdr_peak = 0.f, hdr_sun = 1.5f, hdr_sky = 1.5f;
     // The frame limit, XIris's own (game_time.cpp; outside the master switch as vsync): 0 off, 1 the screen (with vsync the
     // screen holds it; else a little under its refresh), or 20 to 1000 frames a second; and behind other windows (0 as in
-    // front, else 5 to 1000). Out of the world the game is never run faster than 60.
+    // front, else 5 to 1000). Out of the world the game is never run faster than 1000.
     uint32_t fps_limit = 1, fps_background = 0;
+    uint32_t render_fps = 0, render_background = 0;
     uint32_t cutscene_speed = 1;   // cutscenes played this many times as fast (1 normal, to 6; game_time.cpp)
     // Frame generation (the helper; flat only): the frames made between each two the game draws, 0 off, 1 2x, 2 3x, 3 4x (no
     // more than the maker allows: fewer then), shown evenly between them, the interface laid over each; the frame limit holds
@@ -395,9 +394,9 @@ struct LookOptions {
 constexpr float look_dlss5_top = 8.f, look_dlss5_tone_top = 3.f, look_dlss5_detail_top = 1.5f, look_dlss5_skin_top = 4.f;
 // The settings, a line each, in the order the values give them (look_values): each one's key in the values, the panels'
 // saved files and settings codes, its typed command's words before the value ("sun soft on"), its xiris.ini key, and what
-// it takes: a switch its two words (the command's and the ini's: off and on unless it says; `whole`, the ini's is a whole
-// number, 0 off and anything else on), a number its range (typed and in the ini) and its digits in the values. The values,
-// operator==, look_read_ini, look_apply_command and the panels' commands walk it. A setting with code of its own says so:
+// it takes: a switch its two words (the command's: off and on unless it says; the ini's too, and there an off-and-on one
+// takes every word and number the file's other switches do, file_layout.hpp's number_in), a number its range (typed and in the
+// ini) and its digits in the values. The values, operator==, look_read_ini, look_apply_command and the panels' commands walk it. A setting with code of its own says so:
 // `own`, its typed command is look_apply_command's own (a choice of words, a top of its own, a side effect), the panels
 // still send it as the line says; `capped`, a number above its top comes in at the top, never refused (a top lowered
 // after looks were saved with more); no command or ini key, its own code reads it there (or it has none); a key alone,
@@ -410,8 +409,7 @@ struct LookSetting {
     const char *off = nullptr, *on = nullptr;
     float lo = 0, hi = 0;
     int digits = 3;
-    bool whole_ini = false, own_command = false, cap_above = false;
-    constexpr LookSetting whole() const { LookSetting s = *this; s.whole_ini = true; return s; }
+    bool own_command = false, cap_above = false;
     constexpr LookSetting capped() const { LookSetting s = *this; s.cap_above = true; return s; }
     constexpr LookSetting own() const { LookSetting s = *this; s.own_command = true; return s; }
 };
@@ -467,9 +465,9 @@ inline constexpr LookSetting kLookSettings[] = {
     look_choice("view", &LookOptions::view),
     look_switch("game_light", "sun gamelight", nullptr, &LookOptions::game_light),
     look_switch("scenery_paint", "sun paint", nullptr, &LookOptions::scenery_paint),
-    look_switch("vsync", "vsync", "native.vsync", &LookOptions::vsync).whole(),
-    look_switch("gameshadows", "gameshadows", "native.legacy_shadows", &LookOptions::game_shadows).whole(),
-    look_switch("detail", "detail", "native.full_detail", &LookOptions::detail).whole(),
+    look_switch("vsync", "vsync", "native.vsync", &LookOptions::vsync),
+    look_switch("gameshadows", "gameshadows", "native.legacy_shadows", &LookOptions::game_shadows),
+    look_switch("detail", "detail", "native.full_detail", &LookOptions::detail),
     look_switch("aniso", "aniso", "native.aniso", &LookOptions::aniso),
     look_number("sharpen", "sharpen", "native.sharpen", &LookOptions::sharpen, 0, 1),
     look_number("picture_brightness", "picture brightness", "native.picture_brightness", &LookOptions::picture_brightness, -1, 1),
@@ -477,7 +475,9 @@ inline constexpr LookSetting kLookSettings[] = {
     look_number("picture_dark", "picture dark", "native.picture_dark", &LookOptions::picture_dark, -1, 1),
     look_number("picture_color", "picture color", "native.picture_color", &LookOptions::picture_color, -1, 1),
     look_number("picture_warmth", "picture warmth", "native.picture_warmth", &LookOptions::picture_warmth, -1, 1),
-    look_switch("smooth_text", "aniso text", "native.smooth_text", &LookOptions::smooth_text).whole(),   // (no row: Diagnostics' Paste a Setting)
+    look_switch("ambient", "ambient", "native.ambient", &LookOptions::ambient),
+    look_number("ambient_level", "ambient level", "native.ambient_level", &LookOptions::ambient_level, 0, 1),
+    look_switch("smooth_text", "aniso text", "native.smooth_text", &LookOptions::smooth_text),   // (no row: Diagnostics' Paste a Setting)
     look_number("sun_tilt", "sun tilt", "native.rt_sun_tilt", &LookOptions::sun_tilt, -45, 45),   // (the slider: 0 to 45)
     look_number("night", "night", "native.night", &LookOptions::night, 0, 1),
     look_number("mist", "mist", "native.mist", &LookOptions::mist, 0, 1),
@@ -496,7 +496,6 @@ inline constexpr LookSetting kLookSettings[] = {
     look_switch("lamps_balls", "lamps balls", "native.rt_lamps_balls", &LookOptions::lamps_balls),
     look_switch("lamps_heat", "lamps heat", "native.rt_lamps_heat", &LookOptions::lamps_heat),
     look_switch("lamps_all", "lamps all", "native.rt_lamps_all", &LookOptions::lamps_all),
-    look_switch("lamps_crystals", "lamps crystals", "native.rt_lamps_crystals", &LookOptions::lamps_crystals),
     look_switch("lamps_body", "lamps body", "native.rt_lamps_body", &LookOptions::lamps_body),
     look_switch("lamps_enclosed", "lamps enclosed", "native.rt_lamps_enclosed", &LookOptions::lamps_enclosed),
     look_switch("bounce_ours", "bounce ours", "native.rt_bounce_ours", &LookOptions::bounce_ours),
@@ -508,7 +507,6 @@ inline constexpr LookSetting kLookSettings[] = {
     look_switch("traced", "traced", "native.rt_traced", &LookOptions::traced),
     look_count("traced_bounces", "traced bounces", &LookOptions::traced_bounces, 1, 3),
     look_number("traced_bodies", "traced characters", "native.rt_traced_bodies", &LookOptions::traced_characters, 0.5f, 3),   // (and its older ini key)
-    look_number("traced_ambient", "traced ambient", "native.rt_traced_ambient", &LookOptions::traced_ambient, 0, 2),
     look_choice("traced_view", &LookOptions::traced_view),
     look_count("traced_lamps", "traced lamps", &LookOptions::traced_lamps, 0, 2),
     look_choice("traced_preset", &LookOptions::traced_preset),
@@ -546,12 +544,14 @@ inline constexpr LookSetting kLookSettings[] = {
     look_number("material_maps", "traced maps", "native.material_maps", &LookOptions::material_maps, 0, 1.25f).capped(),
     look_switch("material_check", "traced mapscheck", nullptr, &LookOptions::material_check),
     look_choice("fps_limit", &LookOptions::fps_limit),   // off, screen or 20 to 1000 (and native.max_fps)
+    look_choice("render_fps", &LookOptions::render_fps),
+    look_choice("render_background", &LookOptions::render_background),
     look_choice("fps_background", &LookOptions::fps_background),   // "fps background off|5 to 1000"
     look_choice("cutscene_speed", &LookOptions::cutscene_speed),   // "cutscene off|2 to 6"
     look_choice("framegen", &LookOptions::framegen),   // off, 2x, 3x, 4x (a new try of the helper)
-    look_switch("vr_spacewarp", "spacewarp", "native.vr_spacewarp", &LookOptions::vr_spacewarp).whole(),
-    look_switch("vr_ahead", "vr ahead", "native.vr_ahead", &LookOptions::vr_ahead).whole(),
-    look_switch("hdr", "hdr", "native.hdr", &LookOptions::hdr).whole(),
+    look_switch("vr_spacewarp", "spacewarp", "native.vr_spacewarp", &LookOptions::vr_spacewarp),
+    look_switch("vr_ahead", "vr ahead", "native.vr_ahead", &LookOptions::vr_ahead),
+    look_switch("hdr", "hdr", "native.hdr", &LookOptions::hdr),
     look_number("hdr_white", "hdr white", "native.hdr_white", &LookOptions::hdr_white, 0, 480, 0).own(),   // typed: 0 or 80 and up
     look_number("hdr_peak", "hdr peak", "native.hdr_peak", &LookOptions::hdr_peak, 0, 10000, 0).own(),   // typed: 0 or 200 and up
     look_number("hdr_sun", "hdr sun", "native.hdr_sun", &LookOptions::hdr_sun, 1, 3, 2),
@@ -565,8 +565,6 @@ inline constexpr LookSetting kLookSettings[] = {
     look_switch("sun_run", "sun run", nullptr, &LookOptions::sun_run),
     look_number("sun_day_minutes", "sun daylength", nullptr, &LookOptions::sun_day_minutes, 0.25f, 10),
     look_switch("sun_maps", "sun maps", "native.rt_sun_maps", &LookOptions::sun_maps).own(),   // (a new try of the helper)
-    look_switch("lamps_flames", "lamps flames", "native.rt_lamps_flames", &LookOptions::lamps_flames),
-    look_switch("water", "water", "native.rt_water", &LookOptions::water),
     look_switch("sky_living", "sky living", "native.sky_living", &LookOptions::sky_living),
     look_number("sky_colour", "sky colour", "native.sky_colour", &LookOptions::sky_colour, 0, 2),
     look_number("sky_glow", "sky glow", "native.sky_glow", &LookOptions::sky_glow, 0, 2),
@@ -608,7 +606,7 @@ inline bool look_same_picture(const LookOptions &a, const LookOptions &b) {
 }
 inline bool LookOptions::operator==(const LookOptions &o) const {
     // (Not the revision, a statistics request, a new try of the helper, or sun_cutouts: not a setting.)
-    if (!look_same_picture(*this, o) || jitter_frames != o.jitter_frames || dlss_last != o.dlss_last) return false;
+    if (!look_same_picture(*this, o) || jitter_frames != o.jitter_frames || dlss_last != o.dlss_last || water != o.water) return false;
     for (const LookSetting &s : kLookSettings)
         if (s.u ? this->*s.u != o.*s.u : s.f && this->*s.f != o.*s.f) return false;
     return true;
@@ -703,7 +701,7 @@ enum LookView : uint32_t {
 inline bool look_helper_view(uint32_t view) { return view >= ViewSun && view < ViewCount; }
 // Our own light's rounded-rock modes: round, the game's own rounded sunlight cut where the true face turns away; flat,
 // each face's own facing.
-enum LookRock : uint32_t { RockRound = 0, RockFlat, RockModes };
+enum LookRock : uint32_t { RockRound = 0, RockFlat };
 // The camera shift: off; on, NVIDIA's Halton (2, 3) pattern within half a pixel; big, a test mode in whole pixels that
 // alternates (+8, +4) and (-8, -4), so a world draw that does not move with the rest stands out. The big shift is a
 // command only, for at most 600 frames ("jitter big N"), never a start-up setting.
@@ -764,7 +762,7 @@ inline LookOptions look_effective(const LookOptions &o) {
     // is off, also where a check would hold it on; the views of it fall back to the picture below.
     if (e.sun_maps) e.sun_bounce = e.lamps_own = e.ao = e.ao_view = e.traced = e.traced_view = 0;
     // The master off: the game's picture, the game's stepped sun and moon included (sun_smooth does not need `sun`).
-    if (!o.look) e.world = e.resize = e.names_after = e.motion = e.jitter = e.mip_bias = e.aniso = e.helper = e.view = e.dlss = e.sun = e.sun_smooth = e.framegen = e.dlss5 = 0;
+    if (!o.look) e.world = e.resize = e.names_after = e.motion = e.jitter = e.mip_bias = e.aniso = e.helper = e.view = e.dlss = e.sun = e.sun_smooth = e.framegen = e.dlss5 = e.detail = e.hdr = 0;
     if (!o.look) { e.sharpen = 0.f; e.cel = 0; e.mist = 0.f; }
     if (!e.sun) {   // only with the sun: switching them meanwhile changes nothing on screen
         e.sun_cutouts = e.sun_own = 0;
@@ -775,6 +773,7 @@ inline LookOptions look_effective(const LookOptions &o) {
     // kept: a frame whose own light cannot run falls back to today's sun, rule included; the helper skips the rule in a
     // frame our own light draws.)
     if (!e.sun_own) {
+        e.water = 0;        // our water is laid on our own light's surfaces
         e.sun_rock = RockRound;
         e.rock_soft = 0.f;
         e.sun_darkness = e.sun_characters_shade = 0.f;   // the tuning tab's sliders work on our own light
@@ -785,11 +784,14 @@ inline LookOptions look_effective(const LookOptions &o) {
         e.lamps_own = 0;    // lamps of our own are lit from our own light's surface
         e.ao = e.ao_view = 0;   // contact shading starts from our own light's exact surface
         e.sun_tilt = 0.f; e.night = 0.f;
+        e.traced_characters = 1.f;   // Character Brightness is a dial on our own light
         if (e.view == ViewSunOnly || e.view == ViewNoSun) e.view = ViewPicture;
     } else e.sun_strength = 1.f;   // with our own light, Shadow darkness sets the shade (strength would split it in two)
     if (e.sun_rock == RockFlat) e.rock_soft = 0.f;   // flat lights each face by its own facing: no cut to soften
-    if (!e.lamps_own) e.lamps_balls = e.lamps_heat = e.lamps_flames = 0;   // they shape and show our own lamp light
-    if (!e.lamps_own) e.lamps_body = 0;
+    if (!e.lamps_own) e.lamps_balls = e.lamps_heat = 0;   // they shape and show our own lamp light
+    if (!e.lamps_own) { e.lamps_body = 0; e.halos = 0.f; }   // (nor halos round the crystals GI's lamps still hold)
+    if (!e.lamps_own && !(e.sun_bounce && e.bounce_lamp_strength > 0.f)) e.lamps_all = 0;   // no lamps of ours, nor any in GI
+    if (!e.sun_bounce) e.glow_light = 0.f;   // it keeps a share of the light GI takes the place of
     if (!e.sun_bounce && ((e.view >= ViewBounce && e.view <= ViewBounceRays) || e.view == ViewTruth)) e.view = ViewPicture;   // nothing to show
     if (!e.sun || !e.sun_own || !e.sun_bounce) e.lamps_enclosed = e.bounce_ours = 0;   // (the meters tell where no sky is seen)
     // Path tracing starts from our own light's surfaces, the lamps' and the meters (the game's light made ours), with an
@@ -819,7 +821,31 @@ inline LookOptions look_effective(const LookOptions &o) {
     if (!e.cel || e.view || e.traced_view) e.cel_outline = e.cel_shade = 0.f;   // (a diagnostics view shows its own picture)
     for (float *p : {&e.picture_brightness, &e.picture_contrast, &e.picture_dark, &e.picture_color, &e.picture_warmth})
         if (!o.look || e.view || e.traced_view || std::fabs(*p) < 0.005f) *p = 0.f;   // (the same; and a slider's 0 is 0)
+    // Ambient Light: kept with XIris Graphics off and Lighting Off (it gives back what our drawing of the world took away);
+    // off in a diagnostics view, which shows its own picture.
+    if (!e.ambient || e.view || e.traced_view || e.ambient_level < 0.005f) e.ambient = 0, e.ambient_level = 0.f;
     return e;
+}
+// Ambient Light's level as the light is made with it (after look_effective): 0 none.
+inline float look_ambient_level(const LookOptions &e) { return e.ambient ? e.ambient_level : 0.f; }
+// Character Brightness as a character's own draw takes it (after look_effective). `path_traced`: path tracing lights this
+// frame's picture, and its helper applies the dial.
+inline float look_body_dial(const LookOptions &e, bool path_traced) { return path_traced ? 1.f : e.traced_characters; }
+// Whether the look in use reads the motion picture (after look_effective): the helper (upscaling, the sun or moon, frame
+// generation, DLSS 5 and the headset's spacewarp all run in it and turn it on), a check view, and Cel Shading (which pixels
+// are characters, and their motion). With none of them it is not made; readers that are no setting: Device's motion_read.
+inline bool look_reads_motion(const LookOptions &e) {
+    return e.look && (e.helper || e.view || e.cel_outline > 0.f || e.cel_shade > 0.f);
+}
+// Ambient Light on one colour (red, green, blue): each raised by the same amount until the brightest reaches `level`, so a
+// dark ambient comes up to it with its tint kept (a near-black one becomes grey, never a strong tint scaled up); one already
+// as bright is left as it is. 0: nothing.
+inline void look_ambient_floor(float *rgb, float level) {
+    float top = rgb[0] > rgb[1] ? rgb[0] : rgb[1];
+    top = top > rgb[2] ? top : rgb[2];
+    if (top < 0.f) top = 0.f;
+    if (!(level > top)) return;
+    for (int i = 0; i < 3; ++i) rgb[i] = (rgb[i] > 0.f ? rgb[i] : 0.f) + (level - top);
 }
 // The lamps' strength as the helper is told it: 0 there means "no lamps of ours" (the game's lamp light comes back on
 // characters), so Lamp Intensity at 0 % goes as a hair above it: our lamps stay, dark.
@@ -893,7 +919,16 @@ inline void look_move_light(float *ambient, float *sun, float darkness, const fl
 // the world picture's size for a mode that upscales: the window's times NVIDIA's ratio per axis (2/3, 0.58,
 // 1/2), rounded, at least 64. (5 120 x 2 160: Quality 3 413 x 1 440, Balanced 2 970 x 1 253, Performance 2 560 x 1 080.)
 void look_dlss_render_size(uint32_t mode, uint32_t window_w, uint32_t window_h, uint32_t &w, uint32_t &h);
-bool look_parse_fps(const char *text, uint32_t lowest, uint32_t &fps);   // "off", "screen" (the limit: lowest 20) or lowest..1000
+// One parser for the INI, native commands and the panel's chat commands.
+inline bool look_parse_fps(const char *text, uint32_t lowest, uint32_t &fps) {
+    if (!std::strcmp(text, "off") || (lowest == 1 && !std::strcmp(text, "0"))) { fps = 0; return true; }
+    if (lowest >= 20 && !std::strcmp(text, "screen")) { fps = 1; return true; }
+    char *end = nullptr;
+    const long rate = std::strtol(text, &end, 10);
+    if (!*text || *end || rate < long(lowest) || rate > 1000) return false;
+    fps = uint32_t(rate);
+    return true;
+}
 bool look_parse_world(const char *text, uint32_t &world);     // "game", "screen" or a percentage 25..200
 // The start values: the settings the look was tuned to, the world at the screen's size and the lamp balls (a check) off, so a player with no settings
 // file and no add-on gets that look. LookOptions{} stays each switch's own value with the look off (the
@@ -904,6 +939,69 @@ LookOptions look_start();
 // DLSS 5's limits as the helper takes them: the most a spot's brightness may be multiplied (or divided) by, from the
 // setting's 0 (not at all: 1) to 1 (no limit).
 inline float look_dlss5_limit(float setting) { return setting >= 1.f ? 1e6f : 1.f + 3.f * setting * setting; }
+// Why DLSS or FSR did not start, for the panel: NVIDIA's result code (nvsdk_ngx_defs.h: 1 not supported, 12 the driver is
+// too old, 13 no video memory, 17 not allowed) or Windows' own, with the card's name. A GeForce card without RTX in its
+// name has no DLSS whatever the code; any other name leaves it to the code (the driver can refuse a card that has it).
+inline bool look_card_without_dlss(const std::string &card) {
+    return card.find("GeForce") != std::string::npos && card.find("RTX") == std::string::npos;
+}
+// A refusal of DLSS that no new try mends while the game runs.
+inline bool look_dlss_refused(unsigned code, const std::string &card) {
+    return code == 0xBAD00001u || code == 0xBAD0000Cu || code == 0xBAD00011u || look_card_without_dlss(card);
+}
+inline const char *look_upscaler_refusal(uint32_t upscaler, unsigned code, const std::string &card) {
+    const bool fsr = upscaler == UpscalerFsr;
+    if (!fsr && look_card_without_dlss(card)) return "DLSS requires an NVIDIA RTX GPU";
+    if (code == 0x8007000Eu || (!fsr && code == 0xBAD0000Du))
+        return "not enough video memory; close other programs or lower the resolution, then try again";
+    if (fsr) return "FSR failed to start; see xiris-helper.log for details";
+    if (code == 0xBAD0000Cu) return "DLSS requires a newer NVIDIA driver";
+    if (code == 0xBAD00001u || code == 0xBAD00011u) return "NVIDIA's driver refused DLSS on this PC";
+    return "DLSS failed to start; see xiris-helper.log for details";
+}
+// ... and NVIDIA's frame generation, the same way (an RTX 40 or newer makes it).
+inline const char *look_framegen_refusal(unsigned code, const std::string &card) {
+    if (look_card_without_dlss(card) || card.find("GeForce RTX 20") != std::string::npos || card.find("GeForce RTX 30") != std::string::npos)
+        return "NVIDIA Frame Generation requires an RTX 40-series or newer GPU";
+    if (code == 0xBAD0000Cu) return "NVIDIA Frame Generation requires a newer NVIDIA driver";
+    if (code == 0xBAD00001u || code == 0xBAD00011u) return "NVIDIA's driver refused Frame Generation on this PC";
+    return "NVIDIA Frame Generation failed to start; see xiris-helper.log for details";
+}
+// The upscalers that could not start. A failure is kept, so the picture does not flip between the mode's size and its own
+// with each new set of pictures, until the player asks again (LookOptions::helper_serial: Retry, a mode, an upscaler);
+// a refusal (look_dlss_refused) for the session. Each set of pictures is judged once: after a new try is asked for, the old
+// pictures still say "failed" until the new ones are open.
+struct LookUpscalerFaults {
+    uint64_t judged = 0;   // the last pictures judged (their generation)
+    uint32_t serial = 0;   // the last helper_serial seen
+    bool failed[Upscalers]{};
+    unsigned code[Upscalers]{};
+    bool refused(const std::string &card) const { return failed[UpscalerDlss] && look_dlss_refused(code[UpscalerDlss], card); }
+    void asked(uint32_t now, const std::string &card) {
+        if (now == serial) return;
+        serial = now;
+        failed[UpscalerFsr] = false;
+        if (!refused(card)) failed[UpscalerDlss] = false;
+    }
+    // Pictures the helper has opened, made for `upscaler`: true at a new failure.
+    bool judge(uint64_t generation, uint32_t upscaler, bool bad, unsigned result) {
+        if (generation == judged || upscaler >= Upscalers) return false;
+        judged = generation;
+        failed[upscaler] = bad;
+        code[upscaler] = bad ? result : 0;
+        return bad;
+    }
+};
+// The upscaler that runs the modes, from the choice: DLSS or FSR as chosen. Automatically DLSS, else FSR where DLSS cannot
+// run here (`never`), or did not start and FSR can stand in for it (`fsr`: AMD's files are there).
+inline uint32_t look_upscaler_for(uint32_t choice, bool never, bool failed, bool fsr) {
+    if (choice == UpscalerDlss || choice == UpscalerFsr) return choice;
+    return never || (failed && fsr) ? uint32_t(UpscalerFsr) : uint32_t(UpscalerDlss);
+}
+// Why path tracing did not start, where the code says more than the helper's log ("": it does not).
+inline const char *look_traced_refusal(unsigned code) {
+    return code == 0xBAD0000Cu ? "DLSS Ray Reconstruction requires a newer NVIDIA driver; update it, or choose AMD FSR as the upscaler" : "";
+}
 // Why DLSS 5 did not start, from NVIDIA's result code (nvsdk_ngx_defs.h). NGX takes only a file with NVIDIA's own valid
 // signature: a patched or unsigned one gives "feature not found", as no file does (tried on an RTX 5090, driver 621.47).
 inline const char *look_dlss5_refusal(unsigned code) {
@@ -920,6 +1018,7 @@ inline const char *look_dlss5_refusal(unsigned code) {
 // starts them), 5 full (both at 1, where the community's tools start them: the start). look_dlss5_preset sets one
 // (false: no such preset); look_dlss5_preset_of: the one the options match, 0 when none (custom).
 constexpr unsigned LookDlss5Presets = 5, LookDlss5PresetsMixed = 3;
+inline constexpr float kDlss5Presets[LookDlss5Presets][3] = {{0.f, 0.7f, 1.f}, {0.3f, 0.7f, 0.5f}, {0.7f, 0.7f, 0.f}, {0.3f, 0.7f, 0.f}, {1.f, 1.f, 0.f}};   // tone, detail, keep
 bool look_dlss5_preset(LookOptions &o, unsigned preset);
 unsigned look_dlss5_preset_of(const LookOptions &o);
 // look_preset_of: the preset the options match, also while the sun is off (what it comes back with), 0 when none (custom).
@@ -927,7 +1026,7 @@ constexpr unsigned LookPresets = 4, LookPresetOff = 5;
 bool look_preset(LookOptions &o, unsigned preset);
 unsigned look_preset_of(const LookOptions &o);
 const char *look_preset_keys();   // the values' keys a preset sets, comma-separated
-// xiris.ini's look keys (native.look, native.rt_sun,...: docs/HOW-IT-WORKS.md) over `o`, each read only when it is in the
+// xiris.ini's look keys (native.look, native.rt_sun,...: kLookSettings has most; docs/SETTINGS.md those players use) over `o`, each read only when it is in the
 // file: `get(key)` gives its text ("" when absent); a text not understood keeps the value and is told to `complain`.
 void look_read_ini(LookOptions &o, const std::function<std::string(const char *key)> &get,
                    const std::function<void(const std::string &line)> &complain);

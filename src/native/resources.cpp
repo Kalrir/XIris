@@ -5,14 +5,13 @@
 #include "native.hpp"
 #include "screen_visibility.hpp"
 #include "client_discovery.hpp"
+#include "guarded_read.hpp"
 #include "xi.hpp"
 #include <cstring>
 #include <new>
 
 namespace xi12::native
 {
-	template <class T> static void safe_release(T *&p) { if (p) { p->Release(); p = nullptr; } }
-
 	static DXGI_FORMAT dsv_format(DXGI_FORMAT srv)
 	{
 		switch (srv)
@@ -34,6 +33,7 @@ namespace xi12::native
 			log("native: unsupported format %u", static_cast<unsigned>(fmt));
 			return false;
 		}
+		ui_id = 0;
 		width = w;
 		height = h;
 		faces = fc;
@@ -72,6 +72,8 @@ namespace xi12::native
 		if (pool == D3DPOOL_SYSTEMMEM || pool == D3DPOOL_SCRATCH)
 			return true;   // CPU only
 		Renderer &r = renderer_of(d);
+		if (r.closed())   // (asked of a released device)
+			return false;
 		const bool expand = (fmt == D3DFMT_A4R4G4B4 || fmt == D3DFMT_X4R4G4B4) && !supports_4444(d);
 		D3D12_HEAP_PROPERTIES hp = {};
 		hp.Type = D3D12_HEAP_TYPE_DEFAULT;
@@ -160,6 +162,7 @@ namespace xi12::native
 		}
 		r.release_later(res);   // lists in flight keep the old resource until they finish
 		res = fresh;
+		ui_id = 0;   // the replacement must earn UI recognition again
 		state = D3D12_RESOURCE_STATE_COMMON;
 		res_w = (w == width && h == height) ? 0 : w;
 		res_h = (w == width && h == height) ? 0 : h;
@@ -261,6 +264,7 @@ namespace xi12::native
 			dirty[s] = 0;
 			if (s == 0) {
 				material_state = 0;   // its top level written anew: its material maps looked up again
+				material_keyed = 0;
 				material_grid = -1;
 				material_picture = -1;
 			}
@@ -294,12 +298,6 @@ namespace xi12::native
 	}
 
 #ifdef XI12_SCENE_DEBUG
-	static bool safe_copy(void *dst, uintptr_t src, size_t n)
-	{
-		__try { memcpy(dst, reinterpret_cast<const void *>(src), n); return true; }
-		__except (EXCEPTION_EXECUTE_HANDLER) { return false; }
-	}
-
 	// One row per occlusion test while probe-answers.flag asks for it: the game's own answer, decoded from the 16x16
 	// image exactly as its reader does (rows and columns 0, 2, .., 14; bit 7 of blue; 4 per passing sample, 0..256).
 	static void record_probe_answer(Renderer &r, const Image &img, UINT s)
@@ -314,12 +312,12 @@ namespace xi12::native
 		static const auto base = reinterpret_cast<uintptr_t>(GetModuleHandleW(L"FFXiMain.dll"));
 		a.frame = r.frame; a.consumer = uint32_t(p[12] - base); a.object = uint32_t(p[-5]); a.use_depth = uint32_t(p[20] & 0xFF);
 		memcpy(&a.depth, &p[2], 4);
-		safe_copy(a.rect, p[13], sizeof a.rect);
+		read_guarded(p[13], a.rect, sizeof a.rect);
 		// Name for the report: characters keep the query object at actor+0x8F0, doors and lamps at +0x88C; the
 		// actor's entity is at +0x70 with its name at +0x7C (the old local-build tracer's layout; labels only).
 		uint32_t entity = 0;
 		for (const uintptr_t offset : {0x8F0u, 0x88Cu})
-			if (safe_copy(&entity, a.object - offset + 0x70, 4) && entity && safe_copy(a.name, entity + 0x7C, 28) && a.name[0] > 32 && a.name[0] < 127)
+			if (read_guarded(a.object - offset + 0x70, &entity, 4) && entity && read_guarded(entity + 0x7C, a.name, 28) && a.name[0] > 32 && a.name[0] < 127)
 				break;
 			else
 				memset(a.name, 0, sizeof a.name);
@@ -332,10 +330,10 @@ namespace xi12::native
 	}
 #endif
 
-	void Image::readback(Device *d, UINT s)
+	bool Image::readback(Device *d, UINT s)
 	{
-		if (!res || s >= shadow.size())
-			return;
+		if (!res || s >= shadow.size() || renderer_of(d).closed())   // (closed: its device is released)
+			return false;
 		colour_known = 0;   // (its pixels from the card, or the visibility test's answer)
 		// The game's visibility test reading its 16 x 16 result: answered from an earlier frame's copy, no wait.
 		// Check 9's record is the answer the game goes on to use (here the earlier frame's result).
@@ -343,7 +341,7 @@ namespace xi12::native
 #ifdef XI12_SCENE_DEBUG
 			record_probe_answer(renderer_of(d), *this, s);
 #endif
-			return;
+			return true;
 		}
 		Renderer &r = renderer_of(d);
 		// Opt-in attribution only: no stack walking in ordinary rendering.
@@ -399,7 +397,7 @@ namespace xi12::native
 			bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
 			rb = nullptr;
 			if (FAILED(r.dev->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&rb))))
-				return;
+				return false;
 			rb_size = total;
 		}
 		r.ensure_open();   // (a second read in a row finds the picture in COPY_SOURCE already: no transition to open the list)
@@ -424,7 +422,8 @@ namespace xi12::native
 		++r.stats_readback_waits;
 		uint8_t *p = nullptr;
 		D3D12_RANGE range = { 0, SIZE_T(total) };
-		if (SUCCEEDED(rb->Map(0, &range, reinterpret_cast<void **>(&p))))
+		if (FAILED(rb->Map(0, &range, reinterpret_cast<void **>(&p))))
+			return false;
 		{
 			const UINT level = s % levels;
 			const UINT pitch = row_pitch(format, level_width(level));
@@ -437,6 +436,7 @@ namespace xi12::native
 			record_probe_answer(r, *this, s);
 #endif
 		}
+		return true;
 	}
 
 	D3D12_CPU_DESCRIPTOR_HANDLE Image::rtv_handle(Device *d, UINT s)
@@ -572,7 +572,7 @@ namespace xi12::native
 	{
 		if (!out)
 			return D3DERR_INVALIDCALL;
-		flush_ui_image(device, img);
+		if (img->res) flush_ui_image(device, img);   // (one the card never sees can be locked from another thread: Windower's video recorder)
 		const UINT s = subresource();
 #ifdef XI12_SCENE_DEBUG
 		dump_lock(device, img, s, rc, flags);
@@ -812,23 +812,31 @@ namespace xi12::native
 			return D3DERR_INVALIDCALL;
 		if (sz == 0 || sz > size - offset)   // (not offset + sz: a size near 0xFFFFFFFF would wrap past the test)
 			sz = size - offset;
-		if (dynamic)
+		Renderer &r = renderer_of(d);
+		if (dynamic && r.closed())
 		{
-			Renderer &r = renderer_of(d);
-			if (flags & D3DLOCK_DISCARD)
+			// Its device is released, and the upload memory with it: a lock that still comes gets memory of the buffer's own.
+			try { shadow.resize(size); }
+			catch (const std::bad_alloc &) { return D3DERR_OUTOFVIDEOMEMORY; }
+		}
+		else if (dynamic)
+		{
+			const bool discard = (flags & D3DLOCK_DISCARD) != 0;
+			if (discard || !(flags & (D3DLOCK_NOOVERWRITE | D3DLOCK_READONLY)))
 			{
-				r.dyn_free(slice, slice_class);
-				slice = r.dyn_alloc(size, slice_class);
-			}
-			else if (!(flags & (D3DLOCK_NOOVERWRITE | D3DLOCK_READONLY)))
-			{
-				// A plain lock may touch data the GPU still reads: rename, keeping the old contents.
-				UploadAlloc old = slice;
-				UINT old_class = slice_class;
-				slice = r.dyn_alloc(size, slice_class);
-				if (slice.cpu && old.cpu)
-					memcpy(slice.cpu, old.cpu, size);
-				r.dyn_free(old, old_class);
+				// The GPU may still read the old data: rename, a plain lock keeping the old contents. The new slice first:
+				// with no memory for one the old slice stays, at worst rewritten under a frame still being drawn (given up
+				// too, the next draw would name a buffer at address 0).
+				UINT fresh_class = slice_class;
+				const UploadAlloc fresh = r.dyn_alloc(size, fresh_class);
+				if (fresh.cpu)
+				{
+					if (!discard && slice.cpu)
+						memcpy(fresh.cpu, slice.cpu, size);
+					r.dyn_free(slice, slice_class);
+					slice = fresh;
+					slice_class = fresh_class;
+				}
 			}
 			if (!slice.cpu)
 				return D3DERR_OUTOFVIDEOMEMORY;

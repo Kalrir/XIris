@@ -57,20 +57,42 @@ struct MaterialFile {
     static size_t level_bytes(uint32_t w, uint32_t h) { return size_t((w + 3) / 4) * ((h + 3) / 4) * 16; }
 };
 std::wstring material_path(const std::wstring &dir, uint64_t map_key);
-// A whole file (64 MB at most); false if it is missing or the 32-bit game has no room for it.
-bool material_read_file(const std::wstring &path, std::vector<uint8_t> &out);
+// A whole file (64 MB at most); false if it is missing or the 32-bit game has no room for it. `again`: it failed for a
+// reason that may pass (no memory just now, another program holding the file), so it is worth asking for later.
+bool material_read_file(const std::wstring &path, std::vector<uint8_t> &out, bool *again = nullptr);
+// The maps that could not be had for such a reason, and when each may be asked for again: ten seconds after its first
+// failure, then twice as long each time, to about five minutes (a full card would otherwise read them over and over).
+class MaterialRetry {
+  public:
+    void failed(uint64_t key, uint64_t now_ms);
+    bool waits(uint64_t key, uint64_t now_ms) const;
+    void done(uint64_t key) { later_.erase(key); }
+    void clear() { later_.clear(); }
+
+  private:
+    struct Later {
+        uint64_t at = 0;
+        unsigned times = 0;
+    };
+    std::unordered_map<uint64_t, Later> later_;
+};
 // Map files read and checked on a thread of their own, so no frame waits on them: a file's first open costs 5 to 10 ms
-// (the drive, and Windows Defender's scan of each file), and a zone entry needs up to 30.
+// (the drive, and Windows Defender's scan of each file), and a zone entry needs up to 30. It holds about kHeld bytes at most
+// (one file more): with that many read and not taken yet, it waits (a long first frame could pile up a gigabyte in the
+// 32-bit game).
 class MaterialReader {
   public:
     struct Read {
         uint64_t key = 0;
         std::vector<uint8_t> file;
         bool ok = false;   // read, and a map file by its header (MaterialFile::read)
+        bool again = false;   // not read for a reason that may pass (material_read_file)
     };
+    static constexpr size_t kHeld = 48u << 20;
     ~MaterialReader() { stop(); }
     void ask(uint64_t key, std::wstring path);   // (the thread starts at the first ask)
     bool take(Read &out);                        // a read file, oldest first; false: none yet
+    size_t held();                               // the bytes read and not taken yet
     void stop();                                 // ends the thread; files asked and read are dropped
 
   private:
@@ -85,16 +107,23 @@ class MaterialReader {
     std::condition_variable wake_;
     std::deque<Ask> asked_;
     std::deque<Read> read_;
+    size_t held_ = 0;   // the bytes in read_
     bool stop_ = false;
 };
 // The pack's folder: `native.material_pack` in xiris.ini, or `materials` beside the renderer (resolved once).
 const std::wstring &material_pack_dir();
+// That setting's text as a folder, without a slash at its end: UTF-8 (as Notepad saves), else Windows' own code page.
+std::wstring material_folder(const std::string &set);
 // What a colour pass of renderer frame `frame` (`active`: one drawing with maps) does with the maps the reader has read:
 // 1 puts them on the GPU, once a frame (in VR both eyes draw through one scenery renderer: both take the same maps, and
 // the frame one budget); 0 leaves them (an earlier pass this frame took them, or maps were on last frame: the flat
 // view can draw without them before the eyes draw with them); -1 lets them go (maps off since before the last frame:
 // asked again when they are back on). `published`, `last_active`: the frames of the last 1 and of the last active pass.
 int material_publish(uint64_t frame, bool active, uint64_t &published, uint64_t &last_active);
+// Whether a map last needed at `used_ms`, in pass `used_pass`, is let go now: unused for a minute by the clock, however
+// slow the frames come (a game in the background), and for 60 passes, so a window shown again after a long pause keeps
+// the maps its next frames need.
+bool material_unused(uint64_t used_ms, uint64_t now_ms, uint64_t used_pass, uint64_t pass);
 
 struct Image;
 class Device;
@@ -136,17 +165,22 @@ class MaterialMaps {
     struct Map {
         ID3D12Resource *res[2]{};   // (no roughness / metal map for a pack with none)
         unsigned srv[2]{~0u, ~0u};
-        uint64_t used = 0;
+        uint64_t used_ms = 0, used_pass = 0;   // when a draw last needed it (material_unused)
     };
     bool upload(Renderer &r, const MaterialFile &mat, Map &out);
     void drop(Renderer &r, Map &m);
     MaterialIndex index_, names_;
     std::wstring dir_;
     bool tried_ = false, roughness_ = true;
+    uint64_t open_again_ = 0;   // (ms) the index could not be read for a reason that may pass: tried again then (0: no)
     std::unordered_map<uint64_t, Map> maps_;
     MaterialReader reader_;
-    std::unordered_set<uint64_t> asked_, bad_;   // maps asked of the reader and not back yet; maps that could not be had
-    uint64_t spent_ = 0, frame_ = 0, swept_ = 0, published_ = ~0ull, active_ = 0;
+    std::unordered_set<uint64_t> asked_, bad_;   // maps asked of the reader and not back yet; maps that cannot be had
+    MaterialRetry retry_;   // maps that could not be had just now
+    uint64_t now_ = 0;      // (ms) the time at this pass's begin
+    bool retry_said_ = false;
+    uint64_t pass_ = 0;     // this pass, counted
+    uint64_t spent_ = 0, frame_ = 0, swept_ = 0 /* (ms) */, published_ = ~0ull, active_ = 0;
     unsigned known_ = 0, by_name_ = 0, unknown_ = 0, failed_ = 0, logged_ = 0, census_[4]{}, waiting_ = 0;
 };
 } // namespace xi12::native

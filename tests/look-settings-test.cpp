@@ -1,9 +1,13 @@
 // The look's live choices (src/native/look_settings.cpp): commands, the master switch, the file channel.
 #include "look_settings.hpp"
+#include "background_look.hpp"
 #include "vr/vr_settings.hpp"
 #include "panel/panel_rows.hpp"
 #include "helper_start_note.hpp"
+#include "idle_pictures.hpp"
+#include <algorithm>
 #include <windows.h>
+#include <psapi.h>
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
@@ -19,6 +23,39 @@ int main() {
     unsigned checks = 0;
 #define CHECK(x) do { ++checks; if (!(x)) { std::printf("FAIL %d: %s\n", __LINE__, #x); return 1; } } while (0)
     CHECK(!xi12_look_command("look on"));   // no device yet
+    {
+        BackgroundLook pause;
+        auto saved = look_start();
+        saved.look = saved.detail = 1;
+        saved.dlss = DlssDlaa;
+        auto next = saved;
+        CHECK(!pause.choose(next, true, true) && next == saved);  // unconfigured
+        CHECK(look_apply_command(saved, "fps background 30") && look_apply_command(saved, "fps renderbg 1"));
+        next = saved;
+        CHECK(pause.choose(next, true, true) && pause.paused && !next.look);
+        auto plain = look_effective(next);
+        CHECK(!plain.dlss && !plain.helper && plain.render_background == 1 && plain.fps_background == 30);
+        CHECK(!plain.detail && saved.detail && saved.look == 1 && saved.dlss == DlssDlaa);
+        CHECK(look_apply_command(saved, "fps background 15"));
+        saved.dlss = DlssOff;
+        next = saved;
+        CHECK(!pause.choose(next, true, true) && pause.paused && !next.look && next.fps_background == 15);
+        next = saved;
+        CHECK(pause.choose(next, false, true) && !pause.paused && next == saved && look_effective(next).detail);
+        CHECK(!pause.choose(next, true, false) && next == saved);  // VR or external clock
+        for (auto field : {&LookOptions::hdr, &LookOptions::framegen, &LookOptions::view,
+                           &LookOptions::ao_view, &LookOptions::traced_view, &LookOptions::lamps_balls,
+                           &LookOptions::lamps_heat, &LookOptions::material_check, &LookOptions::scenery_paint}) {
+            next = saved;
+            next.*field = field == &LookOptions::scenery_paint ? 0 : 1;
+            CHECK(!pause.choose(next, true, true) && next.look && !pause.paused);
+        }
+        next = saved;
+        CHECK(pause.choose(next, true, true) && pause.paused);
+        CHECK(look_apply_command(saved, "fps renderbg off"));
+        next = saved;
+        CHECK(pause.choose(next, true, true) && !pause.paused && next == saved);
+    }
 
     uint32_t w = 7;
     CHECK(look_parse_world("game", w) && w == 0);
@@ -301,17 +338,28 @@ int main() {
         CHECK(r.material_maps == 1.25f && told.empty());
         // The frame limit: the screen at start, live, in the values and the ini; the old test aid read where it is alone.
         LookOptions fl = look_start();
-        CHECK(fl.fps_limit == 1 && fl.fps_background == 0 && look_values(fl).find("\nfps_limit=1\nfps_background=0\n") != std::string::npos);
+        CHECK(fl.fps_limit == 1 && fl.fps_background == 0 && look_values(fl).find("\nfps_limit=1\nrender_fps=0\nrender_background=0\nfps_background=0\n") != std::string::npos);
         CHECK(look_apply_command(fl, "fps 60") && fl.fps_limit == 60 && look_same_picture(fl, look_start()) && !(fl == look_start()));
         CHECK(look_describe(fl).find("the frame rate held at 60") != std::string::npos);
         CHECK(look_apply_command(fl, "fps off") && fl.fps_limit == 0 && look_apply_command(fl, "fps screen") && fl.fps_limit == 1);
         CHECK(!look_apply_command(fl, "fps 19") && !look_apply_command(fl, "fps 1001") && !look_apply_command(fl, "fps fast") && fl.fps_limit == 1);
         CHECK(look_apply_command(fl, "fps background 30") && fl.fps_background == 30 && !look_apply_command(fl, "fps background screen"));
         CHECK(look_describe(fl).find("(30 behind other windows)") != std::string::npos);
-        ini = {{"native.fps_limit", "144"}, {"native.fps_background", "20"}};
+        CHECK(look_apply_command(fl, "fps render 15") && look_apply_command(fl, "fps renderbg 10"));
+        CHECK(fl.render_fps == 15 && fl.render_background == 10 && fl.fps_background == 30 && look_same_picture(fl, look_start()));
+        CHECK(!look_apply_command(fl, "fps render 4") && !look_apply_command(fl, "fps renderbg screen"));
+        CHECK(look_apply_command(fl, "fps render off") && fl.render_fps == 0 && fl.render_background == 10);
+        ini = {{"native.fps_limit", "144"}, {"native.fps_background", "20"}, {"native.render_fps", "30"}, {"native.render_background", "10"}};
         r = look_start();
         look_read_ini(r, get, complain);
-        CHECK(r.fps_limit == 144 && r.fps_background == 20 && told.empty());
+        CHECK(r.fps_limit == 144 && r.fps_background == 20 && r.render_fps == 30 && r.render_background == 10 && told.empty());
+        ini = {{"native.render_background", "1"}};
+        look_read_ini(r, get, complain);
+        CHECK(r.render_background == 1 && told.empty());
+        CHECK(look_apply_command(fl, "fps renderbg 1") && fl.render_background == 1);
+        CHECK(!look_apply_command(fl, "fps renderbg -1") && !look_apply_command(fl, "fps renderbg 1001"));
+        CHECK(look_apply_command(fl, "fps renderbg 0") && fl.render_background == 0);
+        CHECK(look_apply_command(fl, "fps renderbg off") && fl.render_background == 0);
         ini = {{"native.max_fps", "400"}};
         r = look_start();
         look_read_ini(r, get, complain);
@@ -401,11 +449,30 @@ int main() {
         // The values fit their buffer with room to spare (look_values' own; the add-on reads them with the state after).
         CHECK(look_values(look_start()).size() < 3000);
         ini = {{"native.rt_sun", "maybe"}, {"native.rt_lamps_strength", "9"}, {"native.dlss", "sideways"}, {"native.world_size", "500"},
-               {"native.vsync", "yes"}, {"native.look_helper", "toggle"}, {"native.rt_sun_rock", "on"}, {"native.upscaler", "xess"}};
+               {"native.vsync", "onn"}, {"native.look_helper", "toggle"}, {"native.rt_sun_rock", "on"}, {"native.upscaler", "xess"}};
         r = look_start();
         look_read_ini(r, get, complain);
         CHECK(r == look_start() && told.size() == 8);
-        CHECK(told[0].find("native.rt_sun = maybe not understood (off or on)") == 0);
+        CHECK(told[0].find("native.rt_sun = maybe not understood (off or on, 0 or 1)") == 0);
+        told.clear();
+        // The words for on and off, wherever a choice has them (every switch: the settings' table below).
+        ini = {{"native.look_helper", "No"}, {"native.dlss", "false"}, {"native.fps_limit", "OFF"}, {"native.framegen", "no"}, {"native.cutscene_speed", "Off"}};
+        r = look_start();
+        r.fps_limit = 60, r.framegen = 1, r.cutscene_speed = 3, r.dlss = DlssDlaa;
+        look_read_ini(r, get, complain);
+        CHECK(r.helper == HelperOff && r.dlss == DlssOff && r.fps_limit == 0 && r.framegen == 0 && r.cutscene_speed == 1 && told.empty());
+    }
+    {   // The motion picture is made only for what reads it: with Lighting Off, no upscaling and no Cel Shading, nothing does.
+        LookOptions p{}; p.look = 1; p.motion = 1; p.dlss = DlssOff; p.sun = p.framegen = p.dlss5 = p.cel = 0; p.helper = HelperOff; p.view = ViewPicture;
+        CHECK(look_effective(p).motion == 1 && !look_reads_motion(look_effective(p)));
+        const auto read = [&](auto &&change) { LookOptions q = p; change(q); return look_reads_motion(look_effective(q)); };
+        CHECK(read([](LookOptions &q) { q.dlss = DlssDlaa; }) && read([](LookOptions &q) { q.dlss = DlssQuality; q.upscaler = UpscalerFsr; }));
+        CHECK(read([](LookOptions &q) { q.sun = 1; }) && read([](LookOptions &q) { q.sun = 1; q.sun_maps = 1; }));   // (the sun's pass needs its camera and depth)
+        CHECK(read([](LookOptions &q) { q.framegen = 1; }) && read([](LookOptions &q) { q.dlss5 = 1; }) && read([](LookOptions &q) { q.helper = HelperOn; }));
+        CHECK(read([](LookOptions &q) { q.cel = 1; q.cel_outline = 1.f; q.cel_shade = 0.f; }) && read([](LookOptions &q) { q.cel = 1; q.cel_outline = 0.f; q.cel_shade = 1.f; }));
+        CHECK(!read([](LookOptions &q) { q.cel = 0; q.cel_outline = q.cel_shade = 1.f; }));   // (Cel Shading's own switch off)
+        for (const uint32_t v : {ViewMotion, ViewError, ViewDepth, ViewKind, ViewBetween}) CHECK(read([&](LookOptions &q) { q.view = v; }));
+        CHECK(!read([](LookOptions &q) { q.look = 0; q.dlss = DlssDlaa; q.sun = 1; }));   // (XIris Graphics off)
     }
     {   // DLSS (DLAA) brings the helper, the motion, the shift and the texture sharpness; toggle remembers DLAA.
         LookOptions d = o;
@@ -725,8 +792,6 @@ int main() {
                 LookOptions before = lb; CHECK(!look_apply_command(lb, bad) && lb == before);
             }
         }
-        // Crystals are lamps at the start (and windows, with no switch): said with lamps as our own lights where it differs.
-        CHECK(LookOptions{}.lamps_crystals == 1 && look_values(LookOptions{}).find("\nlamps_crystals=1\n") != npos);
         // DLSS 5, a trial: off at first and from XIris's start, tone and detail at the model's whole change (where the
         // community's tools start them), skin detail at 0 (on the game's painted faces it roughens the skin), its own skin
         // mask on, its model NVIDIA's default, one pass; it brings the helper and the motion picture, and goes with the master.
@@ -826,24 +891,53 @@ int main() {
             // Only NVIDIA's "not supported" blames the card; a refused file is named, and every other code still gives a reason.
             CHECK(std::strstr(look_dlss5_refusal(0xBAD00001u), "RTX 50") && std::strstr(look_dlss5_refusal(0xBAD00004u), "patched"));
             CHECK(std::strstr(look_dlss5_refusal(0xBAD0000Cu), "newer NVIDIA driver") && std::strstr(look_dlss5_refusal(0), "xiris-helper.log"));
+            // DLSS and FSR: the true reason. A GTX card is told it needs an RTX one whatever NVIDIA's code; an RTX card is told of
+            // its driver; what is not known points at the log.
+            const std::string gtx = "NVIDIA GeForce GTX 1080 Ti, driver 32.0.15.6094 (560.94)", rtx = "NVIDIA GeForce RTX 4070, driver 32.0.15.6094 (560.94)",
+                              old_rtx = "NVIDIA GeForce RTX 3080", quadro = "Quadro RTX 4000", unnamed;
+            for (unsigned code : {0xBAD00001u, 0xBAD0000Cu, 0xBAD00002u, 0u})
+                CHECK(!std::strcmp(look_upscaler_refusal(UpscalerDlss, code, gtx), "DLSS requires an NVIDIA RTX GPU") && look_dlss_refused(code, gtx));
+            for (const std::string &card : {rtx, old_rtx, quadro, unnamed}) {
+                CHECK(!std::strcmp(look_upscaler_refusal(UpscalerDlss, 0xBAD00001u, card), "NVIDIA's driver refused DLSS on this PC"));
+                CHECK(!std::strcmp(look_upscaler_refusal(UpscalerDlss, 0xBAD0000Cu, card), "DLSS requires a newer NVIDIA driver"));
+                CHECK(look_dlss_refused(0xBAD00001u, card) && look_dlss_refused(0xBAD0000Cu, card) && look_dlss_refused(0xBAD00011u, card));
+                CHECK(!look_dlss_refused(0xBAD0000Du, card) && !look_dlss_refused(0x8007000Eu, card) && !look_dlss_refused(0xBAD00000u, card));
+            }
+            CHECK(std::strstr(look_upscaler_refusal(UpscalerDlss, 0xBAD0000Du, rtx), "video memory") &&
+                  std::strstr(look_upscaler_refusal(UpscalerFsr, 0x8007000Eu, gtx), "video memory"));
+            CHECK(!std::strcmp(look_upscaler_refusal(UpscalerDlss, 0xBAD00000u, rtx), "DLSS failed to start; see xiris-helper.log for details") &&
+                  !std::strcmp(look_upscaler_refusal(UpscalerFsr, 3, gtx), "FSR failed to start; see xiris-helper.log for details"));
+            // Frame generation: an RTX 40 on an old driver is told of the driver, not that it needs an RTX 40.
+            CHECK(!std::strcmp(look_framegen_refusal(0xBAD0000Cu, rtx), "NVIDIA Frame Generation requires a newer NVIDIA driver"));
+            CHECK(!std::strcmp(look_framegen_refusal(0xBAD00001u, rtx), "NVIDIA's driver refused Frame Generation on this PC"));
+            CHECK(std::strstr(look_framegen_refusal(0, rtx), "xiris-helper.log"));
+            for (const std::string &card : {gtx, old_rtx})
+                CHECK(!std::strcmp(look_framegen_refusal(0xBAD00001u, card), "NVIDIA Frame Generation requires an RTX 40-series or newer GPU"));
+            CHECK(std::strstr(look_traced_refusal(0xBAD0000Cu), "newer NVIDIA driver") && !*look_traced_refusal(0x8007000Eu));
+            // Which upscaler: a choice stands; Automatic takes FSR where DLSS cannot run, or did not start and FSR can stand in.
+            for (bool never : {false, true}) for (bool failed : {false, true}) for (bool fsr : {false, true}) {
+                CHECK(look_upscaler_for(UpscalerDlss, never, failed, fsr) == UpscalerDlss && look_upscaler_for(UpscalerFsr, never, failed, fsr) == UpscalerFsr);
+                CHECK(look_upscaler_for(UpscalerAuto, never, failed, fsr) == uint32_t(never || (failed && fsr) ? UpscalerFsr : UpscalerDlss));
+            }
+            // A failure stays over new pictures (no flipping back and forth) until asked for again, and the old pictures' word
+            // does not bring it back while the new ones open.
+            LookUpscalerFaults f;
+            f.asked(3, rtx);
+            CHECK(!f.judge(1, UpscalerDlss, false, 1) && !f.failed[UpscalerDlss]);
+            CHECK(f.judge(2, UpscalerDlss, true, 0xBAD0000Du) && f.failed[UpscalerDlss] && f.code[UpscalerDlss] == 0xBAD0000Du && !f.refused(rtx));
+            CHECK(!f.judge(2, UpscalerDlss, true, 0xBAD0000Du) && !f.judge(3, UpscalerFsr, false, 0) && f.failed[UpscalerDlss] && !f.failed[UpscalerFsr]);
+            CHECK(f.judge(4, UpscalerFsr, true, 3) && f.failed[UpscalerFsr]);
+            f.asked(3, rtx);
+            CHECK(f.failed[UpscalerDlss] && f.failed[UpscalerFsr]);
+            f.asked(4, rtx);
+            CHECK(!f.failed[UpscalerDlss] && !f.failed[UpscalerFsr] && !f.judge(4, UpscalerFsr, true, 3) && !f.failed[UpscalerFsr]);
+            // NVIDIA's refusal stays for the session, also when asked for again.
+            CHECK(f.judge(5, UpscalerDlss, true, 0xBAD0000Cu) && f.refused(rtx));
+            f.asked(5, rtx);
+            CHECK(f.failed[UpscalerDlss] && f.refused(rtx));
             for (auto bad : {"dlss5 preset", "dlss5 preset custom", "dlss5 size", "dlss5 size ultra", "dlss5 keep 2", "dlss5 colors -1",
                              "dlss5 brighten", "dlss5 lights maybe", "dlss5 compare", "dlss5 sky 1.5"}) {
                 LookOptions before = n; CHECK(!look_apply_command(n, bad) && n == before);
-            }
-        }
-        // Flame-first lamps, a trial: off at first and from XIris's start; with lamps as our own lights only.
-        CHECK(LookOptions{}.lamps_flames == 0 && look_start().lamps_flames == 0 && look_values(LookOptions{}).find("\nlamps_flames=0\n") != npos);
-        {
-            LookOptions lf = s;
-            CHECK(look_apply_command(lf, "sun on") && look_apply_command(lf, "sun own on") && look_apply_command(lf, "lamps off") &&
-                  look_apply_command(lf, "lamps flames on") && lf.lamps_flames == 1 && look_effective(lf).lamps_flames == 0);
-            CHECK(look_apply_command(lf, "lamps on") && look_effective(lf).lamps_flames == 1 &&
-                  look_describe(lf).find("every flame and lamp lit from its own picture (a trial)") != npos &&
-                  look_values(lf).find("\nlamps_flames=1\n") != npos);
-            LookOptions other = lf;
-            CHECK(look_apply_command(other, "lamps flames off") && other.lamps_flames == 0 && !(other == lf));
-            for (auto bad : {"lamps flames", "lamps flames maybe"}) {
-                LookOptions before = lf; CHECK(!look_apply_command(lf, bad) && lf == before);
             }
         }
         // Draw Distance: off (0) at first; typed in units, 0 to 2000 (more is refused).
@@ -876,30 +970,20 @@ int main() {
             for (const LookOptions &o : {dark, off}) CHECK(look_effective(o).sky_living == 0 && look_effective(o).gear_shine == 0 && look_effective(o).lamps_far == 1.f && o.lamps_far == 3.f);
             CHECK(look_apply_command(d, "sky living off") && d.sky_living == 0);
         }
-        // The game's water, a trial: off at first and from XIris's start; its command, saved value and description.
-        CHECK(LookOptions{}.water == 0 && look_start().water == 0 && look_values(LookOptions{}).find("\nwater=0\n") != npos);
+        // The game's water: always with our own light, whatever else is chosen, and off without it (Lighting Off, XIris
+        // Graphics off); no setting of it, nor of flame-first lamps and crystals as lamps (always with lamps of our own).
         {
             LookOptions w = s;
-            CHECK(look_apply_command(w, "sun on") && look_apply_command(w, "sun own on") && look_apply_command(w, "water on") &&
-                  w.water == 1 && look_values(w).find("\nwater=1\n") != npos &&
-                  look_describe(w).find("the game's water kept under its level and mirrored wherever it lies (a trial)") != npos);
-            LookOptions other = w;
-            CHECK(look_apply_command(other, "water off") && other.water == 0 && !(other == w));
-            for (auto bad : {"water", "water maybe", "water 50"}) {
+            CHECK(LookOptions{}.water == 1 && look_start().water == 1 && look_apply_command(w, "sun on") && look_apply_command(w, "sun own on") &&
+                  look_effective(w).water == 1);
+            LookOptions maps = w; maps.sun_maps = 1;
+            LookOptions hall = w; hall.water = 0;
+            LookOptions dark = w; dark.sun = 0;
+            LookOptions off = w; off.look = 0;
+            CHECK(look_effective(maps).water == 1 && look_effective(hall).water == 0 && look_effective(dark).water == 0 && look_effective(off).water == 0);
+            for (const char *gone : {"\nwater=", "\nlamps_flames=", "\nlamps_crystals="}) CHECK(look_values(w).find(gone) == npos);
+            for (auto bad : {"water", "water maybe", "water 50", "lamps flames", "lamps flames maybe", "lamps plants", "lamps crystals maybe"}) {
                 LookOptions before = w; CHECK(!look_apply_command(w, bad) && w == before);
-            }
-        }
-        {
-            LookOptions lg = s;
-            CHECK(look_apply_command(lg, "sun on") && look_apply_command(lg, "sun own on") && look_apply_command(lg, "lamps on"));
-            const auto d = look_describe(lg);
-            CHECK(d.find("crystals not") == npos);
-            CHECK(look_apply_command(lg, "lamps crystals off") && lg.lamps_crystals == 0);
-            const auto e = look_describe(lg);
-            CHECK(e.find("crystals not as lamps") != npos);
-            CHECK(look_apply_command(lg, "lamps crystals toggle") && lg.lamps_crystals == 1);
-            for (auto bad : {"lamps plants", "lamps crystals maybe"}) {
-                LookOptions before = lg; CHECK(!look_apply_command(lg, bad) && lg == before);
             }
         }
         // Every lamp in view: off at the start (the nearest 32), a switch; said only where lamps are lit at all.
@@ -1136,11 +1220,34 @@ int main() {
         { float am[4] = {0.5f, 0.5f, 0.5f, 0.75f}, sun[4] = {1, 1, 1, 0.25f}; look_move_light(am, sun, 0.5f);
           CHECK(am[3] == 0.75f && sun[3] == 0.25f); }   // red, green and blue only
     }
+    {   // Ambient Light: its switch and level typed and in xiris.ini, kept with XIris Graphics off and Lighting Off, off in a
+        // diagnostics view; the floor raises a dark colour to the level, its tint kept, and leaves a bright one.
+        LookOptions a = look_start();
+        CHECK(a.ambient == 0 && look_ambient_level(look_effective(a)) == 0.f);
+        CHECK(look_apply_command(a, "ambient on") && look_apply_command(a, "ambient level 0.3") && a.ambient == 1 && std::fabs(a.ambient_level - 0.3f) < 1e-6f);
+        a.look = 0, a.sun = 0;
+        CHECK(std::fabs(look_ambient_level(look_effective(a)) - 0.3f) < 1e-6f);
+        a.look = 1, a.view = ViewSunOnly;
+        CHECK(look_ambient_level(look_effective(a)) == 0.f);
+        a.view = ViewPicture;
+        CHECK(look_apply_command(a, "ambient off") && look_ambient_level(look_effective(a)) == 0.f && std::fabs(a.ambient_level - 0.3f) < 1e-6f);
+        LookOptions before = a; CHECK(!look_apply_command(a, "ambient level 2") && a == before);
+        LookOptions ini;
+        look_read_ini(ini, [](const char *key) { return std::string(!std::strcmp(key, "native.ambient") ? "on" : !std::strcmp(key, "native.ambient_level") ? "0.6" : ""); },
+                      [](const std::string &) {});
+        CHECK(ini.ambient == 1 && std::fabs(ini.ambient_level - 0.6f) < 1e-6f);
+        CHECK(look_describe(ini).find("ambient light at least 60 %") != std::string::npos);
+        { float c[3] = {0.1f, 0.15f, 0.3f}; look_ambient_floor(c, 0.5f);
+          CHECK(std::fabs(c[0] - 0.3f) < 1e-6f && std::fabs(c[1] - 0.35f) < 1e-6f && std::fabs(c[2] - 0.5f) < 1e-6f); }   // (tint kept)
+        { float c[3] = {0, 0, 0}; look_ambient_floor(c, 0.4f); CHECK(c[0] == 0.4f && c[1] == 0.4f && c[2] == 0.4f); }   // black: grey
+        { float c[3] = {0.7f, 0.2f, 0.1f}; look_ambient_floor(c, 0.5f); CHECK(c[0] == 0.7f && c[1] == 0.2f && c[2] == 0.1f); }   // bright enough
+        { float c[3] = {0.2f, 0.2f, 0.2f}; look_ambient_floor(c, 0.f); CHECK(c[0] == 0.2f); }   // off
+    }
     {   // Player settings outside the picture: vsync and the game's character shadows, live, kept with the master off.
         LookOptions p;
         CHECK(look_apply_command(p, "vsync on") && p.vsync == 1 && look_apply_command(p, "vsync toggle") && p.vsync == 0);
         CHECK(look_apply_command(p, "gameshadows on") && p.game_shadows == 1 && look_apply_command(p, "gameshadows off") && p.game_shadows == 0);
-        // Full detail at every distance: live, a player setting the master leaves alone, not a new picture for motion.
+        // Full detail at every distance: live, with any lighting but not with the master off, not a new picture for motion.
         CHECK(look_apply_command(p, "detail on") && p.detail == 1 && look_apply_command(p, "detail toggle") && p.detail == 0);
         for (auto bad : {"detail high", "detail on 2"}) { LookOptions before = p; CHECK(!look_apply_command(p, bad) && p == before); }
         { LookOptions d = p; d.detail = 1; CHECK(look_same_picture(p, d) && !(p == d) && look_describe(d).find("full detail") != std::string::npos); }
@@ -1156,7 +1263,8 @@ int main() {
         }
         p.vsync = 1, p.game_shadows = 1, p.detail = 1, p.look = 0;
         const LookOptions e = look_effective(p);
-        CHECK(e.vsync == 1 && e.game_shadows == 1 && e.detail == 1);
+        CHECK(e.vsync == 1 && e.game_shadows == 1 && e.detail == 0 && p.detail == 1);   // (full detail waits, its choice kept)
+        { LookOptions on = p; on.look = 1; on.sun = 0; CHECK(look_effective(on).detail == 1); }   // (Lighting Off keeps it)
         LookOptions q = p; q.vsync = 0;
         CHECK(look_same_picture(p, q) && !(p == q));
         CHECK(look_describe(p).find("Vsync on") != std::string::npos && look_describe(p).find("character shadows on") != std::string::npos);
@@ -1323,6 +1431,45 @@ int main() {
               cached.jitter_frames == 0 && values_file().find("default_") == std::string::npos);
         CHECK(xi12_look_command("defaults") && !look_settings_poll(cached));   // already there: no new revision
         CHECK(xi12_look_command("vsync on") && look_settings_poll(cached) && cached.vsync == 1);
+        // The values are the current ones, then default_<key> for each that differs from what it goes back to, also right
+        // after a preset or "defaults" changed what that is (its text is kept between reads).
+        const LookOptions first{1, 0, 0, 0, 0};
+        LookOptions back = first;
+        const auto agrees = [&] {
+            look_settings_poll(cached);
+            const std::string now = look_values(cached), was = look_values(back);
+            std::string want = now;
+            for (size_t a = 0, b = 0; a < now.size() && b < was.size();) {
+                const size_t ea = now.find('\n', a), eb = was.find('\n', b);
+                if (now.substr(a, ea - a) != was.substr(b, eb - b)) want += "default_" + was.substr(b, eb - b + 1);
+                a = ea + 1, b = eb + 1;
+            }
+            xi12_look_values(all, sizeof all);
+            return all == "format=1\nready=1\nrevision=" + std::to_string(cached.revision) + "\n" + want;
+        };
+        CHECK(agrees() && agrees());
+        CHECK(xi12_look_command("sharpen 0.5") && agrees());
+        CHECK(xi12_look_command("preset high") && look_preset(back, 3));
+        back.sun = first.sun;   // (a preset's values, not the lighting's switch)
+        CHECK(agrees() && xi12_look_command("lamps far 1.5") && agrees());
+        CHECK(xi12_look_command("preset low") && look_preset(back, 1));
+        back.sun = first.sun;
+        CHECK(agrees());
+        back = first;
+        CHECK(xi12_look_command("defaults") && agrees() && std::string(all).find("default_") == std::string::npos);
+        CHECK(xi12_look_command("vsync on") && look_settings_poll(cached) && cached.vsync == 1);
+    }
+    {   // Looking for Windower's Hook.dll takes each module's name from its path: the same name as the module list's own.
+        HMODULE mods[512];
+        DWORD bytes = 0;
+        CHECK(K32EnumProcessModules(GetCurrentProcess(), mods, sizeof mods, &bytes) && bytes);
+        for (DWORD i = 0; i < bytes / sizeof(HMODULE) && i < 512; ++i) {
+            wchar_t name[MAX_PATH], file[MAX_PATH];
+            CHECK(K32GetModuleBaseNameW(GetCurrentProcess(), mods[i], name, MAX_PATH));
+            const DWORD n = GetModuleFileNameW(mods[i], file, MAX_PATH);
+            const wchar_t *own_name = n && n < MAX_PATH ? wcsrchr(file, L'\\') : nullptr;
+            CHECK(own_name && _wcsicmp(own_name + 1, name) == 0);
+        }
     }
     DeleteFileW((cmd + L".done").c_str()); DeleteFileW((cmd + L".result").c_str()); DeleteFileW((cmd + L".values").c_str());
     {   // aniso, sharpen and sun_tilt: their start values, their commands, the values list, and the master off.
@@ -1466,7 +1613,7 @@ int main() {
               look_apply_command(w, "traced rough 0.2") && look_apply_command(w, "traced lamps 2") && w.traced_lamps == 2 &&
               LookOptions{}.traced_preset == 2 && look_apply_command(w, "traced preset d") && w.traced_preset == 1 && look_apply_command(w, "traced view bounced") && w.traced_view == 2 &&
               LookOptions{}.traced_characters == 1.f && look_apply_command(w, "traced characters 1.5") &&
-              LookOptions{}.traced_ambient == 1.f && look_apply_command(w, "traced ambient 0") && w.traced_ambient == 0.f && !look_apply_command(w, "traced ambient 2.5") && look_apply_command(w, "traced ambient 1") && look_apply_command(w, "lamps spells 0.5") && w.spell_light == 0.5f &&
+              look_apply_command(w, "lamps spells 0.5") && w.spell_light == 0.5f &&
               look_apply_command(w, "lamps spellreach 12") && w.spell_reach == 12.f);
         CHECK(look_apply_command(w, "traced shine 0") && look_apply_command(w, "traced rough 0.35") && look_apply_command(w, "traced lamps 1") &&
               look_apply_command(w, "traced preset e") && look_apply_command(w, "traced view off") && look_apply_command(w, "traced characters 1") &&
@@ -1554,7 +1701,7 @@ int main() {
         CHECK(look_values(w).find("\nhdr=1\nhdr_white=80\n") != std::string::npos);
         CHECK(look_describe(w).find("HDR on an HDR screen (paper white 80 nits, peak the screen's own, sunlight 200 %, sky 100 %)") != std::string::npos);
         LookOptions off = w; off.look = 0;
-        CHECK(look_effective(off).hdr == 1 && look_effective(off).hdr_white == 80.f);
+        CHECK(look_effective(off).hdr == 0 && off.hdr == 1 && look_effective(w).hdr == 1);   // (it waits with the master off, its choice kept)
         CHECK(look_apply_command(w, "hdr off") && w.hdr == 0 && look_describe(w).find("HDR") == std::string::npos);
         LookOptions read = LookOptions{};
         look_read_ini(read, [](const char *key) -> std::string {
@@ -1563,6 +1710,19 @@ int main() {
                    k == "native.hdr_sky" ? "1.25" : "";
         }, [](const std::string &) {});
         CHECK(read.hdr == 1 && read.hdr_white == 300.f && read.hdr_peak == 800.f && read.hdr_sun == 2.5f && read.hdr_sky == 1.25f);
+        // xiris.ini holds the typed commands' ranges: 0, or 80 and up for white and 200 and up for the peak; else the value stays.
+        const auto ini = [&](const char *white, const char *peak) {
+            unsigned refused = 0;
+            look_read_ini(read, [&](const char *key) -> std::string {
+                const std::string k = key;
+                return k == "native.hdr_white" ? white : k == "native.hdr_peak" ? peak : "";
+            }, [&](const std::string &) { ++refused; });
+            return refused;
+        };
+        CHECK(ini("50", "100") == 2 && read.hdr_white == 300.f && read.hdr_peak == 800.f);
+        CHECK(ini("79", "199") == 2 && ini("481", "10001") == 2 && read.hdr_white == 300.f && read.hdr_peak == 800.f);
+        CHECK(ini("80", "200") == 0 && read.hdr_white == 80.f && read.hdr_peak == 200.f);
+        CHECK(ini("0", "0") == 0 && read.hdr_white == 0.f && read.hdr_peak == 0.f);
     }
     {   // Other authors' add-ons find the command by its exported name and ask for the panel's mouse file (docs/PLUGINS.md):
         // the panel gets the words and its answer comes back; 0 without a panel.
@@ -1627,7 +1787,13 @@ int main() {
                     switch (r.kind) {
                     case Kind::Toggle: set(r.key, "0"); set(r.key, "1"); break;
                     case Kind::Slider: for (double at : {r.lo, (r.lo + r.hi) / 2, r.hi}) set(r.key, number(at / r.scale)); break;
-                    case Kind::Choice: for (const Item &i : r.items) set(r.key, number(i.value)); break;
+                    case Kind::Choice:
+                        for (const Item &i : r.items) {
+                            if (r.key == "fps_background") {
+                                for (const auto &[k, x] : background_keys(int(i.value))) set(k, x);
+                            } else set(r.key, number(i.value));
+                        }
+                        break;
                     case Kind::Modes:   // (upscaling Off only without path tracing, which an earlier line may have left on)
                         if (r.key == "dlss" && !r.first) set("traced", "0");
                         for (int mode = r.first; mode < 5; ++mode) set(r.key, number(mode));
@@ -1638,7 +1804,9 @@ int main() {
                     }
                 }
             }
-        for (const std::string &key : order()) CHECK(keys.count(key) || key.rfind("sky_", 0) == 0);   // what is saved and sent at login: all of it on some row (but the living sky's, not finished)
+        // The active drawing limit is also saved and sent at login, but has no panel row.
+        for (const char *rate : { "0", "5", "30", "1000" }) set("render_fps", rate);
+        for (const std::string &key : order()) CHECK(keys.count(key) || key.rfind("sky_", 0) == 0);
         // (a headset slider let go, Restart Lighting & Upscaling, Reset to Defaults)
         for (const char *text : {"headset save", "helper on", "defaults"}) bare(text);
         for (const Line &l : lines) {
@@ -1673,6 +1841,69 @@ int main() {
         look_always_on(game);
         CHECK(game.sun_own == 0 && look_effective(game).sun_cutouts == 0);   // (Lighting Off: nothing of ours)
     }
+    {   // Character Brightness in each lighting mode: a character's own draw takes it with shadow maps and ray tracing, and
+        // under path tracing until its helper lights the picture, which then applies it (never both); not with Lighting Off,
+        // XIris Graphics off or the game's own sunlight. At 100 % it is nothing anywhere.
+        const auto drawn = [](LookOptions o, bool path_traced) { look_always_on(o); return look_body_dial(look_effective(o), path_traced); };
+        LookOptions o = look_start();
+        o.sun = o.sun_own = 1, o.sun_bounce = o.lamps_own = 1, o.dlss = DlssQuality, o.traced_characters = 2.f;
+        o.sun_maps = 1; CHECK(drawn(o, false) == 2.f);
+        o.sun_maps = 0; CHECK(drawn(o, false) == 2.f);
+        { LookOptions g = o; g.sun_bounce = 0; CHECK(drawn(g, false) == 2.f); }   // (without GI too)
+        { LookOptions p = o; p.traced = 1; CHECK(look_effective(p).traced_characters == 2.f && drawn(p, false) == 2.f && drawn(p, true) == 1.f); }
+        { LookOptions g = o; g.sun_maps = 1, g.sun_own = 0; CHECK(drawn(g, false) == 1.f); }
+        { LookOptions g = o; g.sun = 0; CHECK(drawn(g, false) == 1.f); }
+        { LookOptions g = o; g.look = 0; CHECK(drawn(g, false) == 1.f); }
+        CHECK(drawn(look_start(), false) == 1.f && drawn(look_start(), true) == 1.f);
+    }
+    {   // The panel's greying (panel_rows.cpp) and look_effective say the same of every row, in each lighting mode with its
+        // switches on and off: a row that can be moved changes what the frame uses, and one that is greyed does not, if
+        // look_effective ever sets its value aside. (Values it always passes on, and the diagnostics, which switch on what
+        // they need, have nothing to compare.)
+        using namespace xi12::panel;
+        struct Seen { std::string state; bool off, acts; };
+        std::map<std::string, std::vector<Seen>> seen;
+        for (int mode = 0; mode < 4; ++mode)
+            for (unsigned on = 0; on < 128; ++on) {
+                LookOptions o = look_start();
+                o.sun = mode != 0, o.sun_maps = mode == 1, o.traced = mode == 3, o.dlss = DlssQuality;
+                o.sun_own = on & 1, o.sun_bounce = on >> 1 & 1, o.lamps_own = on >> 2 & 1, o.ao = on >> 3 & 1;
+                o.bounce_lamp_strength = on & 16 ? 1.f : 0.f, o.cel = on >> 5 & 1, o.ambient = on >> 6 & 1, o.ambient_level = 0.5f;
+                const auto used = [](LookOptions x) { look_always_on(x); return look_effective(x); };   // (as the frame does)
+                Values v = {{"ready", "1"}};
+                for (const LookSetting &s : kLookSettings)
+                    if (s.key && (s.u || s.f)) v[s.key] = s.u ? std::to_string(o.*s.u) : std::to_string(o.*s.f);
+                std::map<std::string, Row> shown;
+                for (const auto &page : all_rows(v)) for (const Row &r : page) if (!r.key.empty()) shown[r.key] = r;
+                for (const LookSetting &s : kLookSettings) {
+                    const auto r = s.key && (s.u || s.f) ? shown.find(s.key) : shown.end();
+                    if (r == shown.end() || r->second.check) continue;
+                    if (mode == 3 && !r->second.why.empty()) continue;   // (path tracing never reads it, and the row says so)
+                    LookOptions a = o, b = o;
+                    if (s.u) a.*s.u = 0, b.*s.u = 1; else a.*s.f = s.lo, b.*s.f = s.hi;
+                    const LookOptions x = used(a), y = used(b);
+                    seen[s.key].push_back({"mode " + std::to_string(mode) + ", switches " + std::to_string(on), r->second.off,
+                                           s.u ? x.*s.u != y.*s.u : x.*s.f != y.*s.f});
+                }
+            }
+        for (const char *key : {"halos", "lamps_all", "glow_light", "lamps_body", "min_light", "ao", "night", "traced_bodies"}) {
+            const auto found = seen.find(key);   // (these are set aside somewhere: greyed alone, the frame would go on using them)
+            const bool aside = found != seen.end() && std::any_of(found->second.begin(), found->second.end(), [](const Seen &s) { return !s.acts; });
+            if (!aside) std::printf("panel row %s: never set aside by look_effective\n", key);
+            CHECK(aside);
+        }
+        for (const auto &[key, all] : seen) {
+            bool set_aside = false;
+            for (const Seen &s : all) set_aside |= !s.acts;
+            for (const Seen &s : all) {
+                // (Shadow Strength with Lighting Off: kept as it is, with no shadow to scale)
+                const bool agree = s.off ? !s.acts || !set_aside || (key == "sun_strength" && !s.state.compare(0, 6, "mode 0")) : s.acts;
+                if (!agree) std::printf("panel row %s, %s: %s, but look_effective %s it\n", key.c_str(), s.state.c_str(),
+                                        s.off ? "greyed" : "live", s.acts ? "keeps" : "sets aside");
+                CHECK(agree);
+            }
+        }
+    }
     {   // The settings' table (look_settings.hpp): every setting has every part it needs. Its typed command takes its words
         // with a value in its range (a switch's two words) and sets it, and refuses one outside; its xiris.ini key sets it, and
         // a text not understood is told and changes nothing; the values give each key once, in the table's order; what the
@@ -1694,7 +1925,7 @@ int main() {
             if (k.ini) CHECK(inis.insert(k.ini).second);
             if (k.u || k.f) CHECK(members.insert(at_of(k)).second);
             CHECK(!(k.u && k.f) && (k.key || k.u || k.f));
-            CHECK(!k.off == !k.on && (!k.off || k.u) && (!k.whole_ini || k.off) && (!k.command || k.off || k.lo < k.hi));
+            CHECK(!k.off == !k.on && (!k.off || k.u) && (!k.command || k.off || k.lo < k.hi));
             std::vector<std::string> good, bad;   // values typed, and their own refused
             if (k.off) good = {k.on, k.off, "toggle"}, bad = {"maybe"};
             else if (k.lo < k.hi) {
@@ -1718,14 +1949,21 @@ int main() {
                 }
             }
             if (k.ini) {
-                for (const std::string &v : good) {
+                const auto read = [&](const std::string &text, uint32_t was, uint32_t is) {   // (a switch from `was`, so that a line passed over shows)
                     LookOptions o = start;
                     std::string said;
-                    if (v == "toggle") continue;   // (typed only)
-                    const std::string text = !k.whole_ini ? v : v == k.on ? "1" : "0";
+                    if (k.off) o.*k.u = was;
                     look_read_ini(o, [&](const char *key) { return key == std::string(k.ini) ? text : std::string(); },
                                   [&](const std::string &line) { said += line; });
-                    CHECK(said.empty() && (k.off ? o.*k.u == (v == k.on ? 1u : 0u) : o.*k.f == std::strtof(v.c_str(), nullptr)));
+                    const bool set = said.empty() && (k.off ? o.*k.u == is : o.*k.f == std::strtof(text.c_str(), nullptr));
+                    if (!set) std::printf("setting %s: \"%s = %s\" does not set it\n", name.c_str(), k.ini, text.c_str());
+                    return set;
+                };
+                for (const std::string &v : good)
+                    if (v != "toggle") CHECK(read(v, k.off && v == k.off, k.on && v == k.on));   // (toggle: typed only)
+                if (k.off && !std::strcmp(k.off, "off")) {   // on and off in every way the renderer's own reader takes them
+                    for (const char *on : {"on", "On", "TRUE", "yes", "1"}) CHECK(read(on, 0, 1));
+                    for (const char *off : {"off", "Off", "false", "NO", "0"}) CHECK(read(off, 1, 0));
                 }
                 LookOptions o = start;
                 std::string said;
@@ -1770,7 +2008,8 @@ int main() {
                                   "sun pixel off", "sun plantself 0.25", "lamps place off", "lamps add off", "lamps single off",
                                   "lamps models off", "lamps characters off", "traced sky 0.25", "traced dome off", "ao bodies on",
                                   "bounce speed 0.05", "bounce lamps off", "sun fadeheight 12", "sun horizon off", "sun tuning off",
-                                  "sun charambient off", "dlss effects off", "traced screen off", "lamps windows off", "glows on", "glows still off", "glows lamps on", "traced surfaces off"}) {
+                                  "sun charambient off", "dlss effects off", "traced screen off", "lamps windows off", "glows on", "glows still off", "glows lamps on", "traced surfaces off",
+                                  "water off", "water on", "water toggle", "lamps flames off", "lamps flames on", "lamps crystals off", "lamps crystals toggle"}) {
                 LookOptions o = from;
                 CHECK(look_apply_command(o, c) && o == from && look_values(o) == look_values(from));
             }
@@ -1788,6 +2027,7 @@ int main() {
             {"native.rt_bounce_speed", "0.05"}, {"native.rt_lamps_characters", "off"}, {"native.rt_lamps_place", "off"},
             {"native.rt_lamps_add", "off"}, {"native.rt_lamps_single", "off"}, {"native.rt_lamps_models", "off"},
             {"native.rt_traced_sky", "0.25"}, {"native.rt_traced_dome", "off"}});
+        old.insert({{"native.rt_lamps_flames", "off"}, {"native.rt_lamps_crystals", "off"}, {"native.rt_water", "off"}});
         old.insert({{"native.rt_sun_turned", "off"}, {"native.rt_sun_turned_gate", "5"}});   // (the turned faces' rule: always on)
         old.insert({{"native.rt_sun_path", "0.6"}, {"native.rt_sun_lowest", "5"}, {"native.rt_sun_hold", "on"}});   // (the path's shape: fixed)
         old.insert({{"native.eyes", "on"}, {"native.eyes_strength", "1"}, {"native.eyes_speed", "5"}});   // (eyes that adapt: gone)
@@ -1800,6 +2040,57 @@ int main() {
         std::vector<std::string> said_old, said_now;
         const LookOptions a = read(old, said_old), b = read(others, said_now);
         CHECK(a == b && look_values(a) == look_values(b) && said_old == said_now && !(b == look_start()));
+    }
+    {   // The helper's pictures once nothing wants them (idle_pictures.hpp): kept a while, then let go once.
+        IdlePictures idle;
+        const uint64_t keep = IdlePictures::keep_ms;
+        CHECK(!idle.due(true, true, 1000) && !idle.due(true, false, 2000) && !idle.due(true, false, 2000 + keep - 1));
+        CHECK(idle.due(true, false, 2000 + keep) && idle.due(true, false, 2000 + keep + 1));   // (until they are gone)
+        CHECK(!idle.due(false, false, 2000 + keep + 2) && !idle.due(false, false, 9000 + 9 * keep));   // gone: nothing to let go
+        CHECK(!idle.due(true, false, 9000 + 9 * keep));   // held again: a clock of its own
+        IdlePictures zero;   // (a PC just started: the clock at 0)
+        CHECK(!zero.due(true, false, 0) && !zero.due(true, false, keep - 1) && zero.due(true, false, keep + 1));
+        // What each lighting mode wants, as the frame uses it.
+        LookOptions rays = look_start();
+        rays.look = rays.sun = rays.sun_own = rays.sun_bounce = 1;
+        rays.sun_maps = rays.traced = rays.dlss = rays.framegen = rays.dlss5 = rays.hdr = rays.view = 0;
+        rays.helper = HelperOff;
+        const auto wants = [](const LookOptions &o, bool pictures, bool bounce) {
+            const LookOptions e = look_effective(o);
+            return wants_pictures(e) == pictures && wants_bounce(e) == bounce;
+        };
+        CHECK(wants(rays, true, true));
+        LookOptions maps = rays, gi_off = rays, none = rays, upscaled = rays, off = rays;
+        maps.sun_maps = 1;
+        CHECK(wants(maps, true, false));       // Shadow Maps: the helper goes on, bounce light does not
+        gi_off.sun_bounce = gi_off.traced = 0;
+        CHECK(wants(gi_off, true, false));
+        none.sun = 0;
+        CHECK(wants(none, false, false));      // Lighting Off, nothing else in the helper
+        upscaled.sun = 0; upscaled.dlss = DlssDlaa;
+        CHECK(wants(upscaled, true, false));   // ... with upscaling
+        off.look = 0;
+        CHECK(wants(off, false, false));       // XIris Graphics off
+        // A window switched to and from every few seconds (its look paused behind) for ten minutes: nothing is ever let go.
+        // Left behind for longer: once, however long, and wanted again as soon as it is back in front.
+        rays.render_background = 1;
+        BackgroundLook pause;
+        IdlePictures set, meters;
+        unsigned gone = 0;
+        const auto frame = [&](bool behind, uint64_t now, bool held) {
+            LookOptions next = rays;
+            pause.choose(next, behind, true);
+            const LookOptions e = look_effective(next);
+            const bool a = set.due(held, wants_pictures(e), now), b = meters.due(held, wants_bounce(e), now);
+            return a && b;
+        };
+        for (uint64_t s = 1; s <= 600; ++s) gone += frame(s / 7 % 2 != 0, s * 1000, true);   // (a frame a second)
+        CHECK(!gone);
+        frame(false, 601000, true);
+        bool held = true;
+        for (uint64_t s = 602; s <= 1200; ++s)
+            if (frame(true, s * 1000, held)) { ++gone; held = false; CHECK(s * 1000 == 602000 + keep); }
+        CHECK(gone == 1 && !frame(false, 1201000, true) && !set.since && !meters.since);
     }
     {   // helper-start.txt (helper_start_note.hpp): what the last game used, for the next one's start
         wchar_t folder[MAX_PATH];

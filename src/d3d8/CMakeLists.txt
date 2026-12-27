@@ -1,8 +1,19 @@
 cmake_minimum_required(VERSION 3.15)
 project(d3d8to9 CXX)
+include(../warnings.cmake)
 
 # XIris: static CRT so the DLL needs nothing beside it
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+
+# RelWithDebInfo is what is shipped, and CMake's own flags for it hold inlining back (/Ob1) and link incrementally, so our
+# small functions stay calls through a jump table. Full inlining and a full link, with the crash symbols made as before.
+# (/OPT:NOICF written out: the linker folds identical functions once it drops unused ones, and two hooks must never share
+# an address.)
+if(MSVC)
+  set(CMAKE_CXX_FLAGS_RELWITHDEBINFO "/Zi /O2 /Ob2 /DNDEBUG")
+  set(CMAKE_SHARED_LINKER_FLAGS_RELWITHDEBINFO "/debug /INCREMENTAL:NO /OPT:REF /OPT:NOICF")
+  set(CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO "${CMAKE_SHARED_LINKER_FLAGS_RELWITHDEBINFO}")   # (the test programs, as the DLL)
+endif()
 
 set(D3D8TO9_SOURCE
   source/d3d8.hpp
@@ -24,7 +35,6 @@ set(D3D8TO9_SOURCE
   ../native/rt_assets.cpp
   ../native/rt_pack.cpp
   ../native/crash_record.cpp
-  ../native/shutdown_diagnostics.cpp
   ../native/resources.cpp
   ../native/pipeline.cpp
   ../native/vr/stereo.cpp
@@ -46,6 +56,7 @@ set(D3D8TO9_SOURCE
   ../native/panel/panel_i18n.cpp
   ../native/panel/panel_keys.cpp
   ../native/panel/panel_rows.cpp
+  ../native/panel/panel_zones.cpp
   ../native/panel/report.cpp
   ../native/panel/update_check.cpp
   ../../third_party/imgui/imgui.cpp
@@ -74,6 +85,7 @@ set(D3D8TO9_SOURCE
   ../native/device.cpp
   ../native/client_discovery.cpp
   ../native/screen_visibility.cpp
+  ../native/render_skip_hooks.cpp
   ../native/actor_handoff.cpp
   ../native/vr/character_eye_visibility.cpp
   ../native/actor_view_fade.cpp
@@ -161,13 +173,17 @@ target_link_libraries(d3d8to9 d3d12 dxgi d3dcompiler psapi dxguid version winhtt
 option(XI12_SCENE_DEBUG "Build M1 registry inspection and detached flat camera" OFF)
 if(XI12_SCENE_DEBUG)
   target_compile_definitions(d3d8to9 PRIVATE XI12_SCENE_DEBUG)
-  target_sources(d3d8to9 PRIVATE ../native/scene_debug_view.cpp)
+  # (shutdown_diagnostics.cpp writes a memory dump, which can hold a login: never in the build players get)
+  target_sources(d3d8to9 PRIVATE ../native/scene_debug_view.cpp ../native/shutdown_diagnostics.cpp)
   add_executable(m1-scene-registry-tests ../../tests/scene-registry-test.cpp
     ../native/scene_registry.cpp ../native/scene_view_query.cpp ../native/scenery_assets.cpp ../native/lamps.cpp ../native/world_casters.cpp ../native/client_discovery.cpp ../front/game.cpp
     ../native/actor_view_fade.cpp ../native/owned_actor_animation.cpp ../native/owned_actor_assets.cpp ../native/owned_actor_deformation.cpp ../native/cpu_deform.cpp ../scene/recipes.cpp ../scene/animation.cpp ../scene/cloth.cpp)
   target_include_directories(m1-scene-registry-tests PRIVATE source ../front ../native ../native/vr)
   target_compile_definitions(m1-scene-registry-tests PRIVATE _CRT_SECURE_NO_WARNINGS XI12_SCENE_DEBUG XI12_TEST_ACTOR_ANIMATION)
-  add_executable(native-processor-tests ../../tests/native-processor-test.cpp ../native/client_discovery.cpp ../native/game_smooth.cpp ../native/game_time.cpp ../native/game_waits.cpp ../front/game.cpp)
+  if(MSVC)
+    target_link_options(m1-scene-registry-tests PRIVATE /STACK:4194304)   # (its one long main holds a great deal, and more with full inlining)
+  endif()
+  add_executable(native-processor-tests ../../tests/native-processor-test.cpp ../native/render_skip_hooks.cpp ../native/client_discovery.cpp ../native/game_smooth.cpp ../native/game_time.cpp ../native/game_waits.cpp ../front/game.cpp)
   target_include_directories(native-processor-tests PRIVATE ../front ../native source)
   target_compile_definitions(native-processor-tests PRIVATE _CRT_SECURE_NO_WARNINGS)
   add_executable(body-fade-tests ../../tests/body-fade-test.cpp)
@@ -182,7 +198,7 @@ if(XI12_SCENE_DEBUG)
   target_include_directories(vr-settings-tests PRIVATE ../native ../native/vr)
   target_compile_definitions(vr-settings-tests PRIVATE _CRT_SECURE_NO_WARNINGS)
   #: the settings panel: its tabs and rows, and what it saves, sends at login and brings over, on a stand-in renderer, offline.
-  add_executable(panel-tests ../../tests/panel-test.cpp ../native/panel/panel.cpp ../native/panel/panel_i18n.cpp ../native/panel/panel_keys.cpp ../native/panel/panel_rows.cpp ../native/panel/report.cpp ../../third_party/imgui/imgui.cpp
+  add_executable(panel-tests ../../tests/panel-test.cpp ../native/panel/panel.cpp ../native/panel/panel_i18n.cpp ../native/panel/panel_keys.cpp ../native/panel/panel_rows.cpp ../native/panel/panel_zones.cpp ../native/panel/report.cpp ../../third_party/imgui/imgui.cpp
     ../../third_party/imgui/imgui_draw.cpp ../../third_party/imgui/imgui_tables.cpp ../../third_party/imgui/imgui_widgets.cpp)
   target_link_libraries(panel-tests psapi version)
   target_include_directories(panel-tests PRIVATE source ../front ../native ../../third_party/imgui)
@@ -197,6 +213,13 @@ if(XI12_SCENE_DEBUG)
   target_include_directories(look-helper-tests PRIVATE ../native)
   target_compile_definitions(look-helper-tests PRIVATE _CRT_SECURE_NO_WARNINGS)
   target_link_libraries(look-helper-tests d3d12 dxgi dxguid)
+  #: a stand-in game on the whole renderer: frames, Reset, a lost swap chain, a drawing limit, reads (run with d3d8.dll's path).
+  add_executable(device-tests ../../tests/device-test.cpp)
+  target_include_directories(device-tests PRIVATE source)
+  target_compile_definitions(device-tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+  if(MSVC)
+    target_compile_options(device-tests PRIVATE /utf-8)
+  endif()
   #: a model packed for the sun's helper (offsets, poses, records, textures, refusals), offline.
   add_executable(rt-pack-tests ../../tests/rt-pack-test.cpp ../native/rt_pack.cpp)
   target_include_directories(rt-pack-tests PRIVATE source ../front ../native)
@@ -213,6 +236,7 @@ if(XI12_SCENE_DEBUG)
   #: the game's memory routine found and its numbers changed (Expanded Texture Memory), offline.
   add_executable(texture-memory-tests ../../tests/texture-memory-test.cpp ../front/game.cpp)
   target_include_directories(texture-memory-tests PRIVATE ../front)
+  target_link_options(texture-memory-tests PRIVATE /LARGEADDRESSAWARE)   # 4 GB to work with, as the game has where the numbers are changed
   #: which of a character draw's lights are its copies of the sun (the angle, the share, lamps), offline.
   add_executable(sun-bodies-tests ../../tests/sun-bodies-test.cpp)
   target_include_directories(sun-bodies-tests PRIVATE ../native)
@@ -235,6 +259,9 @@ if(XI12_SCENE_DEBUG)
   #: the game's 2D art (fonts, the title logo) shrunk with 16x filtering where the game asks for linear (issue 79), offline.
   add_executable(screen-art-tests ../../tests/screen-art-test.cpp)
   target_include_directories(screen-art-tests PRIVATE ../native)
+  #: which graphics card XIris draws with: never a virtual display's copy (issue 361), offline.
+  add_executable(graphics-card-tests ../../tests/graphics-card-test.cpp)
+  target_include_directories(graphics-card-tests PRIVATE ../native)
   #: the logs' size limit (past 10 MB, the newest 8 MB kept in the same file), offline.
   add_executable(log-trim-tests ../../tests/log-trim-test.cpp)
   target_include_directories(log-trim-tests PRIVATE ../front)

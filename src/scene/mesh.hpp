@@ -8,9 +8,7 @@
 
 namespace xi12::scene {
 struct PoseData {
-    uint64_t model = 0;
-    Pose header{};
     std::vector<float> matrices;
-    std::array<float, 3> position{};
+    std::array<float, 3> position{};   // (the inspection build's parity log)
 };
 } // namespace xi12::scene

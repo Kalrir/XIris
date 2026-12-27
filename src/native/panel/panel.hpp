@@ -20,12 +20,13 @@ void init(HWND window, const std::wstring &dll_folder);
 void shutdown();
 // Once a frame at Present, the interface `width` x `height` pixels (the back buffer): this frame's windows, or nullptr when
 // none shows (nothing is drawn or read then).
-ImDrawData *frame(unsigned width, unsigned height);
+ImDrawData *frame(unsigned width, unsigned height, bool draw = true);
 // "panel ..." (xi12_look_command, without "panel"): 1 when understood. Done at the next frame, whatever thread asks.
 //   ""  open or close         "hide"  close          "<page word>"  open on a page ("light", "lamps", "vr", ...)
 //   "find <words>"  open on the settings they find
 //   "on", "off" (or "graphics on|off"), "cel on|off", "pt on|off", "preset off|low|medium|high|ultra": that setting, kept
-//   "fps"  the FPS counter    "character <name>"     the character logged in (their saved settings)
+//   "fps" the FPS counter. "fps [background|render|renderbg] <rate>" sets the corresponding saved limit.
+//   "character <name>" the character logged in (their saved settings)
 //   "mouse-file"  keep the file that says whether the panel has the mouse (docs/PLUGINS.md: other add-ons use it)
 //   "addons <name version>|<name version>|..."  the add-ons loaded in the game (for Copy Report Info)
 //   "import <folder>"  the settings an older add-on saved there (settings.txt, characters\*.txt), where none are here yet
@@ -33,6 +34,10 @@ int command(const char *words);
 // Each frame before frame(), on its thread: your character in the game, by server id (0: not in the world) and name. A
 // character not seen before gets their saved settings here, with no add-on; a name an add-on gave for them goes first.
 void in_world(uint32_t id, const char *name);
+// The number of the zone they are in, the same way: its own settings go over theirs there. Below 0 (between zones) the
+// last one stands; 0, or a number no zone has, is a place with the normal settings. MOG_HOUSE: any Mog House, either floor.
+constexpr int MOG_HOUSE = 10002;
+void in_zone(int number);
 // A character has logged in and what they saved has been sent to the renderer: from then the look in use is a
 // player's (before the first login it is XIris's start look).
 bool character_applied();

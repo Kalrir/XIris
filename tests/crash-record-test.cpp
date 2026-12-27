@@ -1,19 +1,27 @@
 // The crash record, offline: the line's fault and its place as file+offset, and of the stack's words only the ones that
 // follow a call (a data word and a code address with no call before it are left out); then a real crash in a copy of
 // this program (run with --crash), whose handler must write the line before the process ends; and its own code compared
-// with its file: the same at first, then with bytes written over it as an overlay's hook would.
+// with its file: the same at first, then with bytes written over it as an overlay's hook would. And the helper's own crash
+// line (crash_line.hpp), the same way.
 #include "crash_record.hpp"
 #include "game_fpu.hpp"
+#include "../src/rtworker/crash_line.hpp"
 #include <intrin.h>
 #include <cstdarg>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <new>
 #include <string>
 
 namespace xi12 {   // the log goes to the console here
 static void print(const char *fmt, va_list ap) { std::vprintf(fmt, ap); std::printf("\n"); std::fflush(stdout); }
 void log(const char *fmt, ...) { va_list ap; va_start(ap, fmt); print(fmt, ap); va_end(ap); }
-bool log_unless_busy(const char *fmt, ...) { va_list ap; va_start(ap, fmt); print(fmt, ap); va_end(ap); return true; }
+static int log_calls_left = -1;   // (0: the next call faults, writing to 0x20; below 0: never)
+bool log_unless_busy(const char *fmt, ...) {
+    if (log_calls_left >= 0 && !log_calls_left--) *reinterpret_cast<volatile int *>(uintptr_t(0x20)) = 1;
+    va_list ap; va_start(ap, fmt); print(fmt, ap); va_end(ap); return true;
+}
 }
 
 static int failed = 0;
@@ -34,6 +42,15 @@ static void write_over(uint8_t *at, const void *bytes, size_t n) {
     FlushInstructionCache(GetCurrentProcess(), at, n);
 }
 static DWORD WINAPI crash_here(void *) { volatile int *nowhere = nullptr; return *nowhere; }
+// A crash handler from before the record's, as Windower's and Ashita's: says which fault it was given.
+static LONG WINAPI earlier_filter(EXCEPTION_POINTERS *e) {
+    xi12::log("earlier handler: %08lx, %s", e->ExceptionRecord->ExceptionCode,
+              e->ExceptionRecord->NumberParameters >= 2 && e->ExceptionRecord->ExceptionInformation[1] == 0 ? "the first fault" : "another fault");
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+__declspec(noinline) static void throw_here() { throw std::bad_alloc(); }
+static int keep_record(const EXCEPTION_POINTERS *e, EXCEPTION_RECORD &r) { r = *e->ExceptionRecord; return EXCEPTION_EXECUTE_HANDLER; }
+static void thrown_record(EXCEPTION_RECORD &r) { __try { throw_here(); } __except (keep_record(GetExceptionInformation(), r)) {} }
 static int(*volatile nowhere_to_go)(int) = reinterpret_cast<int(*)(int)>(uintptr_t(0x274));   // (as in issue 331)
 
 // A copy of this program run with --crash (on the thread that installed the record) or --crash-thread (on another).
@@ -82,6 +99,11 @@ int main(int argc, char **argv) {
         }
         return int(crash_here(nullptr));
     }
+    if (argc > 1 && !std::strcmp(argv[1], "--crash-helper")) {   // the helper's crash line, its log this copy's output
+        SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
+        xi12::look::crash_line_to(GetStdHandle(STD_OUTPUT_HANDLE));
+        return int(crash_here(nullptr));
+    }
     if (argc > 1 && !std::strcmp(argv[1], "--crash-changed")) {   // a breakpoint written into this program's code, as in issue 283
         SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
         xi12::native::crash_record::install();
@@ -92,6 +114,23 @@ int main(int argc, char **argv) {
         SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
         xi12::native::crash_record::install();
         return nowhere_to_go(argc) + 1;
+    }
+    if (argc > 1 && !std::strcmp(argv[1], "--crash-in-record")) {   // the record's second line faults
+        SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
+        SetUnhandledExceptionFilter(earlier_filter);
+        xi12::native::crash_record::install();
+        xi12::log_calls_left = 1;
+        return int(crash_here(nullptr));
+    }
+    if (argc > 1 && (!std::strcmp(argv[1], "--crash-abort") || !std::strcmp(argv[1], "--abort"))) {   // (the second: without the record)
+        SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
+        if (!std::strcmp(argv[1], "--crash-abort")) xi12::native::crash_record::install();
+        std::abort();
+    }
+    if (argc > 1 && !std::strcmp(argv[1], "--crash-throw")) {   // a C++ exception nothing catches
+        SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
+        xi12::native::crash_record::install();
+        throw_here();
     }
     const uintptr_t back = return_here();   // a real return address in this program, right after a call
     const uintptr_t base = uintptr_t(GetModuleHandleW(nullptr));
@@ -115,6 +154,19 @@ int main(int argc, char **argv) {
     const char *calls = std::strstr(line, "nearest first: ");
     CHECK(calls && std::strcmp(calls + std::strlen("nearest first: "), expected) == 0);   // the one call, nothing else
 
+    // A fault's address that could be typed text is never shown, nor a place outside every file; other addresses are.
+    r.ExceptionInformation[1] = 0x6261;
+    describe(r, uintptr_t(stack), uintptr_t(stack + 4), line, sizeof line);
+    CHECK(std::strstr(line, " reading text in ") && !std::strstr(line, "6261"));
+    r.ExceptionInformation[1] = 0x274;
+    r.ExceptionAddress = reinterpret_cast<void *>(uintptr_t(0x6261));
+    describe(r, uintptr_t(stack), uintptr_t(stack + 4), line, sizeof line);
+    CHECK(std::strstr(line, "274 in text; ") && !std::strstr(line, "6261"));
+    r.ExceptionInformation[1] = 0x10;
+    r.ExceptionAddress = reinterpret_cast<void *>(back);
+    describe(r, uintptr_t(stack), uintptr_t(stack + 4), line, sizeof line);
+    CHECK(std::strstr(line, "10 in crash-record-tests.exe+0x"));
+
     uintptr_t empty[4] = {};
     describe(r, uintptr_t(empty), uintptr_t(empty + 4), line, sizeof line);
     CHECK(std::strstr(line, "nearest first: none found"));
@@ -126,6 +178,34 @@ int main(int argc, char **argv) {
     std::printf("%s\n", line);
     CHECK(std::strstr(line, "stack overflow (c00000fd) in ") && !std::strstr(line, ".exe+"));
 
+    // A C++ exception: its type by name, and none read from a damaged record.
+    EXCEPTION_RECORD thrown{};
+    thrown_record(thrown);
+    describe(thrown, uintptr_t(empty), uintptr_t(empty + 4), line, sizeof line);
+    std::printf("%s\n", line);
+    CHECK(std::strstr(line, "C++ exception (e06d7363) .?AVbad_alloc@std@@ (the game had no memory left) in "));
+    EXCEPTION_RECORD damaged = thrown;
+    for (const uintptr_t info : {uintptr_t(0), uintptr_t(0x10)}) {
+        damaged.ExceptionInformation[2] = info;
+        describe(damaged, uintptr_t(empty), uintptr_t(empty + 4), line, sizeof line);
+        CHECK(std::strstr(line, "C++ exception (e06d7363) in "));
+    }
+    damaged = thrown;
+    damaged.NumberParameters = 0;
+    describe(damaged, uintptr_t(empty), uintptr_t(empty + 4), line, sizeof line);
+    CHECK(std::strstr(line, "C++ exception (e06d7363) in "));
+#if defined(_M_IX86)
+    {   // a whole chain that leads to words outside every file: not shown
+        struct { void *table, *spare; char name[16]; } type{nullptr, nullptr, ".secret"};
+        const uint32_t caught[] = {0, uint32_t(uintptr_t(&type))}, types[] = {1, uint32_t(uintptr_t(caught))};
+        const uint32_t info[] = {0, 0, 0, uint32_t(uintptr_t(types))};
+        damaged = thrown;
+        damaged.ExceptionInformation[2] = uintptr_t(info);
+        describe(damaged, uintptr_t(empty), uintptr_t(empty + 4), line, sizeof line);
+        CHECK(std::strstr(line, "C++ exception (e06d7363) in ") && !std::strstr(line, "secret"));
+    }
+#endif
+
     char cut[24];   // a short buffer is cut, never overrun
     describe(r, uintptr_t(stack), uintptr_t(stack + 4), cut, sizeof cut);
     CHECK(std::strlen(cut) == sizeof cut - 1);
@@ -136,6 +216,27 @@ int main(int argc, char **argv) {
     CHECK(output.find("native: crash record ready") != std::string::npos);
     CHECK(output.find("native: CRASH on thread ") != std::string::npos && output.find("(the game's thread): ") != std::string::npos);
     CHECK(output.find("access violation (c0000005) reading 00000000 in crash-record-tests.exe+0x") != std::string::npos);
+    CHECK(unsigned(code) == 0xC0000005u);
+    // A second fault while the lines are written: the first line is there, and the handler from before is given the first.
+    output = crash_copy("--crash-in-record", code);
+    CHECK(output.find("native: CRASH on thread ") != std::string::npos && output.find("native: files loaded") == std::string::npos);
+    CHECK(output.find("earlier handler: c0000005, the first fault") != std::string::npos && output.find("another fault") == std::string::npos);
+    CHECK(unsigned(code) == 0xC0000005u);
+    // An abort: named, with this program among its callers, and the process ends as one without the record does.
+    int plain = -1;
+    crash_copy("--abort", plain);
+    output = crash_copy("--crash-abort", code);
+    const size_t aborted = output.find("(the game's thread): abort (40000015) in ");
+    CHECK(aborted != std::string::npos && output.find("crash-record-tests.exe+0x", output.find("nearest first:", aborted)) < output.find('\n', aborted));
+    CHECK(output.find("native: files loaded") != std::string::npos);
+    CHECK(code == plain && code != 0);
+    // A C++ exception nothing catches: one record, though the C library then aborts.
+    output = crash_copy("--crash-throw", code);
+    CHECK(output.find("C++ exception (e06d7363) .?AVbad_alloc@std@@ (the game had no memory left) in ") != std::string::npos);
+    CHECK(output.find("native: CRASH") == output.rfind("native: CRASH") && code != 0);
+    // The helper's: one line, and the crash goes on.
+    output = crash_copy("--crash-helper", code);
+    CHECK(output.find("CRASH: exception 0xC0000005 in crash-record-tests.exe+0x") != std::string::npos);
     CHECK(unsigned(code) == 0xC0000005u);
     // On a thread of its own: named by where it started (here crash_here, in this program).
     output = crash_copy("--crash-thread", code);

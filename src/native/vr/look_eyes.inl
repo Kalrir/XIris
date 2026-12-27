@@ -199,7 +199,7 @@ bool eyes_motion(unsigned i,ID3D12Resource *motion_out,ID3D12Resource *depth_out
     double now[16],before[16],from_now[16],from_before[16],relative[16];
     motion_load(eye_now_[i].view,now); motion_load(eye_before_[i].view,before);
     const bool invertible=motion_invert(now,from_now) && motion_invert(before,from_before);
-    bool fresh=made || eye_before_[i].frame+1!=r_.frame || !motion_projection(Q) || !invertible ||
+    bool fresh=made || eye_before_[i].frame+1!=r_.frame || !motion_projection(Q) || !invertible ||   // allow(frame-number): the headset's, which has no drawing limit
         scenery_->registry.epoch!=eye_motion_epoch_ || fresh_asked;
     if (!fresh) {   // a jump (a teleport, a zone-in, a recentre): more than 10 units at once
         const double dx=from_now[12]-from_before[12],dy=from_now[13]-from_before[13],dz=from_now[14]-from_before[14];
@@ -219,7 +219,7 @@ bool eyes_motion(unsigned i,ID3D12Resource *motion_out,ID3D12Resource *depth_out
     static const std::vector<MotionDraw> none;
     const std::vector<MotionDraw> &draws=fresh ? none : motion_sink_.draws;
     flush_ui();
-    if (!m.prepare(f,draws,eye_now_[i].vp,eye_before_[i].vp,motion_sink_.cut_samplers)) return false;
+    if (!m.prepare(f,draws,eye_now_[i].vp,eye_before_[i].vp,motion_sink_.cut_sampler)) return false;
     r_.ensure_open();
     r_.transition(eye_depth_copy_[i].Get(),eye_depth_state_[i],D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE|D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     m.camera(r_.srv_cpu.at(eye_depth_srv_[i]));
@@ -520,7 +520,7 @@ void eyes_cut_look() {
                 helper_slot_fill(slot,w,h,eye_jitter_,stereo_.depth_format()==DXGI_FORMAT_D16_UNORM,reset[0],eye_sun_);   // (both eyes' shift the same)
                 auto &e=slot.right;
                 camera(1,e.view,e.projection,e.previous_view,e.previous_projection);
-                e.motion_valid=motion[1]; e.reset=reset[1] || !motion[1] || helper_last_frame_+1!=r_.frame;
+                e.motion_valid=motion[1]; e.reset=reset[1] || !motion[1] || helper_last_frame_+1!=r_.frame;   // allow(frame-number): the headset's, which has no drawing limit
                 e.sun=sun[1]; e.sun_own=own[1]; e.lamp_direct=lamps[1]; e.present=1;
                 memcpy(e.jitter,slot.jitter,sizeof e.jitter); memcpy(e.sun_jitter,slot.sun_jitter,sizeof e.sun_jitter);
                 const bool handed=r_.hand_off(slot);
@@ -538,6 +538,7 @@ void eyes_cut_look() {
                     invalidate_owned_state();
                     stereo_.mark_out(r_.frame);
                 }
+                else if (r_.look_link.in_first_run()) helper_meters_asked(slot);
                 // shortcut: a first run's one frame shows the eyes as drawn, without the helper's light (flat shows its last
                 // picture again); keep the eyes' last result for it if that frame shows in the headset.
                 why=handed ? "in use" : r_.look_link.in_first_run() ? LookLink::first_run_why : "stopped after a failure";
@@ -675,7 +676,7 @@ void eyes_publish(const LookOptions &want) {
     }
     // DLSS in the eyes: the mode chosen (an upscaling one draws the eyes smaller: eyes_shift_frame), or DLAA while it is
     // off once asked for (so switching it back on is instant). The result: the headset's size.
-    const uint32_t mode=want.dlss ? want.dlss : helper_sr_armed_ && look_.dlss_last==DlssDlaa ? uint32_t(DlssDlaa) : 0u;
+    const uint32_t mode=helper_dlss_mode(want);
     if (look_dlss_upscales(mode)!=stereo_.scaled()) return;   // (the eyes get their size for this mode first)
     if (stereo_.scaled()) {   // ... the size itself, from one upscaling mode to another (eyes_shift_frame, at the next frame)
         uint32_t rw=0,rh=0;   // (before, DLSS and Ray Reconstruction were made at the eyes' old size, then again a frame later)

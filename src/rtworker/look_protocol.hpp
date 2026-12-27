@@ -14,10 +14,11 @@
 #include <dxgiformat.h>
 
 namespace xi12::look {
-constexpr uint32_t magic = 0x4B4F4F4C, version = 63;   // 32:the effects mask; 33: the true picture; 34: path tracing; 35: each area's fog; 36: the air, the painted colours' dial; 37: the sky's rings; 38: which surfaces mirror, lamp halos, still water; 39: path tracing and streaks in the eyes; 40: frame generation; 41: its answer on a fence of its own ("<mapping>-between"); 42: FSR; 43: FSR frame generation; 44: AMD's Ray Regeneration; 45: sun capabilities; 46: a cave's light; 48: no shared fences under Wine (cpu_fences, look_relay.hpp); 49: DLSS 5; 50: each lamp's own body (lamp_own); 51: the game's sky round the eye; 52: an HDR world (its sunlight and sky dials; NVIDIA's made frames in HDR10's form); 53: DLSS 5's model, its passes, its own skin mask's switch, its amount past 1 on every pixel; 54: the light's parts made at their first use (Generation::sun, bits 1 to 3; XI12_LIGHT_EARLY); 55: the fields nothing read taken out; 56: the plant self-pass (plant_pass), the meters' speed (bounce_speed) and path tracing's sky dial taken out (each was always the same); 57: the eyes that adapt (eye, eye_strength, eye_speed) taken out (never on); 58: each lamp's ceiling (lamp_peak); 59: bounce light's five grids (out past 2,000 units, for Draw Distance); 60: closed-in places' steady light (traced_steady); 61: what the water mirrors (water_sun, water_glow, water_fog); 62: the passes' times while the panel shows them (cost_want); 63: path tracing's dial on characters' least light (TracedAmbient)   // 'LOOK'; the parked ray role's block has its own magic
+constexpr uint32_t magic = 0x4B4F4F4C, version = 64;   // 32:the effects mask; 33: the true picture; 34: path tracing; 35: each area's fog; 36: the air, the painted colours' dial; 37: the sky's rings; 38: which surfaces mirror, lamp halos, still water; 39: path tracing and streaks in the eyes; 40: frame generation; 41: its answer on a fence of its own ("<mapping>-between"); 42: FSR; 43: FSR frame generation; 44: AMD's Ray Regeneration; 45: sun capabilities; 46: a cave's light; 48: no shared fences under Wine (cpu_fences, look_relay.hpp); 49: DLSS 5; 50: each lamp's own body (lamp_own); 51: the game's sky round the eye; 52: an HDR world (its sunlight and sky dials; NVIDIA's made frames in HDR10's form); 53: DLSS 5's model, its passes, its own skin mask's switch, its amount past 1 on every pixel; 54: the light's parts made at their first use (Generation::sun, bits 1 to 3; XI12_LIGHT_EARLY); 55: the fields nothing read taken out; 56: the plant self-pass (plant_pass), the meters' speed (bounce_speed) and path tracing's sky dial taken out (each was always the same); 57: the eyes that adapt (eye, eye_strength, eye_speed) taken out (never on); 58: each lamp's ceiling (lamp_peak); 59: bounce light's five grids (out past 2,000 units, for Draw Distance); 60: closed-in places' steady light (traced_steady); 61: what the water mirrors (water_sun, water_glow, water_fog); 62: the passes' times while the panel shows them (cost_want); 63: pictures not used for a while let go (bounce_pictures, bounce_opened, published 0); 64: 63 again, apart from the one a test build had with other fields   // 'LOOK'; the parked ray role's block has its own magic
 enum : LONG { Starting = 0, Ready = 1, Failed = 2, Stopped = 3 };
 constexpr DWORD exit_other_version = 4;   // the helper's exit code when this block is another XIris version's
 constexpr DWORD exit_dll_missing = 6;     // ... when one of its graphics DLLs could not be loaded (main.cpp; xiris-helper.log names it)
+constexpr DWORD exit_card_lost = 7;       // ... when the graphics card was lost (a driver reset, say; xiris-helper.log has the code)
 enum : uint32_t { ModeOff = 0, ModeCopy = 1, ModeMark = 2 };
 // The state of each of the helper's parts (Control::sr_state for DLSS, sun_state, bounce_state, lamp_state).
 // PartStalled (DLSS): made for the current pictures, but NVIDIA refused the last evaluate; the helper's copy meanwhile,
@@ -59,8 +60,9 @@ struct alignas(8) Generation {
     // bits 4 and 5: its model (0 NVIDIA's default, 1 D, 2 E, 3 F). Switching either publishes a new generation, as a
     // DLSS mode does. Version 54: path tracing's pictures and program only with bit 1 (the program made for the first
     // such generation, before it is acknowledged).
-    // Bit 2 (version 54): the link's bounce light pictures exist ("<mapping>-bouncelight", "-bouncereach"), so the helper
-    // opens bounce light (its memory, its pipelines) before it acknowledges the first such generation. Bit 3: the check
+    // Bit 2 (version 54): the link's bounce light pictures exist (Control::bounce_pictures; version 63: or were let go and
+    // come back when wanted), so the helper opens bounce light (its memory, its pipelines) before it acknowledges the first
+    // such generation. Bit 3: the check
     // views of bounce light and the true picture are wanted (their pipelines made the same way).
     // Bit 8 (version 40, flat only): frame generation on these pictures: the generation has "<mapping>-g<n>-between" (the
     // result's size, between_format, unordered access) and the helper makes NVIDIA's frame generation for them before it
@@ -167,8 +169,8 @@ enum : uint32_t {
     SunTurnedNear, SunTurnedMid, SunTurnedFar, SunNoShare, sun_classes
 };
 // Bounce light: light meters on world-fixed grids around the character, kept by
-// the helper in two shared pictures the renderer makes with the link ("<mapping>-bouncelight", RGBA16F: each meter's light
-// by direction; "<mapping>-bouncereach", RG16F: how far it sees by direction, and that squared) and reads when it draws our
+// the helper in two shared pictures the renderer makes ("<mapping>-g<number>-bouncelight", RGBA16F: each meter's light
+// by direction; "<mapping>-g<number>-bouncereach", RG16F: how far it sees by direction, and that squared) and reads when it draws our
 // scenery. `bounce_grids` nested grids, each bounce_step times coarser than the one inside it: the finest of
 // 64 x 32 x 64 meters (out to the 50 units the game shows characters at: look_bounce.hlsl),
 // the others 32 x 16 x 32 (bounce_count); with the finest 2 units apart, the coarsest two (128 and 512) light far land out
@@ -186,11 +188,11 @@ constexpr uint32_t bounce_row_base[bounce_grids] = {bounce_rows_before(0), bounc
 constexpr uint32_t bounce_rows = bounce_rows_before(bounce_grids);
 constexpr uint32_t bounce_meters_in(uint32_t g) { return bounce_count[g][0] * bounce_count[g][1] * bounce_count[g][2]; }
 constexpr uint32_t bounce_meters_before(uint32_t g) { return g ? bounce_meters_before(g - 1) + bounce_meters_in(g - 1) : 0; }
-constexpr uint32_t bounce_meter_base[bounce_grids] = {bounce_meters_before(0), bounce_meters_before(1), bounce_meters_before(2), bounce_meters_before(3), bounce_meters_before(4)};
 constexpr uint32_t bounce_meters = bounce_meters_before(bounce_grids);
 constexpr uint32_t bounce_light_tile = 8, bounce_reach_tile = 16;
 // On arriving in a zone (or at another spacing) every meter is measured anew, a sixteenth of every grid's z layers a job,
 // so no frame carries it all; the renderer reads the meters once all sixteen are done (Control::bounce_ready).
+// (In pictures just made, the lighting switched on or back on, one job measures them all.)
 constexpr uint32_t bounce_arrivals = 16;
 // The grids always lit; the coarser ones only while the land drawn reaches past the grid inside them.
 constexpr uint32_t bounce_grids_least = 3;
@@ -247,7 +249,6 @@ enum : uint32_t { TracedBounce = 0,      // the dial on light that reaches a pix
                   TracedLamps,           // how many lamps a pixel picks at random (0: a ray to every lamp in reach)
                   TracedShine,           // surface shine on our scenery (0: matte; to 1): a mirror ray, by this share
                   TracedRough,           // ... and its roughness (0.05 a mirror, 1 as matte)
-                  TracedAmbient,         // (63) the dial on the least light characters take (0 none to 2; 1: as the ground)
                   TracedDials = 8 };
 // Path tracing's check views: each part of a pixel's light alone, as the surface shows it (direct: the sun or moon and the
 // lamps; bounced; the least light's share; what the light meters hold at the pixel, as today's picture uses it), and the
@@ -333,7 +334,7 @@ struct alignas(8) Slot {
     uint32_t lamp_marked;
     // Contact shading (ambient occlusion), with our own sun light:
     // `ao_strength` (0: off; to 1): the share of a pixel's light other than the sun's and the lamps' that a closed-in
-    // spot loses; `ao_radius`: how far a blocker counts, in units; `ao_view`: bit 0 the shading alone (a check), bit 1 characters left out.
+    // spot loses; `ao_radius`: how far a blocker counts, in units; `ao_view`: 1 the shading alone (a check).
     float ao_strength, ao_radius;
     uint32_t ao_view;
     // Light shafts: `shaft_strength` (0: off) and the sun's or moon's colour
@@ -355,7 +356,7 @@ struct alignas(8) Slot {
         float lamp_direct;
         uint32_t present;
     } right;
-    // Each lamp's kind, two bits a lamp (lamp i in word i / 16): 0 the game's light where the game has it, 1 the game's
+    // Each lamp's kind, two bits a lamp (lamp i in word i / 16): 0 the game's light where the game has it (no halo), 1 the game's
     // light lit from the lamp you see, 2 a light of our own for a lamp the game gave none. `lamp_show`: checks, by bit:
     // 1 every lamp drawn as a ball of its colour, ringed by its kind (look_lamps.hlsli's lamp_ball); 4 the lamps' light alone in false colour, in place of the picture (lamp_heat). `lamp_body` (not 0: the
     // reach in units, as a float's bits): a surface within that reach of a lamp's light (its own body) takes that light
@@ -445,7 +446,7 @@ struct alignas(8) Slot {
     // the light meters see no open sky (the zone's light over the whole day against the hour's: no sky there to tell the
     // hour), and [3] the open sky's share at which none of it (0: off).
     float traced_steady[4];
-    // What the water mirrors with Water (Trial) (61): `water_sun` toward the sun as the game has it (world; our own light is
+    // What the water mirrors (61): `water_sun` toward the sun as the game has it (world; our own light is
     // raised and turned, look_shape_sun) and `water_glow` the colour of the game's glow round it this frame (black: none
     // drawn), for the sun in the water, which the sky round the eye lacks: the game's bright sun is a flare laid on the
     // screen. `water_fog`: the farthest-reaching fog our scenery drew with, where it starts, ends and is whole (0: none),
@@ -474,7 +475,7 @@ struct alignas(8) Control {
     volatile LONG sun_state, sun_result, sun_casters, sun_assets;
     uint64_t link_serial;                // part of every object name
     Generation generation;               // the latest published (renderer, through generation_sequence)
-    volatile LONG64 published;           // its number (renderer, after filling `generation`)
+    volatile LONG64 published;           // its number (renderer, after filling `generation`); version 63: 0, its pictures were let go
     volatile LONG64 acknowledged;        // the generation the helper has opened and warmed up (helper)
     volatile LONG64 written;             // the last n written to a slot (renderer)
     volatile LONG64 job_count, job_ticks, job_ticks_max, gpu_frequency;   // the helper's own GPU time per job (helper)
@@ -531,6 +532,10 @@ struct alignas(8) Control {
     // by pass, in gpu_frequency ticks (helper; running totals; cost_jobs is written last).
     volatile LONG64 cost_want;
     volatile LONG64 cost_jobs, cost_ticks[cost_kinds];
+    // (version 63) Bounce light's two pictures are let go when nothing has wanted them for a while, and made again when
+    // something does: the number they are named with (renderer; 0: none now), and the number the helper has open, its own
+    // memory for them made (helper; 0: none). Bounce light runs only while the two are the same.
+    volatile LONG64 bounce_pictures, bounce_opened;
 };
 enum SunFeature : unsigned { SunRays = 1, SunMaps = 2, SunSoft = 4, RayShafts = 8, MapShafts = 16 };
 constexpr uint64_t bodies_refused_all = ~0ull;
@@ -552,7 +557,12 @@ static_assert(offsetof(Control, sun_passes) == 192 && offsetof(Control, sun_body
               offsetof(Control, between_state) == 424 && offsetof(Control, between_most) == 432 && offsetof(Control, slots) == 440 &&
               offsetof(Control, sun_features) == 440 + slot_count * sizeof(Slot) && offsetof(Control, cpu_fences) == 444 + slot_count * sizeof(Slot) &&
               offsetof(Control, relay_inputs) == 448 + slot_count * sizeof(Slot) && offsetof(Control, nr_state) == 472 + slot_count * sizeof(Slot) &&
-              offsetof(Control, cost_want) == 480 + slot_count * sizeof(Slot) && sizeof(Control) == 544 + slot_count * sizeof(Slot), "the control block's layout is part of the ABI");
+              offsetof(Control, cost_want) == 480 + slot_count * sizeof(Slot) && offsetof(Control, bounce_pictures) == 544 + slot_count * sizeof(Slot) &&
+              sizeof(Control) == 560 + slot_count * sizeof(Slot), "the control block's layout is part of the ABI");
+
+// The hand-off's own lamps change the picture: their dial is up, or one of their checks is shown. (At 0 % the renderer
+// sends a dial just above 0, so the game's own lamp light stays out: far less than one step of an 8-bit colour.)
+inline bool lamps_drawn(const Slot &s) { return s.lamp_direct >= 0.001f || (s.lamp_direct > 0 && s.lamp_show != 0); }
 
 inline uint64_t read64(const volatile LONG64 &v) { return uint64_t(InterlockedCompareExchange64(const_cast<volatile LONG64 *>(&v), 0, 0)); }
 inline void write64(volatile LONG64 &v, uint64_t value) { InterlockedExchange64(&v, LONG64(value)); }
@@ -560,8 +570,8 @@ inline void write64(volatile LONG64 &v, uint64_t value) { InterlockedExchange64(
 // Object names, all from the control mapping's own unique name: "<mapping>-wake", "<mapping>-inputs", "<mapping>-done",
 // "<mapping>-g<generation>-colour|motion|depth|result|sunterm|sundepth|sunsurface|between", "<mapping>-scene": the scene for the sun's
 // rays, the scene ring (rt::Control in protocol.hpp), made by the renderer with the link and opened by the helper, and
-// "<mapping>-g<serial>-bodies": the bodies pool, its serial in Slot::bodies_pool; "<mapping>-bouncelight" and
-// "<mapping>-bouncereach": the light meters' two pictures (bounce light), made with the link.
+// "<mapping>-g<serial>-bodies": the bodies pool, its serial in Slot::bodies_pool; "<mapping>-g<number>-bouncelight" and
+// "<mapping>-g<number>-bouncereach": the light meters' two pictures (bounce light), their number in Control::bounce_pictures.
 inline void object_name(wchar_t (&out)[128], const wchar_t *mapping, const wchar_t *kind, uint64_t generation = 0) {
     if (generation) swprintf_s(out, L"%ls-g%llu-%ls", mapping, static_cast<unsigned long long>(generation), kind);
     else swprintf_s(out, L"%ls-%ls", mapping, kind);

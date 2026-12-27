@@ -1,5 +1,6 @@
 // xiris-helper.exe: the renderer's 64-bit helper. It is given the name of a shared block and plays the look role
 // (look_role.cpp) on it; any other block is refused.
+#include "crash_line.hpp"
 #include "look_protocol.hpp"
 #include "look_role.hpp"
 #ifdef XI12_NR_PROBE
@@ -7,6 +8,7 @@
 #endif
 
 #include <cstring>
+#include <io.h>
 #include <vector>
 
 namespace {
@@ -112,6 +114,8 @@ int wmain(int argc, wchar_t **argv) {
 #endif
     if (argc != 2 && argc != 3)   // the mapping's name, and the folder of NVIDIA's DLL
         return 1;
+    if (FILE *log = xi12::look::helper_log())
+        xi12::look::crash_line_to(reinterpret_cast<HANDLE>(_get_osfhandle(_fileno(log))));
     if (!load_dlls())
         return xi12::look::exit_dll_missing;
     xi12::look::start_line("the control block %ls", argv[1]);

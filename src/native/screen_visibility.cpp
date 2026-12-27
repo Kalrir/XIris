@@ -88,6 +88,7 @@ struct Entry {
     int8_t last[3]{-1, -1, -1};
 };
 struct KindStats {
+    uint64_t skipped_served;
     uint64_t tests, visible, served, waited, empty, copies, late, late_reveal, late_hide, late_value;
     // phase: answered from the original's own test frame (characters); latest: from the latest result (the others,
     // and characters whose phase result was missing); against this frame: ours against this frame's waited answer,
@@ -157,6 +158,8 @@ std::array<Slot, slot_count> slots;
 Slot *current;
 Active *active;
 std::unordered_map<uint64_t, Entry> entries;
+// In answer mode all copy ages, slots and camera jumps use pictures. Audit keeps renderer ticks.
+uint64_t picture = 0;
 uint64_t frame = UINT64_MAX, jump_frame = 0, logged = 0, pruned = 0;
 Camera last_camera{};
 bool have_camera;
@@ -575,16 +578,12 @@ void new_place(const Camera &at) {
 
 // Debug labels only: the asker's name (characters keep the query object at actor + 0x8F0, doors and lamps at + 0x88C;
 // the actor's entity at + 0x70 holds its name at + 0x7C).
-bool copy_guarded(void *to, uintptr_t from, size_t n) {
-    __try { std::memcpy(to, reinterpret_cast<const void *>(from), n); return true; }
-    __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
-}
 void asker_name(uintptr_t self, Kind kind, char (&name)[32]) {
     std::memset(name, 0, sizeof name);
 #ifdef XI12_SCENE_DEBUG
     uint32_t entity = 0;
     const uintptr_t offset = kind == Character ? 0x8F0 : 0x88C;
-    if (kind > Door || !copy_guarded(&entity, self - offset + 0x70, 4) || !entity || !copy_guarded(name, entity + 0x7C, 28))
+    if (kind > Door || !read_guarded(self - offset + 0x70, &entity, 4) || !entity || !read_guarded(entity + 0x7C, name, 28))
         std::memset(name, 0, sizeof name);
     name[28] = 0;
     for (char &c : name)
@@ -614,7 +613,7 @@ void asker_line(const char *what, Kind kind, uintptr_t self, const float *rect, 
     float depth;
     std::memcpy(&depth, &z, 4);
     float r[4]{};
-    copy_guarded(r, reinterpret_cast<uintptr_t>(rect), sizeof r);
+    read_guarded(reinterpret_cast<uintptr_t>(rect), r, sizeof r);
     log("native: visibility audit asker %s place=%u frame=%llu caller=%s self=%08X name=%s rect=[%.1f %.1f %.1f %.1f]"
         " depth=%.6f age=%llu earlier=%u now=%u samples_apart=%u", what, places, frame, kind_names[kind], unsigned(self), name,
         r[0], r[1], r[2], r[3], depth, age, earlier, now, apart);
@@ -642,7 +641,7 @@ void begin_frame(Renderer &r) {
         thin_window.ours_visible += frame_thin_ours;
     }
     frame_glows = frame_thin = frame_waits = frame_thin_game = frame_thin_ours = 0;
-    frame = r.frame;
+    frame = mode == 1 ? picture : r.frame;
     if (mode == 2 && !watch_names.empty()) {
         LARGE_INTEGER now, f;
         QueryPerformanceCounter(&now);
@@ -698,8 +697,8 @@ void begin_frame(Renderer &r) {
         // the frame, for the characters asked in the previous one.
         for (auto &[key, e] : entries) {
             uint8_t forced = 0;
-            if (uint32_t(key >> 32) == hooks.character_call + 5 && e.asked + 1 == frame &&
-                copy_guarded(&forced, uintptr_t(uint32_t(key)) + forced_offset, 1) && forced) {
+            if (uint32_t(key >> 32) == hooks.character_call + 5 && e.asked + 1 == frame &&   // allow(frame-number): counted in pictures while it answers (begin_frame)
+                read_guarded(uintptr_t(uint32_t(key)) + forced_offset, &forced, 1) && forced) {
                 e.forced = frame;
                 ++forced_seen;
             }
@@ -737,12 +736,12 @@ void log_stats(const char *when) {
         const auto &s = stats[k];
         if (!s.tests)
             continue;
-        log("native: visibility answering %s frame=%llu mode=%u caller=%s tests=%llu visible=%llu served=%llu waited=%llu"
+        log("native: visibility answering %s frame=%llu mode=%u caller=%s tests=%llu visible=%llu served=%llu skipped=%llu waited=%llu"
             " empty=%llu copies=%llu answer_age_1/2/3=%llu/%llu/%llu audit: late=%llu late_reveal=%llu late_hide=%llu"
             " late_value=%llu phase=%llu latest=%llu against_this_frame_reveal=%llu against_this_frame_hide=%llu"
             " no_reference=%llu after_jump_ahead=%llu thin=%llu thin_late=%llu thin_steady=%llu thin_steady_late=%llu", when,
             frame, mode, kind_names[k], s.tests,
-            s.visible, s.served, s.waited, s.empty, s.copies, s.age[1], s.age[2], s.age[3], s.late, s.late_reveal, s.late_hide,
+            s.visible, s.served, s.skipped_served, s.waited, s.empty, s.copies, s.age[1], s.age[2], s.age[3], s.late, s.late_reveal, s.late_hide,
             s.late_value, s.phase, s.latest, s.fresh_reveal, s.fresh_hide, s.no_reference, s.ahead, s.thin, s.thin_late,
             s.thin_steady, s.thin_steady_late);
     }
@@ -838,18 +837,31 @@ bool thin_test(const float *rect, uint32_t scratch_w, uint32_t scratch_h) {
     return (gx1 - gx0 == 1 && gx1 <= max_x) || (gy1 - gy0 == 1 && gy1 <= max_y);
 }
 
-uint32_t __fastcall test(void *self, void *, const float *rect, uint32_t z, uint32_t w, uint32_t h, uint32_t a,
+__declspec(noinline) uint32_t __fastcall test(void *self, void *, const float *rect, uint32_t z, uint32_t w, uint32_t h, uint32_t a,
     uint32_t b, uint32_t c, uint32_t d, uint32_t e) {
     const auto caller = reinterpret_cast<uintptr_t>(_ReturnAddress());
     const auto game = [&] { return stock(self, rect, z, w, h, a, b, c, d, e); };
     if (!mode || !owner || active || visual_read)
         return game();
     Renderer &r = renderer_of(owner);
-    if (r.frame != frame)
+    const bool skipped = mode == 1 && !draw_frame_of(owner);
+    if (!skipped && (mode == 1 ? picture : r.frame) != frame)
         begin_frame(r);
     const Kind kind = kind_of(caller);
     auto &ks = stats[kind];
     ++ks.tests;
+    const uint64_t key = uint64_t(caller) << 32 | reinterpret_cast<uintptr_t>(self);
+    if (skipped) {
+        for (const auto &slot : slots)
+            if (!slot.consumed && slot.resolved) { poll(r); break; }
+        const auto it = entries.find(key);
+        const Copy *known = it == entries.end() ? nullptr : latest_copy(it->second);
+        const uint32_t answer = known && known->frame >= jump_frame ? count(known->texels)
+            : (kind == Character || kind == Door ? 256u : 0u);
+        ++ks.skipped_served;
+        if (answer) ++ks.visible;
+        return answer;
+    }
     OtherCaller *oc = kind == Other ? other_caller(caller) : nullptr;
     if (oc)
         ++oc->tests;
@@ -858,9 +870,10 @@ uint32_t __fastcall test(void *self, void *, const float *rect, uint32_t z, uint
         log_stats("running");
     }
 
-    const uint64_t key = uint64_t(caller) << 32 | reinterpret_cast<uintptr_t>(self);
-    Entry &entry = entries[key];
-    const bool continuing = entry.asked != UINT64_MAX && entry.asked + 1 == frame;
+    Entry *asker = nullptr;
+    try { asker = &entries[key]; } catch (const std::bad_alloc &) { return game(); }   // (no memory left for a new asker: the game's own waited test)
+    Entry &entry = *asker;
+    const bool continuing = entry.asked != UINT64_MAX && entry.asked + 1 == frame;   // allow(frame-number): counted in pictures while it answers (begin_frame)
     // Characters (while tested every frame by us): the answer the unchanged game would show. In a frame where it tests
     // the character, the result of two frames before (the same phase of a camera that alternates between two places
     // every frame, as the game's own does at some spots); in the frames between, the result of its latest test frame.
@@ -1021,7 +1034,7 @@ uint32_t __fastcall test(void *self, void *, const float *rect, uint32_t z, uint
             if ((reveal || hide) && mode == 2) {
                 uint64_t &last = thin ? entry.thin_last : entry.late_last;
                 uint32_t &run = thin ? entry.thin_run : entry.late_run;
-                run = last + 1 == frame ? run + 1 : 1;
+                run = last + 1 == frame ? run + 1 : 1;   // allow(frame-number): the audit alone, whose frames are updates
                 last = frame;
                 if (thin && window_id)
                     thin_window.longest = (std::max)(thin_window.longest, run);
@@ -1081,12 +1094,12 @@ uint32_t __fastcall test(void *self, void *, const float *rect, uint32_t z, uint
         if (entry.watched > 0) {
             asker_name(reinterpret_cast<uintptr_t>(self), kind, name);
             float r4[4]{}, e8[8]{}, depth;
-            copy_guarded(r4, reinterpret_cast<uintptr_t>(rect), sizeof r4);
+            read_guarded(reinterpret_cast<uintptr_t>(rect), r4, sizeof r4);
             std::memcpy(&depth, &z, 4);
             uint32_t entity = 0;
             const uintptr_t actor = reinterpret_cast<uintptr_t>(self) - (kind == Character ? 0x8F0 : 0x88C);
-            if (copy_guarded(&entity, actor + 0x70, 4) && entity)
-                copy_guarded(e8, entity + 4, sizeof e8);
+            if (read_guarded(actor + 0x70, &entity, 4) && entity)
+                read_guarded(entity + 4, e8, sizeof e8);
             log("native: visibility watch frame=%llu dt_us=%.0f caller=%s name=%s rect=[%.2f %.2f %.2f %.2f] depth=%.6f now=%d"
                 " used=%u earlier=%d usable=%u served=%u gate=%u ours=%u original_tests=%u phase=%u age=%llu counter=%d"
                 " slot=%d camera=[%.4f %.4f %.4f] entity=[%.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f]", frame, frame_us,
@@ -1243,11 +1256,14 @@ bool install_screen_visibility(Device *device, unsigned next, bool every_frame) 
     }
     stock = reinterpret_cast<Query>(detour.trampoline);
     mode = next;
-    for (auto &s : slots)
+    for (auto &s : slots) {
         s = Slot{};
+        s.tests.reserve(slot_capacity);   // (all of them now: a test adds its own inside the game's readback)
+    }
     entries.clear();
     current = nullptr;
     active = nullptr;
+    picture = jump_frame = pruned = 0;
     frame = UINT64_MAX;
     others = {};
     for (unsigned k = 0; k < Kinds; ++k) {
@@ -1330,6 +1346,7 @@ void remove_screen_visibility(Device *device) {
 }
 
 void screen_visibility_jump(uint64_t from_frame) {
+    if (mode == 1) from_frame = picture;
     if (from_frame > jump_frame) jump_frame = from_frame;
 }
 bool screen_visibility_test_rect(const Device *device, float rect[4]) {
@@ -1341,7 +1358,9 @@ void screen_visibility_log(const char *when) {
     if (owner) log_stats(when);
 }
 void screen_visibility_frame_end(Device *device) {
-    if (owner != device || !current)
+    if (owner != device) return;
+    if (mode == 1 && draw_frame_of(device)) ++picture;
+    if (!current)
         return;
     if (!current->tests.empty())
         current->fence = renderer_of(device).pending_value();

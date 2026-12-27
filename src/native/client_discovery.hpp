@@ -20,6 +20,11 @@ struct ClientText {
     uintptr_t data_operand(uintptr_t address, size_t length = sizeof(uint32_t)) const;
 };
 
+// The scene entry contains a short conditional jump. Redirect only its verified direct caller.
+struct SceneDrawSite { uintptr_t entry = 0, call = 0; };
+SceneDrawSite discover_scene_draw(ClientText text);
+uintptr_t discover_model_draw(ClientText text);
+
 // The game's tick function a call leads to (`mov ecx,[app]; fld [ecx+28h]`, at least one 60th): `at` itself, or the function
 // before it when `at` is XIris's timing's jump in the padding after one (game_time.cpp sends the game's calls there and
 // leaves the function as the game has it); 0 for anything else. Every search that checks a call into the tick goes through
@@ -127,6 +132,14 @@ const char *discover_zone_light_sets(ClientText text, const CelestialClockHooks 
 // zones): nothing to go by. `zone`: the zone's number, read at `number` (-1 without it).
 struct ZoneLightKind { bool known = false, blending = false, from = false, to = false; float fixed = 0, weight = 1; int zone = -1; };
 ZoneLightKind zone_light_kind(uintptr_t object, uint32_t number = 0);
+// The zone's own number (the game numbers a zone from 256 up by its file), -1 where it is not known.
+inline int zone_number(const ZoneLightKind &k) { return !k.known ? -1 : k.zone >= 700 ? k.zone - 444 : k.zone; }
+// A Mog House's room, no zone: the game numbers most of them 256 to 699 (Jeuno's 256, San d'Oria's 257 or 289, second
+// floors 615 to 618), under the zones numbered by their file, so zone_number gives a room another zone's number. The rest
+// have a number no zone goes by: Aht Urhgan's 214, and in the past Bastok's 199, Windurst's 219 and San d'Oria's 745.
+inline bool zone_is_room(const ZoneLightKind &k) {
+    return k.known && ((k.zone >= 256 && k.zone < 700) || k.zone == 199 || k.zone == 214 || k.zone == 219 || k.zone == 745);
+}
 // The zone's light through the day (ZoneLightSets::day): the records of the weather in use, in the blender's folder
 // (+0x0C), walked as the game's search walks it but read only (that search marks the folders it passes): the first
 // entry at **(folder+8), each next at **(entry+8), its kind at +0x24 (low 7 bits: 0x2F a record, 1 a folder opening, 0
@@ -165,7 +178,8 @@ const char *discover_player_presence(ClientText text, PlayerPresence &out);
 // control handle names it; the user handle follows what you select (an enemy, another player), so it is never taken
 // for you. A talk or a cutscene hands the control handle to the event's NPC, so it is read only outside events and
 // only for a player character's index (`is_player`); your character is found again by its server id (kept across
-// zones) when its index changes.
+// zones) when its index changes. An NPC's server id is 0x1000000 or more, never a player's: it alone tells them apart where
+// the client's ranges and event flag were not found.
 template <class IsPlayer>
 uintptr_t local_player(const PlayerPresence &p, bool in_event, IsPlayer is_player, uint32_t &id, uint32_t &index) {
     if (!p.control_handle)
@@ -178,7 +192,7 @@ uintptr_t local_player(const PlayerPresence &p, bool in_event, IsPlayer is_playe
     if (!in_event) {
         const auto named = *reinterpret_cast<const uint32_t *>(p.control_handle + p.handle_id);
         const auto at = *reinterpret_cast<const uint32_t *>(p.control_handle + p.handle_index);
-        if (named && is_player(at) && valid(at, named))
+        if (named && named < 0x1000000 && is_player(at) && valid(at, named))
             id = named, index = at;
     }
     if (!id)
@@ -222,15 +236,15 @@ struct ActorServerHide { uint32_t offset; uint8_t bit; };
 bool discover_actor_server_hide(ClientText text, ActorServerHide &out);
 
 struct CutoutCasterLayout {
-    uint32_t asset_kind, asset_pose_count, placement_phase, placement_bounds;
+    uint32_t asset_kind, asset_pose_count, placement_phase;
     uint32_t mesh_pose_buffers, mesh_attributes, mesh_indices, mesh_texture;
     uint32_t texture_primary, texture_alternate;
-    uint32_t packed_mode, packed_vertices, packed_triangles, packed_stride;
+    uint32_t packed_vertices, packed_triangles, packed_stride;
 };
 
 struct FixedCasterLayout {
     uint32_t records, count, record_step;
-    uint32_t placements, placement_count, vertex_format;
+    uint32_t placements, placement_count;
     // The game's own call of its fixed-list (door/lever) piece routine: __thiscall(renderer; table, placement), callee pops.
     uintptr_t call = 0, routine = 0;
 };
@@ -241,7 +255,6 @@ struct WorldCasterLayout {
     uint32_t asset_group_count, asset_groups, group_step;
     uint32_t asset_topology, asset_stride;
     uint32_t mesh_step, mesh_blend, mesh_buffer, mesh_triangles;
-    uint32_t area_state;
     CutoutCasterLayout cutout;
     FixedCasterLayout fixed;
 };
@@ -258,7 +271,7 @@ bool discover_wind_caster_layout(ClientText text, const CutoutCasterLayout &cuto
 struct TransportCasterLayout {
     uintptr_t draw, position_getter, angles_getter, identity, rotate_z, rotate_y, rotate_x, translate;
     uintptr_t actor_head;
-    uint32_t resource, asset, position, angles, stock_world;
+    uint32_t resource, asset, position, angles;
     uint32_t actor_next, hidden_flags;
     uint8_t hidden_bit;
 };
@@ -272,7 +285,6 @@ struct ActorHooks {
 
 struct ActorRender {
     uintptr_t animate, deform, light_tint;
-    uintptr_t cpu_feature[2];
     uintptr_t resources, textures, device, scene_lights, ambient, environment_matrix;
     // The sky reflection matrix's inputs (the body draw builds diag(1,-1,-1) x scene rotation x light view): the global
     // holding the object that carries the rotation, the rotation's offset in it, and the light view matrix (per body,
@@ -312,7 +324,6 @@ struct ActorPose {
     uintptr_t binding, mask, count;
     uintptr_t constrain, constraint_value, blend, position, direction;
     uintptr_t prepare_lights, primary_light;
-    uint32_t initial_skeleton_blend;
 };
 
 // Cloth simulation inputs: zone wind and the per-actor move/no-wind fields.
