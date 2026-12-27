@@ -879,8 +879,7 @@ void CharacterEyeVisibility::eye(unsigned i, Image &depth, unsigned width, unsig
         float far_z = 1;
         unsigned behind = 0;
         bool clipped = false;
-        const auto cdx = read<uintptr_t>(s.cdx_slot),
-                   stack = read<uintptr_t>(read<uintptr_t>(s.resources_slot) + 0xdc8),
+        const auto stack = read<uintptr_t>(read<uintptr_t>(s.resources_slot) + 0xdc8),
                    top = stack + 0x98 + read<uint8_t>(stack + 0x158) * 0x18;
         const auto saved_width = read<uint32_t>(top + 8), saved_height = read<uint32_t>(top + 12);
         write(top + 8, e.width);

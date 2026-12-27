@@ -1962,7 +1962,7 @@ namespace xi12::native
 						if(game::write_code(effect_mesh.site+1,&relative,4)) {
 							effect_mesh_own=unsigned(own);
 							log("native: effect mesh hook at +0x%x (drawer +0x%x, element world +0x%x, asset +0x%x); %s",unsigned(effect_mesh.site-base),
-								unsigned(effect_mesh.drawer-base),effect_mesh.world,effect_mesh.asset,effect_mesh_own==2?"our drawer follows the active eyes":effect_mesh_own?"drawn by our drawer from the per-frame copy":"game's drawer");
+								unsigned(effect_mesh.drawer-base),effect_mesh.world,effect_mesh.asset,effect_mesh_own?"our drawer follows the active eyes":"game's drawer");
 						} else { log("native: effect mesh call patch failed"); effect_mesh={}; }
 					}
 				}
@@ -2220,8 +2220,8 @@ namespace xi12::native
 		// Effect mesh elements: the effect system's mesh-element draw has one call site, which passes
 		// the element's world matrix (element + world offset) and its mesh asset (element + asset offset) to the mesh
 		// drawer (thiscall on the renderer, 4 arguments, ret 0x10). The drawer tests the mesh's bounds against the game's
-		// camera, then sets the world matrix and draws each part. Our hook takes that call. With native.effect_mesh_own = 1
-		// (default) our own drawer draws the element from our per-frame copy (the element's matrix, asset and arguments at the call,
+		// camera, then sets the world matrix and draws each part. Our hook takes that call. With native.effect_mesh_own not 0
+		// (2 by default) and the eyes active, our own drawer draws the element from our per-frame copy (the element's matrix, asset and arguments at the call,
 		// so an element that ends is gone the same frame and its per-frame matrix and fade are current): the same device
 		// calls as the game's drawer, through the same state-cache wrappers, in the same place in the effect order, but with
 		// no camera test: the flat picture clips what is off screen and each eye draws it from its own camera.
@@ -2232,7 +2232,7 @@ namespace xi12::native
 			uint32_t world=0, asset=0, light_flag=0, stat=0;
 		};
 		static inline EffectMeshLayout effect_mesh{};
-		static inline unsigned effect_mesh_own=0; // 0: game; 1: ours; 2: ours only while the eyes are active.
+		static inline unsigned effect_mesh_own=0; // 0: the game's drawer; else ours while the eyes are active
 		static const char *discover_effect_mesh(const ClientText &t, const WorldCasterLayout &w) {
 			const auto site=t.find("8B 87 ?? ?? ?? ?? 8D 8F ?? ?? ?? ?? 50 51 8B 0D ?? ?? ?? ?? E8");
 			if(!site) return "effect mesh call site not found";
@@ -2330,7 +2330,7 @@ namespace xi12::native
 			const bool record=self && effect_census_file && self->r_.frame>=effect_census_frame && self->r_.frame<=effect_census_last;
 			const uint32_t before=record?*reinterpret_cast<const uint32_t *>(renderer+effect_mesh.stat):0;
 #endif
-			bool own=effect_mesh_own && (effect_mesh_own!=2 || (self && self->stereo_.mode));
+			bool own=effect_mesh_own!=0;
 #ifdef XI12_SCENE_DEBUG
 			if(self && self->scenery_ && self->scenery_->inspection.effect_drawer>=0) own=self->scenery_->inspection.effect_drawer==1;
 #endif
@@ -5163,21 +5163,22 @@ namespace xi12::native
 			// (spells' haze steps held: a draw that cannot be one draws them first; the rest decide in replay_take)
 			if (replay_held() && vs_ != (D3DFVF_XYZRHW | D3DFVF_DIFFUSE | D3DFVF_TEX1) && vs_ != (D3DFVF_XYZ | D3DFVF_DIFFUSE | D3DFVF_TEX1))
 				replay_flush();
-			// DLSS's effects mask: the world picture before the frame's first effect draw (no interface pending in it)
-			if (effect_scope_ && rt_->img == world_picture_ && !independent_view_target_ && !stereo_.mode && !ui_count_)
+			// (No interface waits here: every draw lays the waiting quads down before it is prepared.)
+			// DLSS's effects mask: the world picture before the frame's first effect draw
+			if (effect_scope_ && rt_->img == world_picture_ && !independent_view_target_ && !stereo_.mode)
 				look_effects_before();
 			// ... and in the headset, path tracing's: the eyes' pictures before the frame's first effect draw into them
-			if (effect_scope_ && stereo_.mode && stereo_selected_ && rt_ == stereo_scene_.Get() && !independent_view_target_ && !ui_count_)
+			if (effect_scope_ && stereo_.mode && stereo_selected_ && rt_ == stereo_scene_.Get() && !independent_view_target_)
 				eyes_copy_before(true);
 			// (light from spells and abilities: effect_lights.inl; in the headset the game draws them into the scene the eyes take)
-			if (effect_light_kind_ && !independent_view_target_ && !ui_count_ &&
+			if (effect_light_kind_ && !independent_view_target_ &&
 				(rt_->img == world_picture_ || (stereo_.mode && stereo_selected_ && rt_ == stereo_scene_.Get())))
 				effect_light_note(primitive_count);
-			if (effect_crystal_ >= 0 && !independent_view_target_ && !ui_count_ && rt_->img == world_picture_)
+			if (effect_crystal_ >= 0 && !independent_view_target_ && rt_->img == world_picture_)
 				effect_crystal_note(primitive_count);   // (a glowing crystal's colour, for its light: look_helper.inl)
-			if (effect_flame_ >= 0 && !independent_view_target_ && !ui_count_ && rt_->img == world_picture_)
+			if (effect_flame_ >= 0 && !independent_view_target_ && rt_->img == world_picture_)
 				effect_flame_note();   // (a flame or lamp as the game draws it, for its light)
-			if (effect_sea_ && !independent_view_target_ && !ui_count_ && rt_->img == world_picture_)
+			if (effect_sea_ && !independent_view_target_ && rt_->img == world_picture_)
 				effect_sea_note(type, primitive_count);   // (the sea the game draws past the water it marks: effect_lights.inl)
 			if (effect_sea_hidden_) return false;   // (one the game hides at this distance: looked at, not drawn)
 
@@ -5543,7 +5544,7 @@ namespace xi12::native
 			// effect blended over the world that writes depth), and their mirror fades by it (look_bounce.hlsl's truth_look):
 			// 0 from the clear and on our solid scenery, each sheet laid over the ones below (Karugo-Narugo's surf lies over its
 			// sea, all but gone at its rims). What else writes no depth (the sky, a spell) leaves it alone.
-			if (look_used_.water && !independent_view_target_ && !ui_count_ && (rt_->img == world_picture_ || (stereo_.mode && rt_ == stereo_scene_.Get())))
+			if (look_used_.water && !independent_view_target_ && (rt_->img == world_picture_ || (stereo_.mode && rt_ == stereo_scene_.Get())))
 			{
 				if (!k.zwrite) k.write_mask &= 7;
 				else if (k.blend && effect_scope_) k.own_alpha = 1;

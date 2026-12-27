@@ -655,11 +655,9 @@ class Helper {
     // Ray Reconstruction (path tracing): the flat view's or the left eye's, and the right eye's (each its own history),
     // made when a job first asks for traced light.
     Rr rr_[2];
-    uint64_t rr_tried_[2]{};   // the generation each was last made (or failed to be made) for
     bool rr_missed_[2]{true, true};   // the last job did not run it: its history starts afresh at the next evaluate
     bool rr_straight_[2]{};           // its last picture went straight into the result (DLSS's own output does not hold it)
     void open_rr(const Generation &g, unsigned preset, unsigned view);
-    unsigned rr_tried_preset_[2]{};
     // Frame generation (the flat view), made when a generation asks for it (Generation::before's bit 8): NVIDIA's, or AMD's
     // (bit 13), the one in use in fg_in_ (null: none made yet).
     Fg fg_;
@@ -1196,9 +1194,9 @@ void Helper::nr_job(ID3D12GraphicsCommandList2 *list, Opened &g, const Slot &slo
 }
 #endif
 
-// Ray Reconstruction for a generation whose job asks for traced light: made (or made again for another size or mode) on
-// its own list, finished before any evaluate, the first time such a job comes (a pause of a moment, once). A failure
-// leaves today's light until the next generation (Control::traced_state tells the renderer).
+// Ray Reconstruction for a generation that asks for traced light: made (or made again for another size or mode) on its own
+// list as the generation is opened, once for each view (a pause of a moment). A failure leaves today's light until the
+// next generation (Control::traced_state tells the renderer).
 #ifdef XI12_NGX
 void Helper::open_rr(const Generation &g, unsigned preset, unsigned view) {
     Rr &rr = rr_[view & 1];
@@ -1209,10 +1207,6 @@ void Helper::open_rr(const Generation &g, unsigned preset, unsigned view) {
     if (rr.ready() && rr.mode() == g.dlss && rr.render_width() == g.render_width && rr.render_height() == g.render_height &&
         rr.output_width() == g.result_width && rr.output_height() == g.result_height && rr.preset() == preset)
         return;
-    if (rr_tried_[view & 1] == g.number && rr_tried_preset_[view & 1] == preset)
-        return;   // (it failed for these pictures: not again every frame)
-    rr_tried_[view & 1] = g.number;
-    rr_tried_preset_[view & 1] = preset;
     if (!ngx_up())
         return failed(ngx_.result());
     if (!rr.started() && !rr.start(ngx_)) {
@@ -2137,7 +2131,7 @@ bool Helper::sun_pass(ID3D12GraphicsCommandList2 *list, Opened &g, const Slot &s
     if (ao) {   // (gate.x, the turned faces' rule's, is the occlusion program's own here: the characters' normals)
         // (with our own lamps alone: reflections have the lamp surface written without them)
         const float turned = j.gate[0];
-        j.gate[0] = !(slot.ao_view & 2) && slot.lamp_direct > 0 && slot.lamp_marked != 0 && g.sun_lamps ? 1.f : 0.f;
+        j.gate[0] = slot.lamp_direct > 0 && slot.lamp_marked != 0 && g.sun_lamps ? 1.f : 0.f;
         sun_root(kAoTable);
         list->SetPipelineState(ao_pso_.Get());
         list->Dispatch(rays_x, rays_y, 1);

@@ -45,7 +45,6 @@ bool SceneWind::start(Renderer &renderer, const WorldCasterLayout &layout) {
         if (!initialize_)
             log("native: scene wind initialization of undrawn pieces unavailable (seed hook)");
     }
-    grouping_ = initialize_; // the wind group (the fix behind the former switch native.scene_wind_group)
     log("native: scene wind enabled for %s pieces (ordinary scene)", initialize_ ? "loaded" : "initialized");
     return true;
 }
@@ -108,7 +107,7 @@ void SceneWind::prepare(uintptr_t renderer, const std::vector<uintptr_t> &placem
         frame_ = renderer_->frame;   // held (the true picture): the pieces stay prepared, none advances
         return;
     }
-    const bool reuse = grouping_ && !groups_.empty() && frame_ == previous_picture && renderer_object_ == renderer;
+    const bool reuse = !groups_.empty() && frame_ == previous_picture && renderer_object_ == renderer;
     frame_ = renderer_->frame;
     renderer_object_ = renderer;
     if (reuse) {
@@ -119,7 +118,7 @@ void SceneWind::prepare(uintptr_t renderer, const std::vector<uintptr_t> &placem
         const auto update = reinterpret_cast<WindUpdate>(wind_.update);
         for (const auto placement : placements) {
             const bool initialized = rd<uint16_t>(placement + wind_.initialized) != 0;
-            if (rd<uint8_t>(placement + layout_.placement_active) <= 1 || (!initialized && !initialize_))
+            if (rd<uint8_t>(placement + layout_.placement_active) <= 1)
                 continue;
             const auto asset = rd<uintptr_t>(placement + layout_.placement_lod);
             if (!wind_sways(asset, layout_, wind_))
@@ -138,8 +137,7 @@ void SceneWind::prepare(uintptr_t renderer, const std::vector<uintptr_t> &placem
         }
         std::sort(prepared_.begin(), prepared_.end());
         calls_ += prepared_.size();
-        if (grouping_)
-            build_groups();
+        build_groups();
     }
     ++frames_;
     updates_ += prepared_.size();

@@ -332,7 +332,7 @@ struct alignas(8) Slot {
     uint32_t lamp_marked;
     // Contact shading (ambient occlusion), with our own sun light:
     // `ao_strength` (0: off; to 1): the share of a pixel's light other than the sun's and the lamps' that a closed-in
-    // spot loses; `ao_radius`: how far a blocker counts, in units; `ao_view`: bit 0 the shading alone (a check), bit 1 characters left out.
+    // spot loses; `ao_radius`: how far a blocker counts, in units; `ao_view`: 1 the shading alone (a check).
     float ao_strength, ao_radius;
     uint32_t ao_view;
     // Light shafts: `shaft_strength` (0: off) and the sun's or moon's colour
