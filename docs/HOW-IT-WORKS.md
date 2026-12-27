@@ -19,7 +19,7 @@ the game goes on with the plain picture and the helper is started again.
 what blocks the light in shadow maps instead of with rays: it draws the scene's casters and the characters on screen from
 the light into four depth maps ahead of the camera, each wider than the one before (`src/rtworker/look_maps.cpp`). The
 same light, soft edges and light shafts follow; only the test for a blocker changes. Global illumination, ambient
-occlusion, the ray-traced lamps and path tracing need rays, so they stay off.
+occlusion, the lamps and path tracing need rays, so they stay off.
 
 **Finding the game's code.** XIris patches a few places in the game. It finds them in the running client by unique code patterns
 and checks them before it changes anything. A place that isn't found, or is found twice, is left alone, and the log says which

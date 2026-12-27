@@ -474,7 +474,7 @@ int main() {
             // ... and by the name a setting had before.
             for (const auto &[old, key] : std::map<std::string, std::string>{ { "Brightness (Paper White)", "hdr_white" }, { "Sun & Moon Path Tilt", "sun_tilt" },
                      { "Sun & Moon Size", "sun_size" }, { "Baked Shading", "paint_shade" }, { "Lamp GI Intensity", "bounce_lamp_strength" }, { "lamp size", "lamp_size" },
-                     { "Crystals Give Light", "lamps_own" }, { "Crystal Lighting", "lamps_own" }, { "Realistic Light Sources", "lamps_own" }, { "Flame-First Lamps", "lamps_own" },
+                     { "Crystals Give Light", "lamps_own" }, { "Ray-Traced Lamps", "lamps_own" }, { "Crystal Lighting", "lamps_own" }, { "Realistic Light Sources", "lamps_own" }, { "Flame-First Lamps", "lamps_own" },
                      { "Lanterns Glow From Within", "lamps_body" }, { "Most Effect Lights", "spell_most" }, { "Material Maps", "material_maps" },
                      { "Water (Trial)", "traced_water" }, { "Enhanced Water Rendering", "traced_water" }, { "Line Distance", "cel_fade" }, { "NVIDIA's Skin Mask", "dlss5_automask" },
                      { "XIris's Mixing", "dlss5_mix" }, { "Keep XIris's Lighting", "dlss5_keep" }, { "DLSS 5 Colors", "dlss5_colors" }, { "Keep Bright Lights", "dlss5_lights" },

@@ -332,7 +332,7 @@ void effect_light_corners_stream(UINT first,UINT count) {
 // Each group's strength (Effect Lighting's sliders), 0 for none.
 float effect_group_dial(uint32_t group) const {
     const auto &o=look_used_;
-    if(group==EffectBodies) return o.lamps_own ? 1.f : 0.f;   // (Ray-Traced Lamps' own, not Effect Lighting's)
+    if(group==EffectBodies) return o.lights_own ? 1.f : 0.f;   // (not Effect Lighting's)
     if(!o.effect_light) return 0.f;
     switch(group) {
     case EffectSpells: return o.spell_light;   case EffectAbilities: return o.ability_light; case EffectSkills: return o.skill_light;
@@ -342,7 +342,7 @@ float effect_group_dial(uint32_t group) const {
     }
 }
 bool effect_lights_wanted() const {
-    if(!look_used_.lamps_own || !effect_light_tables.clone) return false;
+    if(!look_used_.lights_own || !effect_light_tables.clone) return false;
     for(uint32_t g=EffectSpells; g<EffectGroups; ++g) if(effect_group_dial(g)>0.f) return true;
     return false;
 }
@@ -781,7 +781,7 @@ void effect_lights_slot(look::Slot &slot) {
         glows+=l.source!=0;
         const uint32_t i=slot.lamp_count++;
         slot.lamp[i]={{l.at[0],l.at[1],l.at[2]},look_used_.spell_reach,{l.colour[0]*power,l.colour[1]*power,l.colour[2]*power},0.3f};
-        if(l.kind==EffectEmotes) slot.lamp_peak[i]=128;   // (half)
+        slot.lamp_peak[i]=l.kind==EffectEmotes ? 128 : 255;   // (half; never 0: an effect's, at its own dial: look_lamps.hlsli's lamp_dial)
         slot.lamp_kinds[i/16]|=(l.source ? 2u : 3u)<<(2*(i%16));
         static constexpr const char *kGroupNames[EffectGroups]{"effect","spell","ability","weapon skill","monster","pet","item","crafting","weapon glow","job emote","creature"};
         snprintf(slot_lamp_names_[i],sizeof slot_lamp_names_[i],"%s",l.kind<EffectGroups ? kGroupNames[l.kind] : "effect");

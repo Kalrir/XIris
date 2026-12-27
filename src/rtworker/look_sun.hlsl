@@ -752,7 +752,7 @@ bool lamp_light(uint2 px, bool softly, bool trace, out float3 light, out float s
     ray.Origin = p + face * (0.02 + 1e-5 * w);
     ray.TMin = 0;
     const float footprint = 2 * w * size.w / projection.y;
-    float3 sum = 0;
+    float3 sum = 0, lit = 0;   // the lamps' light, and the same at each one's dial (lamp_dial)
     float taken = 0, wide = 0;   // the blocked lamps' light (red + green + blue), and the same times each one's penumbra width
     uint candidates = 0, body_rays = 0;
     // The lamps that can reach this point: the wide ones and those listed for its world column (look_lamps.hlsli).
@@ -761,7 +761,8 @@ bool lamp_light(uint2 px, bool softly, bool trace, out float3 light, out float s
         const uint i = lamp_of(walk, k);
         const float3 to = lamp_at[i].xyz - p;
         const float d2 = dot(to, to), reach = lamp_at[i].w;
-        if (d2 >= reach * reach)
+        const float dial = lamp_dial(i);
+        if (d2 >= reach * reach || dial == 0)
             continue;
         const float gap = sqrt(d2);
         const float3 way = to / max(gap, 1e-4);
@@ -786,7 +787,7 @@ bool lamp_light(uint2 px, bool softly, bool trace, out float3 light, out float s
             if (softly) {
                 float t;
                 if (nearest(ray, footprint, px, candidates, body_rays, t, marked ? 0.25 : 0, true, lamp_own_body(i))) {
-                    const float amount = (gives.r + gives.g + gives.b) * (1 - ball), from = t + lift;
+                    const float amount = (gives.r + gives.g + gives.b) * (1 - ball) * dial, from = t + lift;
                     taken += amount;
                     wide += amount * lamp_width(i) * from / max(gap - from, 0.05);
                 }
@@ -794,17 +795,18 @@ bool lamp_light(uint2 px, bool softly, bool trace, out float3 light, out float s
                 gives *= ball;   // (a spell's ball keeps its share; any other light: none)
         }
         sum += gives;
+        lit += gives * dial;
     }
     if (!any(sum > 0))
         return false;
     if (softly && taken > 0) {
-        shadow = saturate(taken / (sum.r + sum.g + sum.b));
+        shadow = saturate(taken / (lit.r + lit.g + lit.b));
         width = wide / taken;
     }
     // (a character's top byte is a mark, its fog already in its colour: look_bounce.hlsl's truth_pixel)
     const float fog = marked && !carded ? 1 : float(l.x >> 24) / 255;
-    sum /= max(1, max(sum.r, max(sum.g, sum.b)) / 1.5);   // several lamps together: 1.5 at most, their colour kept
-    light = 2 * own_colour * (fog * asfloat(lamp_set.y)) * sum;
+    lit /= max(1, max(sum.r, max(sum.g, sum.b)) / 1.5);   // several lamps together: 1.5 at most, their colour kept
+    light = 2 * own_colour * fog * lit;
     return true;
 }
 // Lens-edge lighting's rule for the lamps (edge_block): pixel `px` takes its block's `first` pixel's shadow (its own light

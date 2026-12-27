@@ -35,7 +35,7 @@ Sun and moon shadows for graphics cards without ray tracing. Buildings, foliage,
 shadows that follow the time of day, with soft edges and light shafts.
 
 XIris draws them from the sun's or moon's side into four maps that follow the camera, and checks each point against those
-maps instead of tracing a ray. Global illumination, ambient occlusion, ray-traced lamps and path tracing still need ray
+maps instead of tracing a ray. Global illumination, ambient occlusion, lamps and path tracing still need ray
 tracing, and the panel greys them.
 
 XIris picks shadow maps on its own when the card cannot ray-trace. On a card that can, choose **Shadow Maps** under
@@ -51,7 +51,7 @@ bouncing between surfaces is estimated.
   nearby surfaces. Skylight adds natural ambient lighting.
 - **Ambient occlusion (AO):** subtle shading where surfaces meet, such as corners, underneath objects and around character
   equipment.
-- **Ray-traced lamps:** see [Environmental lighting](#environmental-lighting).
+- **Lamps:** see [Environmental lighting](#environmental-lighting).
 
 It needs a card with DirectX Raytracing Tier 1.1: GeForce RTX 20 series, Radeon RX 6000 series, Intel Arc, or newer.
 
@@ -77,7 +77,12 @@ With Ray Tracing or Path Tracing, lamps, lanterns and torches illuminate their s
 shining through walls.
 
 - Each lamp's strength follows its height and size, so a tall street lamp reaches further than a low wall lamp.
-- Lamps the game leaves without a light get one.
+- Lamps the game leaves without a light get one. **Light Unlit Lanterns** turns off those the game leaves dark, for all
+  zones or, on the Zones page, for one.
+- With Lamps off, lamps keep the game's own lighting. Spells and the lights the game places with no lamp, to light a room
+  or a cave, stay ray-traced.
+- Those lights of the zone's keep the game's own strength and range. Lamp Intensity, Lamp Range and Indirect Lamp Lighting
+  change lamps alone.
 - Glowing crystals give off light in their own color. These include Home Points, Waypoints, Ethereal Ingresses and
   Veridical Confluxes. So do glowing plants, lava, magic devices, portals and glowing creatures.
 - The game's lit windows are supported too.

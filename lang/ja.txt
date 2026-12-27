@@ -284,12 +284,13 @@ AO Radius=AO 半径
 Controls how far contact shading extends. Smaller values emphasize fine creases; larger values create broader shading.=接触影が広がる範囲を調整します。小さいと細かな隙間が際立ち、大きいと広い陰影になります。
 
 # ---- Tab: Lamps ----
-Ray-Traced Lamps=レイトレース ランプ
-Adds realistic lighting and shadows to lamps, torches, crystals and other glowing things. When off, the original game lamp lighting is used, including light that passes through walls.=ランプ、松明、クリスタルなどの光るものに、写実的な光と影を加えます。オフにすると、壁を通り抜ける光も含めてゲーム本来のランプの光になります。
+Adds realistic lighting and shadows to lamps, torches, crystals and other glowing things. When off, these use the original game lighting, including light that passes through walls. Spells and the light that fills rooms and caves stay ray-traced.=ランプ、松明、クリスタルなどの光るものに、写実的な光と影を加えます。オフにすると、壁を通り抜ける光も含めてゲーム本来の光になります。魔法の光や、部屋や洞窟を満たす光はレイトレースのままです。
+Light Unlit Lanterns=消えているランタンを灯す
+Lights lanterns and lamps the game leaves dark. When off, they stay dark, which suits abandoned places.=ゲームでは消えたままのランタンやランプを灯します。オフにすると暗いままになり、廃墟のような場所に合います。
 Illuminated Lanterns=内側から光るランタン
 Makes lantern glass glow evenly from within, including surfaces facing away from the light.=ランタンのガラスを、光と反対側の面も含めて内側から均一に光らせます。
 All Lamps in View=視界内の全ランプを点灯
-Allows up to 512 lamps within range to illuminate the scene instead of the nearest 32. Useful in areas with many lights, but may reduce performance.=近くの 32 個だけでなく、範囲内の最大 512 個のランプで照らします。明かりの多い場所で効果的ですが、パフォーマンスが低下することがあります。
+Allows up to 512 lights within range to illuminate the scene instead of the nearest 32. Useful in areas with many lights, but may reduce performance.=近くの 32 個だけでなく、範囲内の最大 512 個のランプで照らします。明かりの多い場所で効果的ですが、パフォーマンスが低下することがあります。
 Living Sky (Trial)=生きた空（試験）
 Enhances the original sky with richer colors, sunrise and sunset glows, and cooler moonlit nights while retaining the original moon, stars and weather character. Also adjusts sunlight and moonlight colors; disabling Living Sky or XIris lighting restores the original sky.=ゲーム本来の月、星、天候の雰囲気を残しながら、より豊かな色彩、朝焼けと夕焼けの輝き、涼しげな月夜で空を引き立てます。太陽光と月光の色も調整します。「生きた空」または XIris のライティングをオフにすると、本来の空に戻ります。
 Sky Color=空の色
@@ -364,11 +365,11 @@ Controls how much fine shading and surface detail the model adds. Values above 1
 DLSS 5 Faces and Skin=DLSS 5 の顔と肌
 Adjusts the added detail on faces and skin. Higher values can make the game's painted faces look rougher or darker.=顔と肌に加える細部を調整します。値を大きくすると、ゲームに描かれた顔が荒れて見えたり暗く見えたりすることがあります。
 Lamp Intensity=ランプの強度
-Adjusts the brightness of environmental lights. 100% is their normal strength.=環境の明かりの明るさを調整します。100% が通常の強さです。
+Adjusts the brightness of lamps, torches, crystals and other glowing things. 100% is their normal strength. The light the game places to fill rooms and caves keeps its own strength.=ランプ、松明、クリスタルなどの光るものの明るさを調整します。100% が通常の強さです。部屋や洞窟を照らすためにゲームが置いた光は、本来の強さのままです。
 Lamp Range=ランプの到達距離
-Controls how far environmental lights reach. Higher values extend their illumination beyond the game's original range.=環境の明かりが届く距離を調整します。値を大きくすると、ゲーム本来の範囲より遠くまで照らします。
+Controls how far the light of lamps reaches. Higher values extend it beyond the game's original range. The light the game places to fill rooms and caves keeps its own range.=ランプの光が届く距離を調整します。値を大きくすると、ゲーム本来の範囲より遠くまで届きます。部屋や洞窟を照らすためにゲームが置いた光は、本来の範囲のままです。
 Lamp Shadow Softness=ランプの影の柔らかさ
-Controls shadow softness by changing the effective size of environmental lights. 0 creates hard-edged lamp shadows, but crystals retain their own softness.=環境の明かりの実効サイズを変えて、影の柔らかさを調整します。0 ではランプの影の輪郭がくっきりしますが、クリスタルは固有の柔らかさを保ちます。
+Controls shadow softness by changing the effective size of lamps. 0 creates hard-edged lamp shadows, but crystals retain their own softness.=環境の明かりの実効サイズを変えて、影の柔らかさを調整します。0 ではランプの影の輪郭がくっきりしますが、クリスタルは固有の柔らかさを保ちます。
 Lamp Draw Distance=ランプの表示距離
 Controls how far away visible lamps, flames, glows and crystals are drawn.=見えるランプ、炎、グロウ、クリスタルを描画する距離を調整します。
 Effect Lighting=エフェクト発光

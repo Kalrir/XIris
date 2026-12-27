@@ -264,7 +264,7 @@ struct LampBlock {
     uint32_t set[4];                    // x: how many; y: the picture's dial (a float's bits); z: marked pixels too; w: soft shadows
     uint32_t more[4];                   // x: every lamp as a ball (a check); y: the meters' dial (a float's bits); z: wide lamps;
                                         // w: a lamp's own body lit whichever way it faces
-    uint32_t columns[4];                // x, y: the grid's columns across world x and z
+    uint32_t columns[4];                // x, y: the grid's columns across world x and z; z: the picture's dial on effects' light (a float's bits)
     float grid[4];                      // x, y: the grid's corner (world x, z); z: one over a column's width; w: nothing
     float at[max_lamps][4];             // each: its point, w: its reach
     float colour[max_lamps][4];         // each: its colour times its power; w: its width (soft shadows)
@@ -2658,6 +2658,7 @@ uint32_t Helper::fill_lamps(const Slot &slot) {
     const float meters = slot.lamp_gain > 0 ? (slot.lamp_gain < 3.f ? slot.lamp_gain : 3.f) : 0.f;
     std::memcpy(&b.set[1], &direct, sizeof direct);
     std::memcpy(&b.more[1], &meters, sizeof meters);
+    std::memcpy(&b.columns[2], &effect_direct, sizeof effect_direct);
     b.more[0] = slot.lamp_show;   // (its checks by bit: look_protocol.hpp)
     b.more[3] = slot.lamp_body;   // (the lamp body's reach, a float's bits; 0: none)
     if (!n)
