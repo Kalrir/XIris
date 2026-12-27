@@ -390,6 +390,13 @@ bool LookMotion::rings(const std::vector<MotionDraw> &draws, const XMFLOAT4X4 &v
     }
     return true;
 }
+void LookMotion::drop_unused(bool view, bool world, bool finished, bool rings) {
+    if (!r_) return;
+    if (!view && view_.res) drop(view_);
+    if (!world && kept_picture_.res) { drop(kept_picture_); kept_ = false; }
+    if (!finished && kept_finished_.res) { drop(kept_finished_); finished_kept_ = false; }
+    if (!rings && rings_.res) release_rings();
+}
 void LookMotion::release_rings() {
     drop(rings_); drop(rings_depth_);
     if (rings_z_) r_->release_later(rings_z_.Detach());

@@ -7,6 +7,7 @@
 #include <mutex>
 #include <string>
 #include <string_view>
+#include <unordered_set>
 #include <vector>
 
 namespace xi12::native {
@@ -44,9 +45,7 @@ struct LeftModels {
         if (again != recent_.end()) recent_.erase(again);
         recent_.push_back({std::string(name), at});
         if (recent_.size() > shown) recent_.erase(recent_.begin());
-        if (std::find(seen_.begin(), seen_.end(), name) != seen_.end()) return false;
-        seen_.emplace_back(name);
-        return true;
+        return seen_.emplace(name).second;
     }
     // The lines for the log when the card is lost at `now`: the models taken over in the seconds before, newest first,
     // and the settings line that leaves them (with the names already left) to the game.
@@ -72,7 +71,7 @@ private:
     struct Join { std::string name; double at; };
     mutable std::mutex mutex_;
     std::vector<Join> recent_;          // oldest first, one per name
-    std::vector<std::string> seen_;     // every name taken over this session
+    std::unordered_set<std::string> seen_;   // every name taken over this session (asked at each model read)
 };
 // The session's (scenery_assets.cpp): the setting read once.
 LeftModels &left_models();

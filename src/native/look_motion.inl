@@ -17,6 +17,7 @@ D3D12_CPU_DESCRIPTOR_HANDLE motion_view_srv_{};   // this frame's check view, at
 uint64_t motion_kind_frame_=UINT64_MAX;
 uint64_t rings_frame_=UINT64_MAX;              // other programs' outlines: the frame the rings' mask was drawn in
 float ring_pixels_=0; uint32_t ring_samples_=0;   // and the largest ring asked for in it
+IdlePictures idle_rings_;                      // how long the outlines' pictures have gone unused
 uint64_t motion_frames_=0, motion_fresh_frames_=0, motion_replayed_[MotionKinds]{};
 uint64_t motion_bodies_=0, motion_bodies_moved_=0, motion_bodies_unseen_=0, motion_bodies_cpu_=0;
 // "motion stats N": the next N frames measured; with them the camera's largest steps and the fresh frames.
@@ -88,6 +89,10 @@ static bool motion_projection(const D3DMATRIX &m) {
 void motion_frame() {
     replay_flush();   // (spells' haze steps held: distort_replay.inl)
     motion_view_srv_={}; motion_fresh_now_=false;
+    // What a check view, a statistics run or an outline left behind goes once nothing uses it (the outlines' after a while:
+    // an outline comes and goes in play). The run's last finished picture is measured after this, in its own last frame.
+    motion_.drop_unused(look_used_.view && !look_helper_view(look_used_.view),look_used_.view==ViewError || motion_stats_left_,motion_stats_left_!=0,
+        !idle_rings_.due(motion_.has_rings(),!motion_sink_.rings.empty(),GetTickCount64()));
     if (!motion_on() || !motion_read()) return;   // (read again later, it starts fresh: there was none last frame)
     if (!scenery_) return;   // (our scenery is off: native.m1_scenery)
     if (!motion_tried_) {

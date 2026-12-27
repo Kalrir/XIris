@@ -94,6 +94,7 @@ private:
 
     static ZoneEnvironment *active_;
     static uintptr_t celestial_stock_;     // the stock arc routine, for a call that reaches the hook while no environment holds it
+    static uintptr_t projection_stock_;    // the game's routine behind projection_hook, for the same case
     IDirect3DDevice8 *device_ = nullptr;
     PublishLight publish_ = nullptr;
     EnvironmentHooks hooks_{};

@@ -148,6 +148,10 @@ public:
     // The finished picture kept for the next frame's measure (false: none kept).
     bool keep_finished(ID3D12Resource *picture, D3D12_RESOURCE_STATES &state);
     void forget_finished() { finished_kept_ = false; }
+    // The pictures only some frames use, let go once their use ends (made again when next wanted): the check view's, the
+    // kept world and finished pictures, and the outlines'.
+    void drop_unused(bool view, bool world, bool finished, bool rings);   // each: still wanted
+    bool has_rings() const { return rings_.res != nullptr; }
     void collect(MotionStats &totals, MotionStats &finished);
     size_t measuring() const { return pending_.size(); }
     // A new run: earlier read-backs still in flight are kept for reuse (their copies finish before any later one).

@@ -1423,8 +1423,9 @@ void follow_constants() {
     }
     if (g_found_all.sites[kSpringSite].ok) {
         const uintptr_t imm = g_found_all.sites[kSpringSite].at - 0x4D;
-        const float threshold = fb(word(word(imm)));
-        if (threshold > 0) g_spring_far = threshold;
+        // Another tool may have pointed the game at a value of its own, and freed it since: then the last one stays.
+        float threshold = 0;
+        if (read_guarded(word(imm), &threshold, sizeof threshold) && threshold > 0) g_spring_far = threshold;
     }
 }
 }   // namespace
