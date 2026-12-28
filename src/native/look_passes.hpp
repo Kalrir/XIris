@@ -59,7 +59,7 @@ public:
     // two_pass: a sharp shrink in two passes (its in-between picture kept for one caller only: the flat window copy).
     void window(D3D12_CPU_DESCRIPTOR_HANDLE target, UINT width, UINT height, D3D12_CPU_DESCRIPTOR_HANDLE world,
                 UINT world_width, UINT world_height, const D3D12_CPU_DESCRIPTOR_HANDLE *names, bool sharp,
-                const float *tint = nullptr, float sharpen = 0.f, Grade grade = {},   // sharpen: after DLSS, 0 to 1 (1:1 only)
+                const float *tint = nullptr, float sharpen = 0.f, Grade grade = {},   // sharpen: after DLSS, -1 to 1 (1:1 only)
                 const D3D12_CPU_DESCRIPTOR_HANDLE *layers = nullptr, const MovedNames *moved = nullptr,
                 const Outline *outline = nullptr,
                 const D3D12_CPU_DESCRIPTOR_HANDLE *body = nullptr,   // an Invisible body's layer: laid over, what is under it frosted

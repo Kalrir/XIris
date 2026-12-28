@@ -25,8 +25,7 @@ struct LookOptions {
     // The game's text, icons and title art shrunk smoothly (screen_art.hpp; outside the master switch as vsync): 0 the
     // game's own filter, thinner and harder-edged.
     uint32_t smooth_text = 1;
-    // Contrast-adaptive sharpening of the finished world (after DLSS), before the names and the interface go on: 0 off,
-    // to 1. A pixel is pushed away from its neighbours by less where they are already near black or white.
+    // Finished world before names and UI, from -1 (soft) through 0 (off) to 1 (full CAS).
     float sharpen = 0.f;
     // The player's own Brightness, Contrast, Dark Areas, Color and Warmth of the finished world (graded, look_passes.cpp), under the names and
     // the interface: each -1 to 1, 0 the picture as it is. With Lighting Off too.
@@ -476,7 +475,7 @@ inline constexpr LookSetting kLookSettings[] = {
     look_switch("gameshadows", "gameshadows", "native.legacy_shadows", &LookOptions::game_shadows),
     look_switch("detail", "detail", "native.full_detail", &LookOptions::detail),
     look_switch("aniso", "aniso", "native.aniso", &LookOptions::aniso),
-    look_number("sharpen", "sharpen", "native.sharpen", &LookOptions::sharpen, 0, 1),
+    look_number("sharpen", "sharpen", "native.sharpen", &LookOptions::sharpen, -1, 1),
     look_number("picture_brightness", "picture brightness", "native.picture_brightness", &LookOptions::picture_brightness, -1, 1),
     look_number("picture_contrast", "picture contrast", "native.picture_contrast", &LookOptions::picture_contrast, -1, 1),
     look_number("picture_dark", "picture dark", "native.picture_dark", &LookOptions::picture_dark, -1, 1),

@@ -186,7 +186,6 @@ LookOptions look_start() {
     o.dlss = DlssOff, o.dlss_last = DlssDlaa;   // (DLSS off until the player picks a mode; "dlss toggle" switches DLAA on)
     o.vr_dlss = DlssBalanced;
     o.aniso = 1;
-    o.sharpen = 0.1f;
     o.sun_own = 1;
     o.rock_soft = 0.1f;
     o.sun_size = 0.65f;
@@ -492,9 +491,9 @@ std::string look_describe(const LookOptions &o) {
         snprintf(mist, sizeof mist, ", ground mist %.0f %%", 100 * o.mist);
         s += mist;
     }
-    if (o.sharpen > 0.f) {
+    if (o.sharpen != 0.f) {
         char sharp[48];
-        snprintf(sharp, sizeof sharp, ", sharpened %.0f %%", 100 * o.sharpen);
+        snprintf(sharp, sizeof sharp, o.sharpen < 0 ? ", softened %.0f %%" : ", sharpened %.0f %%", 100 * fabsf(o.sharpen));
         s += sharp;
     }
     if (o.picture_brightness != 0.f || o.picture_contrast != 0.f || o.picture_dark != 0.f || o.picture_color != 0.f || o.picture_warmth != 0.f) {
