@@ -203,8 +203,11 @@ uintptr_t local_player(const PlayerPresence &p, bool in_event, IsPlayer is_playe
 }
 
 // The input update's call of the game's device search (every 91 frames with its gamepad on and none connected), the search,
-// and the byte that says whether the gamepad is on.
-struct PadSearchCall { uintptr_t call, search, enabled; };
+// and the byte that says whether the gamepad is on. Then the byte that says whether Xbox controllers are read through XInput,
+// the pointer to its read (0: its helper file is not loaded), the controller the settings name (a GUID; zeros: any), the
+// input object's pointer, and in that object: the DirectInput device, the bytes "helper file there" and "an Xbox controller
+// is connected", and that one's number.
+struct PadSearchCall { uintptr_t call, search, enabled, xinput, read, chosen, input; uint32_t device, helper, connected, user; };
 const char *discover_pad_search(ClientText text, PadSearchCall &out);
 
 // The game's clock (game_time.cpp). The app object (its pointer at `app_slot`) holds the frame's tick at +0x28 (the 60ths
