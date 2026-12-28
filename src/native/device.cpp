@@ -22,6 +22,7 @@
 #include "vr_cursor.hpp"
 #include "vr_settings.hpp"
 #include "look_settings.hpp"
+#include "moon_light.hpp"
 #include "lamp_labels.hpp"
 #include "helper_start_note.hpp"
 #include "idle_pictures.hpp"
@@ -6238,7 +6239,7 @@ namespace xi12::native
 				c.misc[3] = 1;   // (the last light: gone where no sky is seen, pipeline.cpp)
 				shade_into(o);
 			}
-			if (night_ambient_ < 1.f || night_moon_ < 1.f || sun_tint_[0] != 1.f || sun_tint_[1] != 1.f || sun_tint_[2] != 1.f ||
+			if (night_ambient_ != 1.f || night_moon_ != 1.f || sun_tint_[0] != 1.f || sun_tint_[1] != 1.f || sun_tint_[2] != 1.f ||
 				sky_tint_[0] != 1.f || sky_tint_[1] != 1.f || sky_tint_[2] != 1.f)   // darker nights and the living sky's colours: the ambient and directional (sun, moon) light, not lamps
 			{
 				for (int ch = 0; ch < 3; ++ch) c.global_ambient[ch] *= night_ambient_ * sky_tint_[ch];
@@ -6671,7 +6672,7 @@ namespace xi12::native
 		// TFACTOR, which the game changes from day to day (near black on some days) and fades in after a zone change.
 		void moon_card_note(UINT prims)
 		{
-			if (!look_used_.sky_living || prims != 2 || (vs_ & 0x80000000) || (vs_ & D3DFVF_POSITION_MASK) != D3DFVF_XYZ ||
+			if (!(look_used_.sky_living || look_used_.moon_phase > 0.f) || prims != 2 || (vs_ & 0x80000000) || (vs_ & D3DFVF_POSITION_MASK) != D3DFVF_XYZ ||
 				!(vs_ & D3DFVF_TEXCOUNT_MASK) || !tex_[0] || !rs_[D3DRS_ALPHABLENDENABLE] || rs_[D3DRS_DESTBLEND] != D3DBLEND_ONE ||
 				rs_[D3DRS_ZWRITEENABLE])
 				return;

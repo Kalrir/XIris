@@ -1,6 +1,7 @@
 // The look's live choices (src/native/look_settings.cpp): commands, the master switch, the file channel.
 #include "look_settings.hpp"
 #include "background_look.hpp"
+#include "moon_light.hpp"
 #include "lamp_places.hpp"
 #include "vr/vr_settings.hpp"
 #include "panel/panel_rows.hpp"
@@ -1667,6 +1668,46 @@ int main() {
         CHECK(look_night_share(12 * 60) == 0.f && look_night_share(7 * 60) == 0.f && look_night_share(17 * 60) == 0.f);
         CHECK(look_night_share(20 * 60) == 1.f && look_night_share(0) == 1.f && look_night_share(3 * 60 + 59) == 1.f);
         CHECK(look_night_share(18 * 60 + 30) == 0.5f && look_night_share(5 * 60 + 30) == 0.5f);
+        {   // The moon by the day and phase (moon_light.hpp).
+            // New on day 4 of 84, full on 46, the same either side, and no step where the round starts over.
+            CHECK(moon_lit_share(4) == 0.f && moon_lit_share(46) == 1.f && moon_lit_share(25) == 0.5f && moon_lit_share(67) == 0.5f);
+            CHECK(std::fabs(moon_lit_share(0) - moon_lit_share(84)) < 1e-6f);
+            // By the game's clock: a day is 3456 seconds, the week starts on Firesday; a new day's colour takes a game minute.
+            const MoonLook fire = moon_look(3456 * 8 * 100 + 1000), dark = moon_look(3456 * (8 * 100 + 7) + 1000), turn = moon_look(3456 * 8 * 100);
+            CHECK(fire.colour[0] == 1.f && fire.colour[1] < 0.6f && fire.colour[1] == fire.colour[2]);
+            CHECK(dark.colour[0] < 0.25f && turn.colour[0] < 0.25f);   // (midnight: still the dark day's)
+            for (uint32_t s = 0; s < 3456 * 168; s += 97) {
+                const MoonLook m = moon_look(s);
+                const MoonFactors f = moon_factors(m, 1, 1), none = moon_factors(m, 0, 0), grey = moon_factors(m, 1, 0);
+                CHECK(m.lit >= 0.f && m.lit <= 1.f && f.sky >= 0.8f - 1e-5f && f.sky <= 1.2f);
+                for (int i = 0; i < 3; ++i) CHECK(f.moon[i] > 0.f && f.moon[i] < 2.f && none.moon[i] == 1.f && grey.moon[i] == grey.moon[0]);
+                // The tint keeps the brightness.
+                CHECK(std::fabs(0.2126f * f.moon[0] + 0.7152f * f.moon[1] + 0.0722f * f.moon[2] - grey.moon[0]) < 1e-3f);
+            }
+            MoonLook full, none;
+            none.lit = 0;
+            CHECK(moon_factors(full, 1, 0).moon[0] > 1.15f && moon_factors(none, 1, 0).moon[0] < 0.35f);
+            // A new moon's light is starlight, from the whole sky; a full one's its own.
+            CHECK(moon_factors(full, 1, 0).soft == 0.f && moon_factors(none, 1, 0).soft > 0.7f && moon_factors(none, 0, 1).soft == 0.f);
+            const float violet[3]{0.525f, 0.495f, 0.979f};
+            float pale[3];
+            moon_pale(violet, 1, pale);
+            CHECK(violet[2] * pale[2] < 0.85f && std::fabs(0.2126f * violet[0] * pale[0] + 0.7152f * violet[1] * pale[1] + 0.0722f * violet[2] * pale[2] - 0.5364f) < 1e-3f);
+            moon_pale(violet, 0, pale);
+            CHECK(pale[0] == 1.f && pale[2] == 1.f);
+            // Grey skies: none on a clear day, most of it under plain clouds, all but nothing left in a blizzard.
+            const auto name = [](const char *w) { uint32_t n; std::memcpy(&n, w, 4); return n; };
+            CHECK(weather_dull(name("fine")) == 0.f && weather_dull(name("suny")) == 0.f && weather_dull(name("clod")) >= 0.8f && weather_dull(name("bliz")) > 0.9f);
+            LookOptions m;
+            CHECK(m.sun_overcast == 0.f && m.moon_phase == 0.f && m.moon_tint == 0.f && !m.sun_land);
+            CHECK(look_start().sun_overcast == 1.f && look_start().moon_phase == 1.f && look_start().moon_tint == 1.f && look_start().sun_land == 1);
+            CHECK(look_apply_command(m, "sun overcast 0.5") && look_apply_command(m, "moon phase 0.25") && look_apply_command(m, "moon tint 1") && look_apply_command(m, "sun land on"));
+            CHECK(m.sun_overcast == 0.5f && m.moon_phase == 0.25f && m.moon_tint == 1.f && m.sun_land == 1 && !look_apply_command(m, "moon tint 2"));
+            CHECK(look_apply_command(m, "moon stage on") && look_apply_command(m, "moon day 7") && look_apply_command(m, "moon lit 0") && m.moon_day == 7 && !look_apply_command(m, "moon day 8"));
+            LookOptions off = m;
+            off.sun_own = 0;   // the game's own light: none of it
+            CHECK(look_effective(off).sun_overcast == 0.f && look_effective(off).moon_phase == 0.f && look_effective(off).moon_tint == 0.f && !look_effective(off).sun_land);
+        }
         {   // The living sky against the game's own sky (the game's sky data, December 14, 2026).
             // A level floor under one colour takes that colour; a dark zenith pulls the mean below the horizon's.
             const float heights[3]{0.f, 0.5f, 1.f};

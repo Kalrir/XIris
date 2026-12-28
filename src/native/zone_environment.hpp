@@ -71,6 +71,13 @@ public:
 
     // The zone's light through the day (zone_light_day): false where it cannot be read (not found, between zones).
     bool zone_day(ZoneLightDay &out) const { return sets_.day && sets_.zone && active_ == this && zone_light_day(*reinterpret_cast<const uint32_t *>(sets_.zone), out); }
+    // The weathers in use (zone_weather): false where they cannot be read.
+    bool weather(uint32_t &from, uint32_t &to, float &weight) const { return sets_.day && sets_.zone && active_ == this && zone_weather(*reinterpret_cast<const uint32_t *>(sets_.zone), from, to, weight); }
+    // The game's clock in seconds (server time), which its calendar and the moon go by; 0 where it was not found.
+    uint32_t world_seconds() const;
+    // A held moon, for staging and tests: the day of the week (0 to 7) and the phase's step (0 to 11) its picture is drawn
+    // by; -1 each: the game's own. The game's calendar is untouched. Patched when first wanted. False: it cannot be held.
+    bool set_staged_moon(int weekday, int phase);
     const ZoneLight *light() const { return fresh_ ? &light_ : nullptr; }
     const PlayerPresence &players() const { return player_; }
     // Your character's entity (0: none) and its index (local_player): the light's centre, Invisible, smooth motion's
@@ -88,6 +95,8 @@ private:
     static void __fastcall celestial_hook(uintptr_t self, void *, int clock);
     static void __fastcall clock_reader_hook(uintptr_t self, void *, int *out);
     static void producer_hook();
+    static int weekday_hook();
+    static int phase_hook();
 
     uint32_t celestial_relative() const;   // our hook as the arc call's rel32
     bool install_arc();                    // the arc call through ours (smoothing and staging both need it)
@@ -106,6 +115,7 @@ private:
     const char *sets_reason_ = "the zone environment did not start";
     uint32_t sun_way_ = 0;   // the zone object's sun way (discover_sun_way); 0: not found
     int staged_want_ = -1, staged_ = -1;
+    int staged_weekday_ = -1, staged_phase_ = -1;
     CelestialFrame celestial_frame_{}, window_{}, recent_{};
     unsigned window_frames_ = 0;
     uint64_t celestial_calls_ = 0, celestial_smoothed_ = 0, celestial_passed_ = 0;

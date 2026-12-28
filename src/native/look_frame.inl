@@ -9,6 +9,7 @@ const char *look_off_reason_=nullptr;           // why the choices are not in us
 const char *look_unavailable_=nullptr;          // why the cut could not be installed
 std::string look_state_;                        // what took effect, as key=value lines (the options window's)
 uint64_t look_live_since_=0;                    // the frame a live control last changed (logged once it settles)
+int moon_held_[2]{-1,-1};                       // the held moon as last asked for: its day and phase step
 LONGLONG sun_run_last_=0;                       // the sped-up day: its last frame (QueryPerformanceCounter; 0: not running) ...
 double sun_run_ticks_=0;                        // ... and how far it has come from the held hour, in the arc's ticks
 float sun_run_dt_=0;                            // ... and its last frame's seconds (0: not running; look_shape_sun's swing)
@@ -598,6 +599,10 @@ void look_frame_end() {
                                             : "native: look: sun and moon held at %02d:%02d from frame %llu",staged/216000,staged/3600%60,
                                static_cast<unsigned long long>(r_.frame));
         }
+        // the held moon: its picture by the day and the phase's step (the twelve the game has, 7 days each; the 84th days' new on 4)
+        const int moon_day=want.moon_stage ? int(want.moon_day) : -1;
+        const int moon_step=want.moon_stage ? int((4.f+42.f*want.moon_lit)/7.f) : -1;
+        if (moon_day!=moon_held_[0] || moon_step!=moon_held_[1]) { moon_held_[0]=moon_day; moon_held_[1]=moon_step; environment_.set_staged_moon(moon_day,moon_step); }
         bool smooth_on=false;
         if (environment_.take_continuous_switch(smooth_on))
             log("native: look: sun smooth %s in use from frame %llu (the start of a game minute)",smooth_on ? "on" : "off",

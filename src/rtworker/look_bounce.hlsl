@@ -104,6 +104,7 @@ cbuffer job : register(b0) {
     float4 water_sun;        // what the water mirrors (Water (Trial)): toward the sun as the game has it (world, unit),
     float4 water_glow;       // the colour of the game's glow round it (black: none this frame), and the fog over what is
     float4 water_fog;        // mirrored: where it starts, ends and is whole (z 0: none), its colour (bits, 0x00RRGGBB)
+    float4 land;             // x, y: the way toward the real sun or moon while land can hide it (land_way); 0: not asked
 };
 #define LOOK_VIEW
 #include "look_common.hlsli"   // (view_w, point_at, card_shown, unoct, hash, effects; PICTURE_RAYS: the pose the picture shows)
@@ -241,6 +242,12 @@ bool shaded(float3 from, float3 way, float reach = 4000, uint mask = METER_RAYS,
             q.CommitNonOpaqueTriangleHit();
     return q.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
 }
+// The share of the sun's or moon's light at `p` that land leaves it (1: the real one is in the open, or not asked).
+float land_leaves(float3 p) {
+    const float2 real = land.xy;
+    float distance;
+    return any(real) && land_hides(scene, p, land_way(real), distance) ? 1 - land_share(real) : 1;
+}
 // The same for a face turned from the light that still carries a share (rounded rock's softened cut), as the sun pass's
 // beyond(): `from` is on the face's far side, inside its own rock, and the backs of solid faces met are passed (up to
 // four: the rock's own way out), so only what stands in the open between the rock and the light blocks it.
@@ -327,7 +334,7 @@ float3 spot_light(float3 at, float3 facing, float3 colour, float t, uint2 fill) 
     float3 light = 0, given = 0;
     const float toward = dot(facing, sun.xyz);
     if (sun.w > 0.5 && toward > 0 && !shaded(at + facing * (0.02 + 0.002 * t), sun.xyz))
-        light = sun_colour.rgb * toward;
+        light = sun_colour.rgb * (toward * land_leaves(at));
     // (not in the job that lights every meter anew: nothing sound to read yet)
     if (!(rows.w & 1) && (sun_colour.w > 0 || (tune.y > 0 && any(fill)))) {
         float open;
@@ -715,6 +722,12 @@ float3 truth_lamps_picked(LampWalk walk, uint picks, float3 p, float3 n, float3 
     }
     return sum / (picks * max(1, max(all.r, max(all.g, all.b)) / 1.5));
 }
+// land_leaves toward a random point of a wide light, so the edge of far land's shadow is soft.
+float land_leaves_soft(float3 p, inout uint rng) {
+    const float2 real = land.xy;
+    float distance;
+    return any(real) && land_hides(scene, p, truth_cone(land_way(real), kLandWide * asfloat(true_job.y), rng), distance) ? 1 - land_share(real) : 1;
+}
 // The direct light on point `p`: the sun or moon from a random point of it (not on the picture's own pixel, `every`:
 // truth_pixel takes the renderer's own share of it there), and the lamps and torches: on the picture's
 // own pixel (`every`) each one within reach, together at most 1.5 of their brightest colour (the lamp pass's rule), or
@@ -728,7 +741,7 @@ float3 truth_direct(float3 p, float3 n, float3 face, float lift, bool along, flo
         const float3 l = truth_cone(sun.xyz, asfloat(true_job.y), rng);
         const float toward = dot(n, l);
         if (toward > 0 && (along || dot(face, l) > 0) && !truth_blocked(p + truth_off(face, l, along) * lift, l, 4000, body_gap, rng))
-            light = sun_colour.rgb * toward;
+            light = sun_colour.rgb * (toward * land_leaves_soft(p, rng));
     }
     const LampWalk walk = lamp_walk(p);
     float3 lamps = 0;
@@ -1183,7 +1196,7 @@ float3 truth_sunlit(uint2 px, Look s, float pixel, inout uint rng) {
         const float reach = traced_more.x, far = reach > 0 ? saturate((view_w(s.d) - 0.85 * reach) / (0.15 * reach)) : 0;
         if ((far > 0 && truth_random(rng) < far) ||
             !truth_blocked(s.p + (turned ? -s.face : truth_off(s.face, l, s.marked)) * s.lift, l, 4000, s.marked ? 0.25 : 0, rng, turned))
-            sunlit = term;
+            sunlit = term * lerp(land_leaves_soft(s.p, rng), 1, far);
     }
     truth_card = 0;
     shadow_footprint = 0.25;

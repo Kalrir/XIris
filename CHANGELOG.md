@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **Moonlight follows the moon.** Nights are bright around the full moon and dark around the new moon, and moonlight takes a
+  faint tint of the moon's color that day. **Moon Phase Lighting** and **Moon Color** are under Night & Dark Places.
+- **Gray skies look gray.** Under clouds, rain, snow and fog, light comes from the whole sky and shadows fade, day and night.
+  **Overcast Light** sets how much.
+- **Hills block the low sun and moon.** Once the sun or moon sinks behind a hill, a cliff or a tall building, its light is
+  gone there too. Shadows of characters, trees and houses stay short. Ray Tracing and Path Tracing.
+- **Set Moon**, on the Diagnostics page, shows any day's moon at any phase.
 - **Ray-Traced Lamps is now called Lamps**, as it already was under Path Tracing.
 - **Light Unlit Lanterns**, under Lamps, turns off the lanterns the game itself leaves dark. It is on at first,
   and a zone can have its own setting.

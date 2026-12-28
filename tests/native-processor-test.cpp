@@ -236,6 +236,7 @@ int main(int argc,char **argv) {
  }
  {   // The game's clock: the two tick functions 0x30 apart, both and movement on the app object the divisor setter names, the
      // frame timing among the game's own code; a tick function already taken (another tool's jump in its padding) is left alone
+  MoonHooks moon;CHECK(!discover_moon(text,moon) && moon.weekday && moon.phase);   // the held moon of Diagnostics
   GameClockSites clock{};CHECK(!discover_game_clock(text,clock));
   CHECK(clock.tick[1]==clock.tick[0]+0x30 && clock.app_slot>=text.data_start && clock.app_slot<text.data_start+text.data_size);
   CHECK(text.contains(clock.move,5) && text.contains(clock.timing) && *reinterpret_cast<const uint8_t *>(clock.move)==0xA1);

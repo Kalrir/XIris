@@ -595,6 +595,34 @@ ZoneLightKind zone_light_kind(uintptr_t object, uint32_t number) {
     return k;
 }
 
+bool zone_weather(uintptr_t object, uint32_t &from, uint32_t &to, float &weight) {
+    uint32_t blender = 0, outgoing = 0, folder = 0;
+    if (!object || !read_guarded(object + 0x10, &blender, 4) || !blender || !read_guarded(blender + 0x0c, &folder, 4) || !folder ||
+        !read_guarded(folder + 0x20, &to, 4))
+        return false;
+    from = to, weight = 1;
+    if (read_guarded(blender + 0x08, &outgoing, 4) && outgoing && read_guarded(outgoing + 0x0c, &folder, 4) && folder && read_guarded(folder + 0x20, &from, 4))
+        read_guarded(blender + 0x1c, &weight, 4);
+    if (!(weight >= 0.f && weight <= 1.f)) weight = 1;
+    return true;
+}
+
+const char *discover_moon(ClientText text, MoonHooks &out) {
+    out = {};
+    // Both: the camera's cutscene flag and a byte, else the server's time through the calendar (a week of 0x6C00 seconds; the
+    // phase's twelve steps).
+    const auto weekday = text.find("51 A1 ?? ?? ?? ?? 8A 48 09 84 C9 74 19 A0 ?? ?? ?? ?? 84 C0 75 10 E8 ?? ?? ?? ?? 50 E8 ?? ?? ?? ?? 83 C4 04 59 C3");
+    const auto week = text.branch(weekday + 28);
+    if (!weekday || !week || !text.matches(week + 6, "B9 00 6C 00 00"))
+        return "the effects' day of the week";
+    const auto phase = text.find("A1 ?? ?? ?? ?? 83 EC 08 8A 48 09 84 C9 74 1B A0 ?? ?? ?? ?? 84 C0 75 12 E8 ?? ?? ?? ?? 50 E8 ?? ?? ?? ?? 83 C4 04 83 C4 08 C3");
+    const auto steps = text.branch(phase + 30);
+    if (!phase || !steps || !text.matches(steps + 0x1d, "B9 0C 00 00 00"))
+        return "the effects' moon phase";
+    out = {weekday, phase};
+    return nullptr;
+}
+
 bool zone_light_day(uintptr_t object, ZoneLightDay &out) {
     out = {};
     uint32_t record = 0, blender = 0, folder = 0;

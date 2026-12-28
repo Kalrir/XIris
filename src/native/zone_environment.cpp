@@ -17,6 +17,8 @@ game::Detour reader_detour;
 // The effects' share of the day and the clock producer's detour, the same way: the lamps' clock tracks.
 uintptr_t effect_day = 0;
 game::Detour producer_detour;
+// The effects' two questions about the moon, the same way (set_staged_moon).
+game::Detour weekday_detour, phase_detour;
 }
 
 bool ZoneEnvironment::init(IDirect3DDevice8 &device, PublishLight publish, WorldCasterLayout &casters,
@@ -202,6 +204,9 @@ void ZoneEnvironment::shutdown() {
     celestial_want_ = celestial_on_ = celestial_switched_ = false;
     game::remove(reader_detour);   // (left as a pass-through when another tool hooked on top)
     game::remove(producer_detour);
+    game::remove(weekday_detour);
+    game::remove(phase_detour);
+    staged_weekday_ = staged_phase_ = -1;
     staged_want_ = staged_ = -1;
     const uint32_t original = uint32_t(hooks_.set_transform - hooks_.projection_call - 5);
     game::write_code(hooks_.projection_call + 1, &original, sizeof original);
@@ -285,6 +290,41 @@ void ZoneEnvironment::producer_hook() {
     const auto zone = *reinterpret_cast<const uintptr_t *>(reader.zone);
     if (zone && *reinterpret_cast<const int32_t *>(zone + reader.fixed) < 0)
         *reinterpret_cast<float *>(effect_day) = float(env->staged_) * (1.f / 5184000.f);
+}
+
+uint32_t ZoneEnvironment::world_seconds() const {
+    if (celestial_reason_ || active_ != this) return 0;
+    const auto timer = *reinterpret_cast<const uintptr_t *>(celestial_.timer);
+    return timer ? *reinterpret_cast<const uint32_t *>(timer + celestial_.seconds) + *reinterpret_cast<const uint32_t *>(celestial_.server_offset) : 0;
+}
+
+bool ZoneEnvironment::set_staged_moon(int weekday, int phase) {
+    staged_weekday_ = staged_phase_ = -1;
+    if (weekday < 0 && phase < 0) return true;
+    if (active_ != this) return false;
+    if (!weekday_detour.installed || !phase_detour.installed) {
+        static bool refused = false;
+        if (refused) return false;
+        MoonHooks found;
+        const char *why = discover_moon(ClientText::loaded(reinterpret_cast<uintptr_t>(GetModuleHandleW(L"FFXiMain.dll"))), found);
+        if (!why && !(game::install(weekday_detour, found.weekday, reinterpret_cast<void *>(&weekday_hook), 6) &&
+                      game::install(phase_detour, found.phase, reinterpret_cast<void *>(&phase_hook), 5)))
+            why = "they could not be patched";
+        log("native: held moon: %s", why ? why : "the moon's picture goes by the held day and phase; the game's calendar is untouched");
+        if (why) { refused = true; return false; }
+    }
+    staged_weekday_ = weekday, staged_phase_ = phase;
+    return true;
+}
+
+int ZoneEnvironment::weekday_hook() {
+    const int game = reinterpret_cast<int (*)()>(weekday_detour.trampoline)();
+    return active_ && active_->staged_weekday_ >= 0 ? active_->staged_weekday_ : game;
+}
+
+int ZoneEnvironment::phase_hook() {
+    const int game = reinterpret_cast<int (*)()>(phase_detour.trampoline)();
+    return active_ && active_->staged_phase_ >= 0 ? active_->staged_phase_ : game;
 }
 
 HRESULT __fastcall ZoneEnvironment::projection_hook(uintptr_t wrapper, void *, DWORD state, const D3DMATRIX *matrix) {
