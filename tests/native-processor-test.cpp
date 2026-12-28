@@ -203,6 +203,7 @@ int main(int argc,char **argv) {
  {   // The gamepad search: found, its call leads into the game, the search is a routine of its own; a call someone else redirected is left alone
   PadSearchCall pad{};CHECK(!discover_pad_search(text,pad));
   CHECK(text.contains(pad.search) && pad.search!=pad.call && text.branch(pad.call)==pad.search && pad.enabled>=text.data_start && pad.enabled<text.data_start+text.data_size);
+  CHECK(pad.xinput==pad.enabled+4 && pad.device==0x90 && pad.helper==0xc9a && pad.connected==0xc99 && pad.user==0xc9c);
   DWORD was;CHECK(VirtualProtect(reinterpret_cast<void *>(pad.call+1),4,PAGE_READWRITE,&was));
   auto &relative=*reinterpret_cast<uint32_t *>(pad.call+1);const auto own=relative;relative=0x70000000u-uint32_t(pad.call);
   PadSearchCall taken{};CHECK(discover_pad_search(text,taken) && !taken.call);

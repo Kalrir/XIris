@@ -399,8 +399,29 @@ const char *discover_pad_search(ClientText text, PadSearchCall &out) {
     const auto none = text.find("A0 ?? ?? ?? ?? 84 C0 74 ?? 8B 8B ?? ?? 00 00 41 8B C1 89 8B ?? ?? 00 00 83 F8 5A 7E ?? 8B CB C7 83 ?? ?? 00 00 00 00 00 00 E8");
     if (!none) return "its place in the input update";
     const auto counter = [&](size_t at) { uint32_t offset; std::memcpy(&offset, reinterpret_cast<const void *>(none + at), sizeof offset); return offset; };
-    const PadSearchCall found{none + 41, text.branch(none + 41), text.data_operand(none + 1, 1)};
+    PadSearchCall found{none + 41, text.branch(none + 41), text.data_operand(none + 1, 1)};
     if (!found.search || !found.enabled || counter(11) != counter(20) || counter(11) != counter(33)) return "its operands";
+    const auto offset = [](uintptr_t at) { uint32_t value; std::memcpy(&value, reinterpret_cast<const void *>(at), sizeof value); return value; };
+    if (!text.matches(found.search, "A0 ?? ?? ?? ?? 83 EC 7C 53 33 DB 55 56 3A C3 57 8B F1 74 1A E8 ?? ?? ?? ?? 3A C3 88 86 ?? ?? 00 00 0F 84 ?? ?? ?? ?? 8B CE E8 ?? ?? ?? ?? 89 1D ?? ?? ?? ?? 89 9E ?? ?? 00 00"))
+        return "the search's start";
+    found.xinput = text.data_operand(found.search + 1, 1);
+    found.helper = offset(found.search + 29);
+    found.device = offset(found.search + 54);
+    // The search's look at each controller: the one named, the input object, and the Xbox controller's number set to 0.
+    const auto each = text.find("53 55 56 57 B9 04 00 00 00 BF ?? ?? ?? ?? BE ?? ?? ?? ?? 33 C0 F3 A7 8B 74 24 14 75 ?? 8B 0D ?? ?? ?? ?? 89 81 ?? ?? 00 00");
+    if (!each) return "its look at a controller";
+    found.chosen = text.data_operand(each + 15, 16);
+    found.input = text.data_operand(each + 31);
+    found.user = offset(each + 37);
+    // The input update's test for an Xbox controller, which leads to the place above without one.
+    const auto test = text.find("8A 83 ?? ?? 00 00 84 C0 0F 84 ?? ?? ?? ?? 8B 0D ?? ?? ?? ?? 8A 41 1C 8A 0D");
+    if (!test || test + 14 + offset(test + 10) != none) return "its test for an Xbox controller";
+    found.connected = offset(test + 2);
+    const auto load = text.find("A0 ?? ?? ?? ?? 84 C0 74 53 81 C1 ?? ?? 00 00 51 FF 15 ?? ?? ?? ?? 85 C0 A3 ?? ?? ?? ?? 74 3D 56 8B 35 ?? ?? ?? ?? 68 ?? ?? ?? ?? 50 FF D6 A3");
+    if (!load || text.data_operand(load + 1, 1) != found.xinput) return "its load of the XInput helper";
+    found.read = text.data_operand(load + 47);
+    if (!found.xinput || !found.read || !found.chosen || !found.input || found.device > 0x4000 || found.helper > 0x4000 || found.connected > 0x4000 || found.user > 0x4000)
+        return "its places";
     out = found;
     return nullptr;
 }

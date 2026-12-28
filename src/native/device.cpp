@@ -526,7 +526,7 @@ namespace xi12::native
 			vr_ui_enabled_ = stereo_.producer.configured() && cfg_int("native.vr_ui", 1);
 			if (vr_ui_enabled_) ui_windows_.init(this, [](void *p) { static_cast<Device *>(p)->flush_ui(); });
 			if (stereo_.producer.configured() && cfg_int("native.vr_pad", 1)) vr_pad_.init();
-			pad_search_.init();
+			pad_search_.init(r_.hwnd);
 			if (const auto missing = install_zone_gap_guard(ClientText::loaded(uintptr_t(GetModuleHandleW(L"FFXiMain.dll")))))
 				log("native: zone change guard left out (the game's model schedule lookup: %s)", missing);
 			else log("native: zone change guard on: a model made before the zone's resources skips its schedule");
