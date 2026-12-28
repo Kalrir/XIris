@@ -56,16 +56,30 @@ bool scenery_visible(const CasterBounds &b, const DirectX::XMFLOAT4X4 &m) {
     const auto ok = finite_bits;
     if (!ok(b.min.x) || !ok(b.min.y) || !ok(b.min.z) || !ok(b.max.x) || !ok(b.max.y) || !ok(b.max.z) ||
         b.min.x > b.max.x || b.min.y > b.max.y || b.min.z > b.max.z) return false;
-    unsigned outside = 63;
-    const auto matrix = DirectX::XMLoadFloat4x4(&m);
-    for (unsigned i = 0; i < 8; ++i) {
-        DirectX::XMFLOAT4 p;
-        const auto corner = DirectX::XMVectorSet(i&1 ? b.max.x : b.min.x, i&2 ? b.max.y : b.min.y, i&4 ? b.max.z : b.min.z, 1);
-        DirectX::XMStoreFloat4(&p, DirectX::XMVector4Transform(corner, matrix));
-        if (!ok(p.x) || !ok(p.y) || !ok(p.z) || !ok(p.w)) return false;
-        const unsigned mask = unsigned(p.x < -p.w) | (unsigned(p.x > p.w)<<1) | (unsigned(p.y < -p.w)<<2) |
-            (unsigned(p.y > p.w)<<3) | (unsigned(p.z < 0)<<4) | (unsigned(p.z > p.w)<<5);
-        outside &= mask;
+    // Four corners at a time, one Z face per pass. Reuse the X and Y coordinates
+    // between faces, keeping XMVector4Transform's W, Z, Y, X addition order.
+    // Reject only if both faces are wholly outside the same clip plane.
+    using namespace DirectX;
+    const auto xs=XMVectorSet(b.min.x,b.max.x,b.min.x,b.max.x);
+    const auto ys=XMVectorSet(b.min.y,b.min.y,b.max.y,b.max.y);
+    const auto limit=XMVectorReplicate(FLT_MAX);
+    unsigned outside=63;
+    for(float z : {b.min.z,b.max.z}) {
+        const auto component=[&](float mx,float my,float mz,float offset) {
+            const auto base=XMVectorMultiplyAdd(XMVectorReplicate(z),XMVectorReplicate(mz),XMVectorReplicate(offset));
+            const auto row=XMVectorMultiplyAdd(ys,XMVectorReplicate(my),base);
+            return XMVectorMultiplyAdd(xs,XMVectorReplicate(mx),row);
+        };
+        const auto x=component(m._11,m._21,m._31,m._41);
+        const auto y=component(m._12,m._22,m._32,m._42);
+        const auto depth=component(m._13,m._23,m._33,m._43);
+        const auto w=component(m._14,m._24,m._34,m._44);
+        if(!XMVector4InBounds(x,limit) || !XMVector4InBounds(y,limit) ||
+           !XMVector4InBounds(depth,limit) || !XMVector4InBounds(w,limit)) return false;
+        const auto low=XMVectorNegate(w);
+        outside &= unsigned(XMVector4Less(x,low)) | (unsigned(XMVector4Greater(x,w))<<1) |
+            (unsigned(XMVector4Less(y,low))<<2) | (unsigned(XMVector4Greater(y,w))<<3) |
+            (unsigned(XMVector4Less(depth,XMVectorZero()))<<4) | (unsigned(XMVector4Greater(depth,w))<<5);
     }
     return !outside;
 }
