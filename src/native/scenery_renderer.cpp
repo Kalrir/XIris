@@ -1086,9 +1086,12 @@ bool SceneryRenderer::render(const SceneRegistry &scene,const SceneryTarget &tar
     D3D12_GPU_DESCRIPTOR_HANDLE bound_table{};
     int bound_sampler=-1;
     const auto list=r_->epoch;
+    const SceneObject *bound_object=nullptr;
+    const ScenerySurface *bound_surface=nullptr;
+    bool bound_glass=false;
+    Constants c;
     for(const auto &draw:opaque) {
         const auto &o=*draw.object; const auto &s=draw.asset->surfaces[draw.surface]; const auto &b=*draw.buffer;
-        const auto world=XMLoadFloat4x4(&o.world); XMVECTOR determinant; const auto inverse=XMMatrixInverse(&determinant,world);
         const bool rigid=o.family==SceneFamily::Transport;
         // The transport drawer sets the opaque bias once for all its parts (discover_rigid_model).
         const auto bias=*reinterpret_cast<const DWORD *>(scene.scenery_layout.bias[!rigid && s.blend?1:0]) & 31;
@@ -1109,7 +1112,6 @@ bool SceneryRenderer::render(const SceneRegistry &scene,const SceneryTarget &tar
         D3D12_CPU_DESCRIPTOR_HANDLE map_views[2];
         const bool mapped=maps && mappable(o,s) && materials_.prepare(*r_,static_cast<Texture8 *>(s.texture.Get())->img,map_views,false,s.texture_identity);
         if(mapped) { textures[2]=map_views[0]; textures[3]=map_views[1]; }
-        Constants c{}; XMStoreFloat4x4(&c.clip,world*XMLoadFloat4x4(&vp)); XMStoreFloat4x4(&c.normal,XMMatrixTranspose(inverse));
         // (the check: 1 green, maps; 2 red, the pack has none for this texture; 0 not looked up)
         const float check=!material_check_ || !maps || !mappable(o,s) ? 0.f : mapped ? 1.f :
                           static_cast<Texture8 *>(s.texture.Get())->img.material_state==1 ? 2.f : 0.f;
@@ -1125,203 +1127,227 @@ bool SceneryRenderer::render(const SceneRegistry &scene,const SceneryTarget &tar
             tile=material_grid_tile(static_cast<Texture8 *>(s.texture.Get())->img);
         if(cut && !material_grid_has_metal(tile)) tile=0;
         if(tile) textures[3]=r_->srv_cpu.at(material_grids_.srv);
-        c.maps={mapped ? (materials_.roughness() ? material_strength_ : -material_strength_) : 0.f,material_check_ && labels && !pack && !cut ? 3.f+s.label.kind : check,
+        const XMFLOAT4 surface_maps={mapped ? (materials_.roughness() ? material_strength_ : -material_strength_) : 0.f,material_check_ && labels && !pack && !cut ? 3.f+s.label.kind : check,
                 labels ? float(s.label.roughness+256u*s.label.kind) : 0.f,float(o.alpha_mode==2 ? -tile : tile)};
         if(!o.area_input || !o.area_input->ready) {complete=false;continue;}
-        const auto &environment=*o.area_input;
-        XMStoreFloat4x4(&c.view,world*XMLoadFloat4x4(&view));
-        const auto &primary=s.bump?environment.shader_directional:environment.directional[0];
-        c.direction={primary.Direction.x,primary.Direction.y,primary.Direction.z,0};
-        c.diffuse={primary.Diffuse.r,primary.Diffuse.g,primary.Diffuse.b,0};
-        if(s.bump) { XMStoreFloat4(&c.direction,XMVector3TransformNormal(-XMLoadFloat4(&c.direction),inverse)); c.ambient=environment.shader_ambient; }
-        else {
-            XMStoreFloat4x4(&c.normal,XMMatrixTranspose(XMMatrixInverse(nullptr,world*XMLoadFloat4x4(&view))));
-            XMStoreFloat4(&c.direction,XMVector3Normalize(XMVector3TransformNormal(XMLoadFloat4(&c.direction),XMLoadFloat4x4(&view))));
-            c.ambient=unpack_color(environment.ambient); if(environment.light_count>1) {
-            const auto &second=environment.directional[1]; c.direction2={second.Direction.x,second.Direction.y,second.Direction.z,0};
-            XMStoreFloat4(&c.direction2,XMVector3Normalize(XMVector3TransformNormal(XMLoadFloat4(&c.direction2),XMLoadFloat4x4(&view))));
-            c.diffuse2={second.Diffuse.r,second.Diffuse.g,second.Diffuse.b,0};
-        }}
-        fog_colour_=environment.fog_color;
-        // Path tracing's fog: this piece's fog colour among the frame's first three (0: fog off, or a fourth colour).
-        if(fog_frame_!=r_->frame) { fog_frame_=r_->frame; fog_count_=0; memset(widest_fog_,0,sizeof widest_fog_); }
-        unsigned fog_index=0;
-        if(fog_enabled_) {
-            const DWORD rgb=environment.fog_color&0xFFFFFF;
-            for(unsigned i=0;i<fog_count_ && !fog_index;++i) if(fog_table_[i]==rgb) fog_index=i+1;
-            if(!fog_index && fog_count_<3) { fog_table_[fog_count_]=rgb; fog_index=++fog_count_; }
-        }
-        c.fog_color=unpack_color(environment.fog_color); fog_end_=environment.fog_end; fog_seen_ok_=fog_enabled_;
-        float fog_start=environment.fog_start,fog_end=environment.fog_end;
-        if(!scene.far_fog && fog_end>0 && scene.far_distance>fog_end) {   // (Distant Fog off: the whole fog stretched to Draw Distance)
-            const float k=scene.far_distance/fog_end; fog_start*=k; fog_end*=k;
-        }
-        c.fog_params={fog_start,fog_end,fog_enabled_?(std::max)(fog_end,scene.far_distance):0.f,o.normalize_normals?1.f:0.f};
-        if(c.fog_params.z>widest_fog_[2]) {
-            widest_fog_[0]=c.fog_params.x; widest_fog_[1]=c.fog_params.y; widest_fog_[2]=c.fog_params.z;
-            const DWORD rgb=environment.fog_color&0xFFFFFF; memcpy(&widest_fog_[3],&rgb,4);
-        }
-        const bool eye=target.view_id==1 || target.view_id==2 || independent_view_;
-        const auto &lights=eye?o.eye_local_lights:o.local_lights;
-        // (The game's own light off, or made ours: none of its lights. And lamps and torches as our own lights: none of
-        // the game's on a piece that writes the lamp surface; the helper lights it.)
-        // The frame's lamps only (sun_lamp_points): another light of the piece's (a lamp beyond the nearest sent, a
-        // ship's or a piece of furniture's own lamp) stays the game's. A cut-out leaves them out with `sun_lamps_marked_`.
-        const bool own_lamps=sun_lamps_ && !s.blend && (o.alpha_mode!=1 || sun_lamps_marked_);   // (an eye too, in VR's look)
-        auto light_count=game_light_off_ ? 0u : eye?o.eye_local_light_count:o.local_light_count;
-        std::array<D3DLIGHT8,4> kept;
-        auto fade=o.eye_local_fade;   // (each kept light's own fade moves down with it)
-        if(own_lamps && light_count) {
-            unsigned n=0;
-            for(unsigned i=0;i<light_count;++i) {
-                const bool ours_now=lights[i].Type==D3DLIGHT_POINT && lamp_points_ &&
-                    lamp_points_->contains(lights[i].Position.x,lights[i].Position.y,lights[i].Position.z);
-                if(!ours_now) { fade[n]=fade[i]; kept[n++]=lights[i]; }
+        // Consecutive surfaces of a placement share the transforms and lighting.
+        // Check the surface inputs to those calculations here. Materials can vary independently.
+        const bool glass=lamp_glass_marks(scene.lamp_glass(o,*draw.asset),draw.surface);
+        const bool fresh=bound_object!=&o || bound_surface->bump!=s.bump || bound_surface->blend!=s.blend ||
+           bool(bound_surface->texture)!=bool(s.texture) || bound_surface->sea!=s.sea ||
+           bound_surface->water_picture!=s.water_picture || bound_glass!=glass;
+        if(fresh) {
+            bound_object=&o;
+            const auto world=XMLoadFloat4x4(&o.world); XMVECTOR determinant; const auto inverse=XMMatrixInverse(&determinant,world);
+            c={}; XMStoreFloat4x4(&c.clip,world*XMLoadFloat4x4(&vp)); XMStoreFloat4x4(&c.normal,XMMatrixTranspose(inverse));
+            const auto &environment=*o.area_input;
+            XMStoreFloat4x4(&c.view,world*XMLoadFloat4x4(&view));
+            const auto &primary=s.bump?environment.shader_directional:environment.directional[0];
+            c.direction={primary.Direction.x,primary.Direction.y,primary.Direction.z,0};
+            c.diffuse={primary.Diffuse.r,primary.Diffuse.g,primary.Diffuse.b,0};
+            if(s.bump) { XMStoreFloat4(&c.direction,XMVector3TransformNormal(-XMLoadFloat4(&c.direction),inverse)); c.ambient=environment.shader_ambient; }
+            else {
+                XMStoreFloat4x4(&c.normal,XMMatrixTranspose(XMMatrixInverse(nullptr,world*XMLoadFloat4x4(&view))));
+                XMStoreFloat4(&c.direction,XMVector3Normalize(XMVector3TransformNormal(XMLoadFloat4(&c.direction),XMLoadFloat4x4(&view))));
+                c.ambient=unpack_color(environment.ambient); if(environment.light_count>1) {
+                const auto &second=environment.directional[1]; c.direction2={second.Direction.x,second.Direction.y,second.Direction.z,0};
+                XMStoreFloat4(&c.direction2,XMVector3Normalize(XMVector3TransformNormal(XMLoadFloat4(&c.direction2),XMLoadFloat4x4(&view))));
+                c.diffuse2={second.Diffuse.r,second.Diffuse.g,second.Diffuse.b,0};
+            }}
+            fog_colour_=environment.fog_color;
+            // Path tracing's fog: this piece's fog colour among the frame's first three (0: fog off, or a fourth colour).
+            if(fog_frame_!=r_->frame) { fog_frame_=r_->frame; fog_count_=0; memset(widest_fog_,0,sizeof widest_fog_); }
+            unsigned fog_index=0;
+            if(fog_enabled_) {
+                const DWORD rgb=environment.fog_color&0xFFFFFF;
+                for(unsigned i=0;i<fog_count_ && !fog_index;++i) if(fog_table_[i]==rgb) fog_index=i+1;
+                if(!fog_index && fog_count_<3) { fog_table_[fog_count_]=rgb; fog_index=++fog_count_; }
             }
-            if(o.alpha_mode==1 && n<light_count) {   // a tree or a fence in our own lamp light (take_cut_lamps)
-                ++cut_lamp_draws_;
-                const DirectX::XMFLOAT3 &nearest_lamp=lamp_points_->first();
-                const float dx=o.origin.x-nearest_lamp.x,dy=o.origin.y-nearest_lamp.y,dz=o.origin.z-nearest_lamp.z,d=dx*dx+dy*dy+dz*dz;
-                if(d<cut_lamp_nearest_) { cut_lamp_nearest_=d; cut_lamp_at_=o.origin; }
+            c.fog_color=unpack_color(environment.fog_color); fog_end_=environment.fog_end; fog_seen_ok_=fog_enabled_;
+            float fog_start=environment.fog_start,fog_end=environment.fog_end;
+            if(!scene.far_fog && fog_end>0 && scene.far_distance>fog_end) {   // (Distant Fog off: the whole fog stretched to Draw Distance)
+                const float k=scene.far_distance/fog_end; fog_start*=k; fog_end*=k;
             }
-            light_count=n;
-        }
-        c.material={s.bump?1.f:0.f,o.alpha_mode==1?1.f:0.f,s.texture?1.f:0.f,float(light_count)};
-        XMVECTOR eye_position{};
-        if(eye) eye_position=XMMatrixInverse(nullptr,XMLoadFloat4x4(&view)).r[3];
-        for(unsigned i=0;i<light_count;++i) {
-            D3DLIGHT8 light=own_lamps ? kept[i] : lights[i]; auto &point=c.points[i];
-            // A lamp whose program fades it by camera distance: in an eye, the game's rule from this eye's own position.
-            if(eye && fade[i].y>0 && light.Type==D3DLIGHT_POINT) {
-                const float d=XMVectorGetX(XMVector3Length(XMVectorSet(light.Position.x,light.Position.y,light.Position.z,0)-eye_position));
-                const float f=LampRegistry::camera_fade(d,fade[i].x,fade[i].y);
-                if(f<=0) { light.Diffuse={}; light.Theta=0; light.Attenuation2=1; }
-                else if(f<1) { light.Theta*=f; light.Attenuation2/=f; }
+            c.fog_params={fog_start,fog_end,fog_enabled_?(std::max)(fog_end,scene.far_distance):0.f,o.normalize_normals?1.f:0.f};
+            if(c.fog_params.z>widest_fog_[2]) {
+                widest_fog_[0]=c.fog_params.x; widest_fog_[1]=c.fog_params.y; widest_fog_[2]=c.fog_params.z;
+                const DWORD rgb=environment.fog_color&0xFFFFFF; memcpy(&widest_fog_[3],&rgb,4);
             }
-            if(!s.bump && light.Type==D3DLIGHT_DIRECTIONAL) {
-                XMStoreFloat4(&point.position,XMVector3Normalize(XMVector3TransformNormal(XMVectorSet(light.Direction.x,light.Direction.y,light.Direction.z,0),XMLoadFloat4x4(&view))));
-                point.position.w=-1;
-            } else {
-                XMStoreFloat4(&point.position,XMVector3TransformCoord(XMVectorSet(light.Position.x,light.Position.y,light.Position.z,1),s.bump?inverse:XMLoadFloat4x4(&view)));
-                point.position.w=light.Range*light.Range;
-            }
-            // The packed program uses the source +0x60 (Theta) as power.
-            // Fixed function instead uses the reciprocal-power Attenuation2.
-            point.diffuse={light.Diffuse.r,light.Diffuse.g,light.Diffuse.b,light.Theta};
-            point.attenuation={light.Attenuation0,light.Attenuation1,light.Attenuation2,0};
-            point.ambient={light.Ambient.r,light.Ambient.g,light.Ambient.b,0};
-        }
-        c.half_pixel={(1.f+2*target.jitter[0])/target.width,-(1.f+2*target.jitter[1])/target.height,0,0};   // + Stage 3's shift
-        if(sun_) c.half_pixel.z=-float(bias)*(target.depth==DXGI_FORMAT_D16_UNORM ? 1.f/65535 : 1.f/16777216);   // its depth bias
-        // A cut-out's own pixels: its sun depth negated (ps_sun), while trees and fences cast, and always with our own light
-        // (whose ordinary pixels the helper traces from the surface picture, which a cut-out does not write).
-        if((sun_cutouts_ || sun_own_) && o.alpha_mode==1) c.half_pixel.w=1;
-        if(sun_ && light) {   // the ray-traced sun: which light this piece receives, split from the rest (the helper traces it)
-            const auto zone=[&](const D3DLIGHT8 &l){return l.Direction.x==light->light.Direction.x && l.Direction.y==light->light.Direction.y && l.Direction.z==light->light.Direction.z;};
-            c.shadow_flags={0, (!s.blend || !rigid) && (!s.bump || !o.area || sun_areas_) ? 1.f : 0.f, sun_areas_ || zone(environment.directional[0])?1.f:0.f,environment.light_count>1 && zone(environment.directional[1])?1.f:0.f};
-            if(night_ambient_<1.f || night_moon_<1.f || sun_tint_[0]!=1.f || sun_tint_[1]!=1.f || sun_tint_[2]!=1.f ||
-               sky_tint_[0]!=1.f || sky_tint_[1]!=1.f || sky_tint_[2]!=1.f) {   // darker nights and the living sky's colours: the ambient and the zone's sun or moon, not lamps
-                c.ambient.x*=night_ambient_*sky_tint_[0]; c.ambient.y*=night_ambient_*sky_tint_[1]; c.ambient.z*=night_ambient_*sky_tint_[2];
-                if(c.shadow_flags.z>.5f) { c.diffuse.x*=night_moon_*sun_tint_[0]; c.diffuse.y*=night_moon_*sun_tint_[1]; c.diffuse.z*=night_moon_*sun_tint_[2]; }
-                if(c.shadow_flags.w>.5f) { c.diffuse2.x*=night_moon_*sun_tint_[0]; c.diffuse2.y*=night_moon_*sun_tint_[1]; c.diffuse2.z*=night_moon_*sun_tint_[2]; }
-            }
-            if(sun_fixed_) {   // a cave's or indoor zone's fixed light, kept as the game draws it (sun_fixed_kept_)
-                c.shadow_flags.y=0;
-                if(sun_fixed_light_!=1.f) {   // ... at Cave Brightness: its ambient and its own light
-                    const float k=sun_fixed_light_<0.f ? 0.f : sun_fixed_light_;
-                    c.ambient.x*=k; c.ambient.y*=k; c.ambient.z*=k;
-                    if(c.shadow_flags.z>.5f) { c.diffuse.x*=k; c.diffuse.y*=k; c.diffuse.z*=k; }
-                    if(c.shadow_flags.w>.5f) { c.diffuse2.x*=k; c.diffuse2.y*=k; c.diffuse2.z*=k; }
+            const bool eye=target.view_id==1 || target.view_id==2 || independent_view_;
+            const auto &lights=eye?o.eye_local_lights:o.local_lights;
+            // (The game's own light off, or made ours: none of its lights. And lamps and torches as our own lights: none of
+            // the game's on a piece that writes the lamp surface; the helper lights it.)
+            // The frame's lamps only (sun_lamp_points): another light of the piece's (a lamp beyond the nearest sent, a
+            // ship's or a piece of furniture's own lamp) stays the game's. A cut-out leaves them out with `sun_lamps_marked_`.
+            const bool own_lamps=sun_lamps_ && !s.blend && (o.alpha_mode!=1 || sun_lamps_marked_);   // (an eye too, in VR's look)
+            auto light_count=game_light_off_ ? 0u : eye?o.eye_local_light_count:o.local_light_count;
+            std::array<D3DLIGHT8,4> kept;
+            auto fade=o.eye_local_fade;   // (each kept light's own fade moves down with it)
+            if(own_lamps && light_count) {
+                unsigned n=0;
+                for(unsigned i=0;i<light_count;++i) {
+                    const bool ours_now=lights[i].Type==D3DLIGHT_POINT && lamp_points_ &&
+                        lamp_points_->contains(lights[i].Position.x,lights[i].Position.y,lights[i].Position.z);
+                    if(!ours_now) { fade[n]=fade[i]; kept[n++]=lights[i]; }
                 }
+                if(o.alpha_mode==1 && n<light_count) {   // a tree or a fence in our own lamp light (take_cut_lamps)
+                    bound_object=nullptr;   // Count each cut-out draw.
+                    ++cut_lamp_draws_;
+                    const DirectX::XMFLOAT3 &nearest_lamp=lamp_points_->first();
+                    const float dx=o.origin.x-nearest_lamp.x,dy=o.origin.y-nearest_lamp.y,dz=o.origin.z-nearest_lamp.z,d=dx*dx+dy*dy+dz*dz;
+                    if(d<cut_lamp_nearest_) { cut_lamp_nearest_=d; cut_lamp_at_=o.origin; }
+                }
+                light_count=n;
             }
-            if(sun_own_) {   // the light, the frame's handedness (the piece's and the view's), the view and the rock mode
-                const bool mirrored=(XMVectorGetX(determinant)<0)!=own_view_mirrored;
-                c.own={own_light.x,own_light.y,own_light.z,mirrored?-1.f:1.f};
-                c.own_view={sun_only_?1.f:0.f,sun_flat_?1.f:0.f,paint_out_,0};
-                // The tuning tab's shadow darkness: light moved between the ambient and the zone's light this piece
-                // receives (as ps_sun_own's `receives`), so its shade gets darker or lighter and a face toward the light
-                // keeps its brightness.
-                float *zone_light=c.shadow_flags.y<.5f ? nullptr : c.shadow_flags.z>.5f ? &c.diffuse.x : !s.bump && c.shadow_flags.w>.5f ? &c.diffuse2.x : nullptr;
-                // The zone's light as we shade with it (sun_shape): faded at the horizon, and toward our ray where the
-                // path's shape moves it (the piece's own rounded light then follows the ray the helper traces).
-                const XMVECTOR travels=sun_ray_set_ ? XMVectorSet(sun_ray_[0],sun_ray_[1],sun_ray_[2],0) : XMVectorSet(light->light.Direction.x,light->light.Direction.y,light->light.Direction.z,0);
-                if(zone_light) {
-                    zone_light[0]*=sun_fade_; zone_light[1]*=sun_fade_; zone_light[2]*=sun_fade_;
-                    if(sun_ray_set_) {
-                        XMFLOAT4 &direction=zone_light==&c.diffuse.x ? c.direction : c.direction2;
-                        if(s.bump) XMStoreFloat4(&direction,XMVector3TransformNormal(-travels,inverse));
-                        else XMStoreFloat4(&direction,XMVector3Normalize(XMVector3TransformNormal(travels,XMLoadFloat4x4(&view))));
+            c.material={s.bump?1.f:0.f,o.alpha_mode==1?1.f:0.f,s.texture?1.f:0.f,float(light_count)};
+            XMVECTOR eye_position{};
+            if(eye) eye_position=XMMatrixInverse(nullptr,XMLoadFloat4x4(&view)).r[3];
+            for(unsigned i=0;i<light_count;++i) {
+                D3DLIGHT8 light=own_lamps ? kept[i] : lights[i]; auto &point=c.points[i];
+                // A lamp whose program fades it by camera distance: in an eye, the game's rule from this eye's own position.
+                if(eye && fade[i].y>0 && light.Type==D3DLIGHT_POINT) {
+                    const float d=XMVectorGetX(XMVector3Length(XMVectorSet(light.Position.x,light.Position.y,light.Position.z,0)-eye_position));
+                    const float f=LampRegistry::camera_fade(d,fade[i].x,fade[i].y);
+                    if(f<=0) { light.Diffuse={}; light.Theta=0; light.Attenuation2=1; }
+                    else if(f<1) { light.Theta*=f; light.Attenuation2/=f; }
+                }
+                if(!s.bump && light.Type==D3DLIGHT_DIRECTIONAL) {
+                    XMStoreFloat4(&point.position,XMVector3Normalize(XMVector3TransformNormal(XMVectorSet(light.Direction.x,light.Direction.y,light.Direction.z,0),XMLoadFloat4x4(&view))));
+                    point.position.w=-1;
+                } else {
+                    XMStoreFloat4(&point.position,XMVector3TransformCoord(XMVectorSet(light.Position.x,light.Position.y,light.Position.z,1),s.bump?inverse:XMLoadFloat4x4(&view)));
+                    point.position.w=light.Range*light.Range;
+                }
+                // The packed program uses the source +0x60 (Theta) as power.
+                // Fixed function instead uses the reciprocal-power Attenuation2.
+                point.diffuse={light.Diffuse.r,light.Diffuse.g,light.Diffuse.b,light.Theta};
+                point.attenuation={light.Attenuation0,light.Attenuation1,light.Attenuation2,0};
+                point.ambient={light.Ambient.r,light.Ambient.g,light.Ambient.b,0};
+            }
+            c.half_pixel={(1.f+2*target.jitter[0])/target.width,-(1.f+2*target.jitter[1])/target.height,0,0};   // + Stage 3's shift
+            if(sun_) c.half_pixel.z=-float(bias)*(target.depth==DXGI_FORMAT_D16_UNORM ? 1.f/65535 : 1.f/16777216);   // its depth bias
+            // A cut-out's own pixels: its sun depth negated (ps_sun), while trees and fences cast, and always with our own light
+            // (whose ordinary pixels the helper traces from the surface picture, which a cut-out does not write).
+            if((sun_cutouts_ || sun_own_) && o.alpha_mode==1) c.half_pixel.w=1;
+            if(sun_ && light) {   // the ray-traced sun: which light this piece receives, split from the rest (the helper traces it)
+                const auto zone=[&](const D3DLIGHT8 &l){return l.Direction.x==light->light.Direction.x && l.Direction.y==light->light.Direction.y && l.Direction.z==light->light.Direction.z;};
+                c.shadow_flags={0, (!s.blend || !rigid) && (!s.bump || !o.area || sun_areas_) ? 1.f : 0.f, sun_areas_ || zone(environment.directional[0])?1.f:0.f,environment.light_count>1 && zone(environment.directional[1])?1.f:0.f};
+                if(night_ambient_<1.f || night_moon_<1.f || sun_tint_[0]!=1.f || sun_tint_[1]!=1.f || sun_tint_[2]!=1.f ||
+                   sky_tint_[0]!=1.f || sky_tint_[1]!=1.f || sky_tint_[2]!=1.f) {   // darker nights and the living sky's colours: the ambient and the zone's sun or moon, not lamps
+                    c.ambient.x*=night_ambient_*sky_tint_[0]; c.ambient.y*=night_ambient_*sky_tint_[1]; c.ambient.z*=night_ambient_*sky_tint_[2];
+                    if(c.shadow_flags.z>.5f) { c.diffuse.x*=night_moon_*sun_tint_[0]; c.diffuse.y*=night_moon_*sun_tint_[1]; c.diffuse.z*=night_moon_*sun_tint_[2]; }
+                    if(c.shadow_flags.w>.5f) { c.diffuse2.x*=night_moon_*sun_tint_[0]; c.diffuse2.y*=night_moon_*sun_tint_[1]; c.diffuse2.z*=night_moon_*sun_tint_[2]; }
+                }
+                if(sun_fixed_) {   // a cave's or indoor zone's fixed light, kept as the game draws it (sun_fixed_kept_)
+                    c.shadow_flags.y=0;
+                    if(sun_fixed_light_!=1.f) {   // ... at Cave Brightness: its ambient and its own light
+                        const float k=sun_fixed_light_<0.f ? 0.f : sun_fixed_light_;
+                        c.ambient.x*=k; c.ambient.y*=k; c.ambient.z*=k;
+                        if(c.shadow_flags.z>.5f) { c.diffuse.x*=k; c.diffuse.y*=k; c.diffuse.z*=k; }
+                        if(c.shadow_flags.w>.5f) { c.diffuse2.x*=k; c.diffuse2.y*=k; c.diffuse2.z*=k; }
                     }
                 }
-                if(sun_darkness_ && zone_light) look_move_light(&c.ambient.x,zone_light,sun_darkness_);
-                // Our light on everything: a piece that does not receive the zone's light as its own (a named area's:
-                // in the zones looked at, the covered and indoor-lit ones) keeps its light and adds our sun or moon, for
-                // the ray to keep or remove. Not a transport's blended layers (they only thin the share below).
-                const bool receives=c.shadow_flags.y>.5f && (c.shadow_flags.z>.5f || (!s.bump && c.shadow_flags.w>.5f));
-                if(sun_all_ && !receives && !(s.blend && rigid)) {
-                    c.own_view.w=1;
-                    c.own_color={light->light.Diffuse.r*sun_fade_*night_moon_*sun_tint_[0],light->light.Diffuse.g*sun_fade_*night_moon_*sun_tint_[1],light->light.Diffuse.b*sun_fade_*night_moon_*sun_tint_[2],0};
-                    XMStoreFloat4(&c.own_local,XMVector3Normalize(XMVector3TransformNormal(-travels,inverse)));
-                }
-                c.own_color.w=sun_flat_ ? 0.f : rock_soft_;   // (after the block above, which sets the colour)
-                // The game's own light off (the check, or made ours): only the zone light this piece receives stays (no
-                // ambient, no other directional light; lamps went with light_count above).
-                if(game_light_off_ && !(sun_areas_ && o.area)) {
-                    c.ambient.x=c.ambient.y=c.ambient.z=0;
-                    if(zone_light!=&c.diffuse.x) c.diffuse.x=c.diffuse.y=c.diffuse.z=0;
-                    if(zone_light!=&c.diffuse2.x) c.diffuse2.x=c.diffuse2.y=c.diffuse2.z=0;
+                if(sun_own_) {   // the light, the frame's handedness (the piece's and the view's), the view and the rock mode
+                    const bool mirrored=(XMVectorGetX(determinant)<0)!=own_view_mirrored;
+                    c.own={own_light.x,own_light.y,own_light.z,mirrored?-1.f:1.f};
+                    c.own_view={sun_only_?1.f:0.f,sun_flat_?1.f:0.f,paint_out_,0};
+                    // The tuning tab's shadow darkness: light moved between the ambient and the zone's light this piece
+                    // receives (as ps_sun_own's `receives`), so its shade gets darker or lighter and a face toward the light
+                    // keeps its brightness.
+                    float *zone_light=c.shadow_flags.y<.5f ? nullptr : c.shadow_flags.z>.5f ? &c.diffuse.x : !s.bump && c.shadow_flags.w>.5f ? &c.diffuse2.x : nullptr;
+                    // The zone's light as we shade with it (sun_shape): faded at the horizon, and toward our ray where the
+                    // path's shape moves it (the piece's own rounded light then follows the ray the helper traces).
+                    const XMVECTOR travels=sun_ray_set_ ? XMVectorSet(sun_ray_[0],sun_ray_[1],sun_ray_[2],0) : XMVectorSet(light->light.Direction.x,light->light.Direction.y,light->light.Direction.z,0);
+                    if(zone_light) {
+                        zone_light[0]*=sun_fade_; zone_light[1]*=sun_fade_; zone_light[2]*=sun_fade_;
+                        if(sun_ray_set_) {
+                            XMFLOAT4 &direction=zone_light==&c.diffuse.x ? c.direction : c.direction2;
+                            if(s.bump) XMStoreFloat4(&direction,XMVector3TransformNormal(-travels,inverse));
+                            else XMStoreFloat4(&direction,XMVector3Normalize(XMVector3TransformNormal(travels,XMLoadFloat4x4(&view))));
+                        }
+                    }
+                    if(sun_darkness_ && zone_light) look_move_light(&c.ambient.x,zone_light,sun_darkness_);
+                    // Our light on everything: a piece that does not receive the zone's light as its own (a named area's:
+                    // in the zones looked at, the covered and indoor-lit ones) keeps its light and adds our sun or moon, for
+                    // the ray to keep or remove. Not a transport's blended layers (they only thin the share below).
+                    const bool receives=c.shadow_flags.y>.5f && (c.shadow_flags.z>.5f || (!s.bump && c.shadow_flags.w>.5f));
+                    if(sun_all_ && !receives && !(s.blend && rigid)) {
+                        c.own_view.w=1;
+                        c.own_color={light->light.Diffuse.r*sun_fade_*night_moon_*sun_tint_[0],light->light.Diffuse.g*sun_fade_*night_moon_*sun_tint_[1],light->light.Diffuse.b*sun_fade_*night_moon_*sun_tint_[2],0};
+                        XMStoreFloat4(&c.own_local,XMVector3Normalize(XMVector3TransformNormal(-travels,inverse)));
+                    }
+                    c.own_color.w=sun_flat_ ? 0.f : rock_soft_;   // (after the block above, which sets the colour)
+                    // The game's own light off (the check, or made ours): only the zone light this piece receives stays (no
+                    // ambient, no other directional light; lamps went with light_count above).
+                    if(game_light_off_ && !(sun_areas_ && o.area)) {
+                        c.ambient.x=c.ambient.y=c.ambient.z=0;
+                        if(zone_light!=&c.diffuse.x) c.diffuse.x=c.diffuse.y=c.diffuse.z=0;
+                        if(zone_light!=&c.diffuse2.x) c.diffuse2.x=c.diffuse2.y=c.diffuse2.z=0;
+                    }
                 }
             }
-        }
-        // Ambient Light: the least flat light, after darker nights, Cave Brightness and shadow darkness. Not where the
-        // game's light is made ours (its ambient is off above; bounce light's least light carries it).
-        if(ambient_floor_>0.f && !(game_light_off_ && !(sun_areas_ && o.area))) look_ambient_floor(&c.ambient.x,ambient_floor_);
+            // Ambient Light: the least flat light, after darker nights, Cave Brightness and shadow darkness. Not where the
+            // game's light is made ours (its ambient is off above; bounce light's least light carries it).
+            if(ambient_floor_>0.f && !(game_light_off_ && !(sun_areas_ && o.area))) look_ambient_floor(&c.ambient.x,ambient_floor_);
 #ifdef XI12_SCENE_DEBUG
-        if(trace_) {
-            fprintf(trace_,"owned placement %u asset %u surface %u kind %u bump %u blend %u bias %u fog %u normalize %u area %u tex %p normal %p lights %u\n",
-                unsigned(o.producer),unsigned(draw.asset->source),draw.surface,draw.asset->kind,unsigned(s.bump),unsigned(s.blend),bias,unsigned(fog_enabled_),unsigned(o.normalize_normals),unsigned(o.area),s.texture.Get(),s.normal_map.Get(),o.local_light_count);
-            const auto vector=[&](const char *name,const XMFLOAT4 &v){fprintf(trace_," %s(%.9g %.9g %.9g %.9g)",name,v.x,v.y,v.z,v.w);};
-            vector("direction",c.direction); vector("diffuse",c.diffuse); vector("ambient",c.ambient); vector("direction2",c.direction2); vector("diffuse2",c.diffuse2);
-            vector("fog_color",c.fog_color); vector("fog_params",c.fog_params); vector("material",c.material); vector("shadow_flags",c.shadow_flags); fputc('\n',trace_);
-            fprintf(trace_," cull reverse=%u two_sided=%u\n",unsigned(o.reverse_cull),unsigned(s.two_sided));
-            if(!s.vertices.empty()) {
-                const auto &v=s.vertices.front();
-                fprintf(trace_," vertex0 pos %.9g %.9g %.9g normal %.9g %.9g %.9g color %08x uv %.9g %.9g\n",
-                    v.position.x,v.position.y,v.position.z,v.normal.x,v.normal.y,v.normal.z,v.color,v.uv.x,v.uv.y);
+            if(trace_) {
+                fprintf(trace_,"owned placement %u asset %u surface %u kind %u bump %u blend %u bias %u fog %u normalize %u area %u tex %p normal %p lights %u\n",
+                    unsigned(o.producer),unsigned(draw.asset->source),draw.surface,draw.asset->kind,unsigned(s.bump),unsigned(s.blend),bias,unsigned(fog_enabled_),unsigned(o.normalize_normals),unsigned(o.area),s.texture.Get(),s.normal_map.Get(),o.local_light_count);
+                const auto vector=[&](const char *name,const XMFLOAT4 &v){fprintf(trace_," %s(%.9g %.9g %.9g %.9g)",name,v.x,v.y,v.z,v.w);};
+                vector("direction",c.direction); vector("diffuse",c.diffuse); vector("ambient",c.ambient); vector("direction2",c.direction2); vector("diffuse2",c.diffuse2);
+                vector("fog_color",c.fog_color); vector("fog_params",c.fog_params); vector("material",c.material); vector("shadow_flags",c.shadow_flags); fputc('\n',trace_);
+                fprintf(trace_," cull reverse=%u two_sided=%u\n",unsigned(o.reverse_cull),unsigned(s.two_sided));
+                if(!s.vertices.empty()) {
+                    const auto &v=s.vertices.front();
+                    fprintf(trace_," vertex0 pos %.9g %.9g %.9g normal %.9g %.9g %.9g color %08x uv %.9g %.9g\n",
+                        v.position.x,v.position.y,v.position.z,v.normal.x,v.normal.y,v.normal.z,v.color,v.uv.x,v.uv.y);
+                }
+                for(unsigned n=0;n<4;++n) { const auto &m=c.clip; fprintf(trace_," clip%u(%.9g %.9g %.9g %.9g)\n",n,m.m[0][n],m.m[1][n],m.m[2][n],m.m[3][n]); }
+                for(unsigned n=0;n<o.local_light_count;++n) {vector("point_position",c.points[n].position); vector("point_diffuse",c.points[n].diffuse); vector("point_attenuation",c.points[n].attenuation); vector("point_ambient",c.points[n].ambient);fputc('\n',trace_);}
             }
-            for(unsigned n=0;n<4;++n) { const auto &m=c.clip; fprintf(trace_," clip%u(%.9g %.9g %.9g %.9g)\n",n,m.m[0][n],m.m[1][n],m.m[2][n],m.m[3][n]); }
-            for(unsigned n=0;n<o.local_light_count;++n) {vector("point_position",c.points[n].position); vector("point_diffuse",c.points[n].diffuse); vector("point_attenuation",c.points[n].attenuation); vector("point_ambient",c.points[n].ambient);fputc('\n',trace_);}
-        }
 #endif
-        // (Under a fixed light with the game's sky, a named area's pieces keep the game's own fill: the sea floor's blue.)
-        if(bounce && !(sun_areas_ && o.area)) {
-            c.bounce={1,bounce_.strength,bounce_.floor,bounce_.alone?1.f:0.f}; c.view_to_world=view_to_world;
-            c.least={bounce_.least[0],bounce_.least[1],bounce_.least[2],0};
-            c.steady={bounce_.steady[0],bounce_.steady[1],bounce_.steady[2],bounce_.steady[3]};
-            memcpy(c.bounce_grid,bounce_.grid,sizeof c.bounce_grid); c.bounce_middle=bounce_.middle;
-            // Closed-in places, where our ray traces the zone's light (a cave's kept light has no piece receiving it).
-            if(sun_own_ && !sun_fixed_ && bounce_.closed_edge>0) c.closed={bounce_.closed_edge,bounce_.closed_light,0,0};
-            c.closed.w=bounce_.closed_view;
-        }
-        c.closed.z=float(fog_index+(lamp_glass_marks(scene.lamp_glass(o,*draw.asset),draw.surface)?4u:0u));
-        // The zone's water (water_on): on our scenery that is not a cut-out (a tree's or a fence's foot under water follows
-        // the painted colours' dial, as before). A solid piece's own colour carries its depth under the water, map or none
-        // (0: dry). A ship's sea is left to the game's light either way. A picture of the water's surface, cut-out or not.
-        if(sun_own_ && (o.alpha_mode!=1 || s.water_picture)) {
-            c.water={0,0,0,water_on_ && !s.blend ? 1.f : 0.f};
-            if(wet) {
-                c.water.x=scene.water_map.origin_x; c.water.y=scene.water_map.origin_z; c.water.z=1;
-                c.water_size={float(scene.water_map.width),float(scene.water_map.height),0,0}; c.view_to_world=view_to_world;
-                if(seas) c.water_sheets={sheets.origin_x,sheets.origin_z,float(sheets.width),float(sheets.height)};
+            // (Under a fixed light with the game's sky, a named area's pieces keep the game's own fill: the sea floor's blue.)
+            if(bounce && !(sun_areas_ && o.area)) {
+                c.bounce={1,bounce_.strength,bounce_.floor,bounce_.alone?1.f:0.f}; c.view_to_world=view_to_world;
+                c.least={bounce_.least[0],bounce_.least[1],bounce_.least[2],0};
+                c.steady={bounce_.steady[0],bounce_.steady[1],bounce_.steady[2],bounce_.steady[3]};
+                memcpy(c.bounce_grid,bounce_.grid,sizeof c.bounce_grid); c.bounce_middle=bounce_.middle;
+                // Closed-in places, where our ray traces the zone's light (a cave's kept light has no piece receiving it).
+                if(sun_own_ && !sun_fixed_ && bounce_.closed_edge>0) c.closed={bounce_.closed_edge,bounce_.closed_light,0,0};
+                c.closed.w=bounce_.closed_view;
             }
-            c.water_size.z=s.sea ? 1.f : s.water_picture ? 2.f : 0.f;
-            c.water_size.w=bounce_on_ && bounce_.relief ? 1.f : 0.f;   // (relief_marked)
+            c.closed.z=float(fog_index+(glass?4u:0u));
+            // The zone's water (water_on): on our scenery that is not a cut-out (a tree's or a fence's foot under water follows
+            // the painted colours' dial, as before). A solid piece's own colour carries its depth under the water, map or none
+            // (0: dry). A ship's sea is left to the game's light either way. A picture of the water's surface, cut-out or not.
+            if(sun_own_ && (o.alpha_mode!=1 || s.water_picture)) {
+                c.water={0,0,0,water_on_ && !s.blend ? 1.f : 0.f};
+                if(wet) {
+                    c.water.x=scene.water_map.origin_x; c.water.y=scene.water_map.origin_z; c.water.z=1;
+                    c.water_size={float(scene.water_map.width),float(scene.water_map.height),0,0}; c.view_to_world=view_to_world;
+                    if(seas) c.water_sheets={sheets.origin_x,sheets.origin_z,float(sheets.width),float(sheets.height)};
+                }
+                c.water_size.z=s.sea ? 1.f : s.water_picture ? 2.f : 0.f;
+                c.water_size.w=bounce_on_ && bounce_.relief ? 1.f : 0.f;   // (relief_marked)
+            }
+#ifdef XI12_SCENE_DEBUG
+            if(trace_) bound_object=nullptr;
+#endif
+            bound_surface=&s;
+            bound_glass=glass;
         }
-        const auto constants=r_->upload(sizeof c,256); if(!constants.cpu) {complete=false;continue;} memcpy(constants.cpu,&c,sizeof c);
-        r_->ensure_open(); if(r_->epoch!=list) return false;   // (a full upload ring ended the list this pass was bound to)
+        D3D12_GPU_VIRTUAL_ADDRESS bind_constants=0;
+        if(fresh || memcmp(&c.maps,&surface_maps,sizeof surface_maps)!=0) {
+            c.maps=surface_maps;
+            const auto constants=r_->upload(sizeof c,256);
+            if(!constants.cpu) {bound_object=nullptr;complete=false;continue;}
+            memcpy(constants.cpu,&c,sizeof c);
+            bind_constants=constants.gpu;
+        }
+        r_->ensure_open(); if(r_->epoch!=list) return false;   // The bindings belong to this list.
+        if(bind_constants) r_->list->SetGraphicsRootConstantBufferView(0,bind_constants);
         const int clamp=o.alpha_mode==2?1:0;
         if(pso!=bound_pso) {r_->list->SetPipelineState(pso); bound_pso=pso;}
-        r_->list->SetGraphicsRootConstantBufferView(0,constants.gpu);
         auto &table=tables[(textures[0].ptr>>5)&255];
         if(memcmp(table.views,textures,sizeof textures)!=0) {
             memcpy(table.views,textures,sizeof textures);
@@ -1340,6 +1366,7 @@ bool SceneryRenderer::render(const SceneRegistry &scene,const SceneryTarget &tar
         // not the solid piece's under it. (A layer without one, and the sky's and the effects' layers, are left as before.)
         if(labels && !cut && s.blend && !rigid && sun_ && sun_own_ && (s.label.kind || s.label.roughness || tile || mapped)) {
             if(auto *surface_pso=state(target.color,target.depth,s,o.reverse_cull,bias,rigid,true,true)) {
+                bound_object=nullptr;   // The layer replaces the bound constants.
                 c.layer.x=float(r_->frame%65536);
                 const auto again=r_->upload(sizeof c,256);
                 if(r_->epoch!=list) return false;   // (as above)
