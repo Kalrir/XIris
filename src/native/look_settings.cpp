@@ -186,7 +186,6 @@ LookOptions look_start() {
     o.dlss = DlssOff, o.dlss_last = DlssDlaa;   // (DLSS off until the player picks a mode; "dlss toggle" switches DLAA on)
     o.vr_dlss = DlssBalanced;
     o.aniso = 1;
-    o.sharpen = 0.1f;
     o.sun_own = 1;
     o.rock_soft = 0.1f;
     o.sun_size = 0.65f;

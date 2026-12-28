@@ -734,7 +734,7 @@ int main() {
         for (const auto &e : std::filesystem::directory_iterator(characters)) if (e.path().filename() == file) return true;
         return false;
     };
-    write(characters / L"Con_.txt", "dlss=3\n");
+    write(characters / L"Con_.txt", "format=6\ndlss=3\n");
     sent.clear();
     CHECK(command("character cON") == 1);
     frame();
@@ -743,7 +743,7 @@ int main() {
     CHECK(xi12::panel::frame(1920, 1080, false) == nullptr);
     command("fps"), frame();
     CHECK(read(characters / L"Con_.txt").find("show_fps=0") != std::string::npos && !listed(L"cON.txt") && !listed(L"Con.txt"));
-    write(characters / L"Nul.txt", "dlss=1\n");
+    write(characters / L"Nul.txt", "format=6\ndlss=1\n");
     if (listed(L"Nul.txt")) {   // (Windows 11)
         sent.clear();
         CHECK(command("character Nul") == 1);
@@ -751,8 +751,8 @@ int main() {
         CHECK(sent == (std::vector<std::string>{ "defaults", command("dlss", "1") }) && listed(L"Nul_.txt") && !listed(L"Nul.txt"));
     }
     // With no add-on the game's own word names the character (in_world), each with their own settings.
-    write(characters / L"Anna.txt", "dlss=2\n");
-    write(characters / L"Bert.txt", "dlss=3\n");
+    write(characters / L"Anna.txt", "format=6\ndlss=2\n");
+    write(characters / L"Bert.txt", "format=6\ndlss=3\n");
     const auto world = [&](uint32_t id, const char *name) { sent.clear(); in_world(id, name); frame(); };
     const std::vector<std::string> anna{ "defaults", command("dlss", "2") }, bert{ "defaults", command("dlss", "3") };
     world(9, "Nul"), world(0, "");   // (whom the commands above named: in the world, then gone)
@@ -768,8 +768,8 @@ int main() {
     world(0, ""), world(2, "Bert");   // another character: theirs, and a change is kept for them alone
     CHECK(sent == bert);
     command("cel on"), frame();
-    CHECK(read(characters / L"Bert.txt").find("cel=1") != std::string::npos && read(characters / L"Anna.txt") == "dlss=2\n");
-    write(characters / L"Bert.txt", "dlss=3\n");
+    CHECK(read(characters / L"Bert.txt").find("cel=1") != std::string::npos && read(characters / L"Anna.txt") == "format=6\ndlss=2\n");
+    write(characters / L"Bert.txt", "format=6\ndlss=3\n");
     world(0, ""), world(1, "Anna");   // and back
     CHECK(sent == anna);
     // An add-on's name goes before the game's (one changed on the screen, say), given before the world or in it ...
@@ -789,7 +789,7 @@ int main() {
     // Path tracing's Character Brightness saved under its older name, before it took in the sun's share: that 1.3 is
     // today's 1, so a saved 1.5 comes over as 1.5 / 1.3 and the character looks as it did.
     sent.clear();
-    write(characters / L"Tora.txt", "traced_characters=1.5\n");
+    write(characters / L"Tora.txt", "sharpen=0.5\ntraced_characters=1.5\n");
     CHECK(command("character Tora") == 1);
     frame();
     CHECK(sent == (std::vector<std::string>{ "defaults", "traced characters 1.154" }));
@@ -800,7 +800,7 @@ int main() {
     frame(), sent.clear();
     CHECK(command("character Tora") == 1);
     frame();
-    CHECK(sent == (std::vector<std::string>{ "defaults", command("traced_bodies", "2") }));
+    CHECK(sent == (std::vector<std::string>{ "defaults", command("sharpen", "0.1"), command("traced_bodies", "2") }));
     // Older files: Sharpening's old start (30 %) moves to the new one (before format 2). Path tracing's own upscaling mode
     // (before format 3) becomes the Upscaling tab's where path tracing is chosen, and is read no more elsewhere.
     sent.clear();
@@ -814,19 +814,19 @@ int main() {
     CHECK(command("character Iris") == 1);
     frame();
     CHECK(sent == (std::vector<std::string>{ "defaults", command("sharpen", "0.3") }));
-    write(characters / L"Iris.txt", "format=2\ntraced=1\ndlss=1\ntraced_dlss=3\n");
+    write(characters / L"Iris.txt", "format=2\nsharpen=0.5\ntraced=1\ndlss=1\ntraced_dlss=3\n");
     command("character Zulu"), frame(), sent.clear();
     CHECK(command("character Iris") == 1);
     frame();
     CHECK(sent == (std::vector<std::string>{ "defaults", command("traced", "1"), command("dlss", "3") }));
-    write(characters / L"Iris.txt", "format=2\ntraced=1\nsun_maps=1\ndlss=1\ntraced_dlss=3\n");   // (Shadow Maps chosen: kept)
+    write(characters / L"Iris.txt", "format=2\nsharpen=0.5\ntraced=1\nsun_maps=1\ndlss=1\ntraced_dlss=3\n");   // (Shadow Maps chosen: kept)
     command("character Zulu"), frame(), sent.clear();
     CHECK(command("character Iris") == 1);
     frame();
     CHECK(sent == (std::vector<std::string>{ "defaults", command("sun_maps", "1"), command("traced", "1"), command("dlss", "1") }));
     // Lamps & Torches in GI saved off comes over as Indirect Lamp Lighting at 0 %; the settings the lighting always has now
     // (look_always_on), saved by 1.0.13 away from what it has, are read no more and change nothing else.
-    write(characters / L"Juno.txt", "format=2\nbounce_lamps=0\nbounce_lamp_strength=1.5\nsun_characters=0\nao_bodies=0\n");
+    write(characters / L"Juno.txt", "format=2\nsharpen=0.5\nbounce_lamps=0\nbounce_lamp_strength=1.5\nsun_characters=0\nao_bodies=0\n");
     sent.clear();
     CHECK(command("character Juno") == 1);
     frame();
@@ -852,14 +852,14 @@ int main() {
           "format=3\nsharpen=0.25\n");
     // Spell & Ability Lighting saved before Effect Lighting's groups (format 3) stays the strength of each group it covered;
     // Weapon Glow Lighting stays its own. From format 4 Spells is Spells alone.
-    write(characters / L"Juno.txt", "format=3\nspell_light=0.5\nweapon_light=2\n");
+    write(characters / L"Juno.txt", "format=3\nsharpen=0.5\nspell_light=0.5\nweapon_light=2\n");
     command("character Zulu"), frame(), sent.clear();
     CHECK(command("character Juno") == 1);
     frame();
     CHECK(sent == (std::vector<std::string>{ "defaults", command("spell_light", "0.5"), command("ability_light", "0.5"),
         command("skill_light", "0.5"), command("monster_light", "0.5"), command("pet_light", "0.5"), command("craft_light", "0.5"),
         command("weapon_light", "2") }));
-    write(characters / L"Juno.txt", "format=4\nspell_light=0.5\n");
+    write(characters / L"Juno.txt", "format=4\nsharpen=0.5\nspell_light=0.5\n");
     command("character Zulu"), frame(), sent.clear();
     CHECK(command("character Juno") == 1);
     frame();
@@ -869,7 +869,7 @@ int main() {
     for (const auto &[older, strength] : std::vector<std::pair<std::string, std::string>>{ { "shafts=0\nshaft_strength=0.7\n", "0" },
              { "shafts=1\nshaft_strength=0.7\n", "0.7" }, { "shafts=1\n", "0.5" }, { "shaft_strength=0.7\n", "" },
              { "preset=2\nshaft_strength=0.7\n", "" }, { "preset=3\nshaft_strength=0.7\n", "0.7" } }) {
-        write(characters / L"Juno.txt", ("format=4\n" + older).c_str());
+        write(characters / L"Juno.txt", ("format=4\nsharpen=0.5\n" + older).c_str());
         command("character Zulu"), frame(), sent.clear();
         CHECK(command("character Juno") == 1);
         frame();
@@ -880,7 +880,7 @@ int main() {
     CHECK(from_code("XIris:format=4;shafts=0") == "format=4\nshafts=0\n" && !remembered("shafts"));
     // DLSS 5's dials saved at 800 % (before their tops): sent as saved, never dropped, so the renderer takes each at its
     // top (look-settings-test) with the rest of the look; a settings code carries them the same way.
-    write(characters / L"Juno.txt", "format=4\ndlss5_tone=8.000\ndlss5_detail=8.000\ndlss5_skin=8.000\n");
+    write(characters / L"Juno.txt", "format=4\nsharpen=0.5\ndlss5_tone=8.000\ndlss5_detail=8.000\ndlss5_skin=8.000\n");
     command("character Zulu"), frame(), sent.clear();
     CHECK(command("character Juno") == 1);
     frame();
@@ -891,7 +891,7 @@ int main() {
         if (!r.key.empty()) CHECK(pinnable(r.group_id, r.head ? "*" : r.key));
     // Another character: the start values first, then theirs.
     sent.clear();
-    write(characters / L"Yuki.txt", "aniso=4\nwater=0\nlamps_flames=0\nlamps_crystals=0\n");   // (the last three: settings gone, never sent)
+    write(characters / L"Yuki.txt", "format=6\naniso=4\nwater=0\nlamps_flames=0\nlamps_crystals=0\n");   // (the last three: settings gone, never sent)
     write(characters / L"Yuki.txt.home", "display.vsync 1 vsync\nlight.sun_darkness 0 *\nlamps.lamps_crystals 0 lamps_crystals lamps_flames\nlamps.lamps_body 0 lamps_plants\nvr.vr_dlss 1 gone vr_edge\n");
     CHECK(command("character Yuki") == 1);
     frame();
@@ -984,9 +984,9 @@ int main() {
     sent.clear();
     CHECK(command("fps") == 1);
     CHECK(frame() != nullptr);
-    CHECK(read(characters / L"Yuki.txt") == "format=5\naniso=4\nshow_fps=1\n" && sent.empty());
+    CHECK(read(characters / L"Yuki.txt") == "format=6\naniso=4\nshow_fps=1\n" && sent.empty());
     command("fps");
-    CHECK(frame() == nullptr && read(characters / L"Yuki.txt") == "format=5\naniso=4\nshow_fps=0\n");
+    CHECK(frame() == nullptr && read(characters / L"Yuki.txt") == "format=6\naniso=4\nshow_fps=0\n");
     // Windower forwards the text after //xiris as a panel command. All four limits
     // use the native setting, persist separately, and never toggle the panel.
     {
@@ -1015,7 +1015,7 @@ int main() {
         CHECK(frame() == nullptr && sent == (std::vector<std::string>{
             "fps screen", "fps render off", "fps renderbg off", "fps background off", "fps background 30", "fps off"}));
         command("character Yuki"), frame();
-        CHECK(read(characters / L"Yuki.txt") == "format=5\naniso=4\nshow_fps=0\n");
+        CHECK(read(characters / L"Yuki.txt") == "format=6\naniso=4\nshow_fps=0\n");
     }
     // Settings from the chat (issue 80): sent as their rows send them and kept for the character, the panel left shut. A
     // tab's word alone still opens the panel on it; anything else after a setting's word is no setting.
@@ -1047,18 +1047,18 @@ int main() {
     CHECK(restarted("Yuki", { "preset high", "preset off" }) && renderer["sun"] == "0" && renderer["lamps_far"] == "3");
     CHECK(restarted("Yuki", { "preset low", "preset off", "preset ultra" }) && renderer["sun"] == "1" && renderer["lamps_far"] == "5");
     CHECK(command("character Vega") == 1);   // (no settings yet: Off alone leaves the start values under it)
-    CHECK(restarted("Vega", { "preset off" }) && read(characters / L"Vega.txt") == "format=5\ntraced=0\nsun=0\n" && renderer["lamps_far"] == "2");
+    CHECK(restarted("Vega", { "preset off" }) && read(characters / L"Vega.txt") == "format=6\ntraced=0\nsun=0\n" && renderer["lamps_far"] == "2");
     // Path tracing from the chat is the Lighting choice's: the sun on, shadow maps off, path tracing on.
     sent.clear();
     CHECK(command("pt on") == 1);
     frame();
     CHECK(sent == (std::vector<std::string>{ "sun maps off", "sun on", "traced on" }));
     command("pt off"), frame();
-    write(characters / L"Uma.txt", "preset=3\nsun=1\n");   // (the file as High, Off, then Sun & Moon Shadows ticked leave it)
+    write(characters / L"Uma.txt", "format=6\npreset=3\nsun=1\n");   // (the file as High, Off, then Sun & Moon Shadows ticked leave it)
     CHECK(command("character Uma") == 1);
     frame();
     CHECK(renderer["sun"] == "1" && renderer["lamps_far"] == "3");
-    write(characters / L"Uma.txt", "format=5\npreset=2\ntraced=0\n");   // (a file as picking Medium leaves it)
+    write(characters / L"Uma.txt", "format=6\npreset=2\ntraced=0\n");   // (a file as picking Medium leaves it)
     command("character Zulu"), frame(), command("character Uma"), frame();
     CHECK(renderer["sun"] == "1" && renderer["lamps_far"] == "2");
     CHECK(command("character Yuki") == 1);
@@ -1091,7 +1091,7 @@ int main() {
     sent.clear();
     CHECK(command("character Nova") == 1);
     frame();
-    CHECK(read(characters / L"Nova.txt") == "format=5\nsharpen=0.25\n");
+    CHECK(read(characters / L"Nova.txt") == "format=6\nsharpen=0.25\n");
     CHECK(sent == (std::vector<std::string>{ "defaults", command("sharpen", "0.25") }));
     command("character Yuki"), frame();
     // Every tab drawn (in flat; the VR tab greyed), then closed again, and the lighting tab's own with path tracing on.
@@ -1222,11 +1222,11 @@ int main() {
             const std::string before = read(yuki);
             command("preferences"), frame(), frame(), frame();
             press("##xiris_page", "Share##xiris_share");
-            CHECK(clip.rfind("XIris:format=5", 0) == 0);
+            CHECK(clip.rfind("XIris:format=6", 0) == 0);
             clip = "nothing for XIris";
             press("##xiris_page", "Paste##xiris_code"), press("##xiris_page", "Import##xiris_import");
             CHECK(read(yuki) == before);
-            clip = "XIris:format=5;sharpen=0.75;cel=1";
+            clip = "XIris:format=6;sharpen=0.75;cel=1";
             press("##xiris_page", "Paste##xiris_code"), press("##xiris_page", "Import##xiris_import");
             CHECK(read(yuki) == before);
             press("##Popup", "Apply##xiris_import");
@@ -1275,9 +1275,9 @@ int main() {
             const auto is = [&](const char *k, const char *x) { return renderer[k] == x; };
             const auto has = [&](const std::filesystem::path &file, const char *line) { return ("\n" + read(file)).find("\n" + std::string(line) + "\n") != std::string::npos; };
             const auto go = [&](int to) { sent.clear(), in_zone(to), frame(); };
-            const std::string normal = "format=5\nmin_light=0.4\nsun=1\n";
+            const std::string normal = "format=6\nmin_light=0.4\nsun=1\n";
             write(mine, normal.c_str());
-            write(theirs, "format=5\n[103]\nlighting=3\nnight=0.8\nbogus=1\nhdr=1\npreset=1\n[9999]\nnight=1\n");
+            write(theirs, "format=6\n[103]\nlighting=3\nnight=0.8\nbogus=1\nhdr=1\npreset=1\n[9999]\nnight=1\n");
             in_zone(102), command("character Zara"), frame();
             CHECK(is("sun", "1") && is("traced", "0") && is("night", "0.300") && is("min_light", "0.400") && is("dlss", "0"));
             go(103);
@@ -1369,10 +1369,10 @@ int main() {
             // Reset All puts the normal settings back and leaves the zones theirs; another character has none of it.
             command("preferences"), frame(), frame(), frame();
             press("##xiris_page", "Reset All Settings"), press("##Popup_", "Reset Everything##xiris_reset");
-            CHECK(read(mine) == "format=5\n" && is("sun", "1") && is("ambient", "0") && has(theirs, "[103]"));
+            CHECK(read(mine) == "format=6\n" && is("sun", "1") && is("ambient", "0") && has(theirs, "[103]"));
             go(102);
             CHECK(is("sun", "0"));
-            go(103), command("hide"), write(characters / L"Yves.txt", "format=5\n"), command("character Yves"), frame();
+            go(103), command("hide"), write(characters / L"Yves.txt", "format=6\n"), command("character Yves"), frame();
             CHECK(is("sun", "0") && !std::filesystem::exists(characters / L"Yves.txt.zones"));
             go(102), go(103);
             CHECK(sent.empty());
@@ -1382,8 +1382,8 @@ int main() {
             // Sanctorium, a roofed hall.
             for (const auto &r : xi12::native::kZoneRules) CHECK(zone_name(r.zone) && !(r.open && zone_indoors(r.zone)));
             CHECK(zone_indoors(293) && zone_indoors(251));
-            write(characters / L"Quin.txt", "format=5\nsun=1\n");
-            write(characters / L"Quin.txt.zones", "format=5\n[173]\nnight=0.8\n[10001]\nlighting=3\nnight=0.5\ncel=1\n[10002]\ncel=0\n");
+            write(characters / L"Quin.txt", "format=6\nsun=1\n");
+            write(characters / L"Quin.txt.zones", "format=6\n[173]\nnight=0.8\n[10001]\nlighting=3\nnight=0.5\ncel=1\n[10002]\ncel=0\n");
             const auto quin = characters / L"Quin.txt.zones";
             const auto of = [&](int z) { std::string head; for (const auto &[n, lines] : zones_parts(read(quin), head)) if (n == z) return lines; return std::string("none"); };
             in_zone(102), command("character Quin"), frame();
@@ -1430,8 +1430,8 @@ int main() {
             // Upscaling, frame generation, Background FPS (two settings) and DLSS 5's preset (several): the zone's, and back.
             for (const auto &[k, x] : std::map<std::string, std::string>{ { "framegen", "0" }, { "fps_background", "0" }, { "render_background", "0" },
                     { "dlss5_mix", "0" }, { "dlss5_tone", "1" }, { "dlss5_detail", "1" }, { "dlss5_keep", "0" } }) start_values[k] = x;
-            write(characters / L"Xan.txt", "format=5\nsun=1\n");
-            write(characters / L"Xan.txt.zones", "format=5\n[100]\nlighting=3\ndlss=0\n[103]\ndlss=3\nframegen=1\nfps_background=30\nrender_background=30\ndlss5_mix=1\ndlss5_tone=0.3\ndlss5_detail=0.7\ndlss5_keep=0.5\n[104]\ndlss=3\n");
+            write(characters / L"Xan.txt", "format=6\nsun=1\n");
+            write(characters / L"Xan.txt.zones", "format=6\n[100]\nlighting=3\ndlss=0\n[103]\ndlss=3\nframegen=1\nfps_background=30\nrender_background=30\ndlss5_mix=1\ndlss5_tone=0.3\ndlss5_detail=0.7\ndlss5_keep=0.5\n[104]\ndlss=3\n");
             in_zone(102), command("character Xan"), frame();
             const std::map<std::string, std::string> usual = renderer;
             go(103);
@@ -1466,7 +1466,7 @@ int main() {
                     press("/dlss5.dlss5", mark);
                 };
                 start_values["dlss5"] = "1";
-                write(file, "format=5\nsun=1\ndlss5_tone=0.8\ndlss5_keep=0.4\n");
+                write(file, "format=6\nsun=1\ndlss5_tone=0.8\ndlss5_keep=0.4\n");
                 CHECK(login() == 0 && is("dlss5_tone", "0.800") && is("dlss5_keep", "0.400"));
                 choose("NVIDIA's Own");
                 CHECK(preset_now() == 4 && login() == 4 && is("dlss5_keep", "0.400"));
@@ -1475,9 +1475,9 @@ int main() {
                 put_back("##reset_dlss5_tone");
                 CHECK(is("dlss5_tone", "1") && login() == 0 && is("dlss5_tone", "1") && is("dlss5_detail", "0.700"));
                 choose("Balanced"), put_back("##reset_dlss5_preset");
-                CHECK(preset_now() == 5 && read(file) == "format=5\nsun=1\ndlss5_keep=0.5\n" && login() == 5);
+                CHECK(preset_now() == 5 && read(file) == "format=6\nsun=1\ndlss5_keep=0.5\n" && login() == 5);
                 // A file from before that, with the preset itself: a dial saved beside it still stands over it.
-                write(file, "format=5\nsun=1\ndlss5_preset=2\ndlss5_tone=0.8\n");
+                write(file, "format=6\nsun=1\ndlss5_preset=2\ndlss5_tone=0.8\n");
                 CHECK(login() == 0 && is("dlss5_mix", "1") && is("dlss5_tone", "0.800") && is("dlss5_detail", "0.700") && is("dlss5_keep", "0.500"));
             }
             go(103), command("hide"), command("character Yves"), frame();

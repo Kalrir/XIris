@@ -265,9 +265,9 @@ void volumetric_switch(Saved &s, double shafts) {
     else if (shafts == 0) s["shaft_strength"] = "0";
     else s.emplace("shaft_strength", "0.5");
 }
-constexpr int SAVED_FORMAT = 5;   // what a file or a settings code of this XIris means (read_text: what an older one meant)
+constexpr int SAVED_FORMAT = 6;   // what a file or a settings code of this XIris means (read_text: what an older one meant)
 // Settings as key=value lines (a file's, or a settings code's), into `into`: only remembered keys with numbers.
-void read_text(const std::string &lines, Saved &into) {
+void read_text(const std::string &lines, Saved &into, bool zone = false) {
     int format = 1;
     bool lamps_gi_off = false;   // the switch Lamps & Torches in GI, now Lamp GI Intensity's 0 %
     double traced_dlss = 0;      // path tracing's own upscaling mode, before format 3
@@ -296,6 +296,8 @@ void read_text(const std::string &lines, Saved &into) {
     if (format < 3) one_upscaling_mode(into, traced_dlss);
     if (format < 4) effect_groups(into);
     if (format < 5) volumetric_switch(into, shafts);
+    // Older profiles omitted an untouched +10%. Zones inherit any missing settings from the character.
+    if (format < 6 && !zone) into.emplace("sharpen", "0.1");
     // DLSS 5's preset is kept as the values it sets (keep_dlss5_preset). Where a file has the preset itself, a dial saved
     // beside it was sent after it, so that one stands.
     if (const auto it = into.find("dlss5_preset"); it != into.end()) {
@@ -357,7 +359,7 @@ void load_zones() {
     fclose(f);
     for (const auto &[z, lines] : zones_parts(body, head)) {
         Saved read;
-        read_text(head + lines, read);
+        read_text(head + lines, read, true);
         ZoneSettings &own = zones[z];
         for (const auto &[k, v] : read) if (zoned(k) && k != "dlss5_preset") own[k] = v;
         if (const size_t at = ("\n" + lines).find("\nlighting="); at != std::string::npos)
