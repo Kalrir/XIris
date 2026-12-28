@@ -291,7 +291,7 @@ std::vector<Row> display(const C &c) {
             "original detail setting could not be located."
             : c.is("state_detail", "changed") ? "Maximum LOD applies only to XIris scenery because another tool controls the game's original detail setting." : ""),
         toggle("aniso", "Anisotropic Filtering (16x)", "Keeps textures such as roads, floors and walls sharp when viewed at an angle."),
-        slider("sharpen", "Sharpening", 0, 100, PCT, 100, "Adjusts how crisp edges and fine details appear after upscaling or at "
+        slider("sharpen", "Image Sharpness", -100, 100, "%+.0f%%", 100, "Adjusts how crisp edges and fine details appear after upscaling or at "
             "100% render scale. Menus and nameplates are unaffected."),
         slider("picture_brightness", "Brightness", -100, 100, "%+.0f%%", 100, "Makes the world brighter or darker. Black and white stay as they are. Menus, chat and nameplates are unaffected."),
         slider("picture_contrast", "Contrast", -100, 100, "%+.0f%%", 100, "Raises or lowers the difference between light and dark. High values make dark places darker. "

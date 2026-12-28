@@ -104,9 +104,13 @@ float3 sharpened(int2 p, float3 e) {
     const int2 hi = int2(src_size) - 1;
     const float3 b = saturate(src_at(clamp(p + int2(0, -1), 0, hi)).rgb), d = saturate(src_at(clamp(p + int2(-1, 0), 0, hi)).rgb);
     const float3 f = saturate(src_at(clamp(p + int2(1, 0), 0, hi)).rgb), h = saturate(src_at(clamp(p + int2(0, 1), 0, hi)).rgb);
+    const float3 neighbours = b + d + f + h;
+    // At full softness keep half the centre and give each neighbour an eighth.
+    if (sharpen < 0) return lerp(e, neighbours * 0.25, -0.5 * sharpen);
     const float3 lo = min(e, min(min(b, d), min(f, h))), top = max(e, max(max(b, d), max(f, h)));
-    const float3 w = sqrt(saturate(min(lo, 1 - top) / max(top, 1e-5))) * (-1 / lerp(8.0, 5.0, sharpen));
-    return saturate((e + (b + d + f + h) * w) / (1 + 4 * w));
+    const float3 w = sqrt(saturate(min(lo, 1 - top) / max(top, 1e-5))) * -0.2;
+    // Blend the full CAS result so the slider starts continuously at zero.
+    return lerp(e, saturate((e + neighbours * w) / (1 + 4 * w)), sharpen);
 }
 // The name a names-layer pixel belongs to: of the names' rectangles that hold it, the one whose centre is nearest (a name
 // is laid out around its centre); -1: none.
@@ -355,7 +359,7 @@ float4 window_colour(float4 pos, bool hdr, out float3 world) {
     float4 c = resized(pos.xy);
     float3 above = hdr ? max(c.rgb - 1, 0) : 0;
     c = saturate(c);
-    if (sharpen > 0 && all(src_size == dst_size)) c.rgb = sharpened(int2(pos.xy), c.rgb);   // (1:1: DLSS's output)
+    if (sharpen != 0 && all(src_size == dst_size)) c.rgb = sharpened(int2(pos.xy), c.rgb);   // (1:1: DLSS's output)
     if (!one_to_one && cel > 0) { const float f = toned(pos.xy, c.rgb); c.rgb = saturate(c.rgb * f); above *= f; }
     if (!one_to_one && outline > 0) { const float f = 1 - ink_picture.Load(int3(pos.xy, 0)); c.rgb *= f; above *= f; }
     if (!one_to_one && frosted != 0) {   // an Invisible body over the picture, what shows through it frosted (issue 98)

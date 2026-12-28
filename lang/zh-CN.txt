@@ -162,7 +162,7 @@ Maximum LOD applies only to XIris scenery because this game build's original det
 Maximum LOD applies only to XIris scenery because another tool controls the game's original detail setting.=由于其他工具正在控制游戏的原版细节设置，最高细节层级 (LOD) 仅适用于 XIris 绘制的场景。
 Anisotropic Filtering (16x)=各向异性过滤 (16x)
 Keeps textures such as roads, floors and walls sharp when viewed at an angle.=让道路、地面和墙壁等纹理在倾斜视角下保持清晰。
-Sharpening=锐化强度
+Image Sharpness=图像锐度
 Adjusts how crisp edges and fine details appear after upscaling or at 100% render scale. Menus and nameplates are unaffected.=调整超分辨率后或渲染分辨率缩放为 100% 时边缘与细节的锐利程度。菜单和名称不受影响。
 Picture Adjustment=画面调整
 Brightness=亮度

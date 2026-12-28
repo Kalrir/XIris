@@ -162,7 +162,7 @@ Maximum LOD applies only to XIris scenery because this game build's original det
 Maximum LOD applies only to XIris scenery because another tool controls the game's original detail setting.=別のツールがゲーム本来の詳細度設定を制御しているため、最大詳細度 (LOD) は XIris が描画する背景にのみ適用されます。
 Anisotropic Filtering (16x)=異方性フィルタリング (16x)
 Keeps textures such as roads, floors and walls sharp when viewed at an angle.=道、床、壁などのテクスチャを、斜めから見ても鮮明に保ちます。
-Sharpening=シャープネス
+Image Sharpness=シャープネス
 Adjusts how crisp edges and fine details appear after upscaling or at 100% render scale. Menus and nameplates are unaffected.=アップスケーリング後、またはレンダースケール 100% 時の輪郭と細部の鮮明さを調整します。メニューと名前表示には影響しません。
 Picture Adjustment=画質調整
 Brightness=明るさ
