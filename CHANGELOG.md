@@ -1,15 +1,28 @@
 # Changes
 
-## Unreleased
+## 1.0.21
+
+### Moon, weather and hills
 
 - **Moonlight follows the moon.** Nights are bright around the full moon and dark around the new moon, and moonlight takes a
   faint tint of the moon's color that day. **Moon Phase Lighting** and **Moon Color** are under Night & Dark Places.
 - **Gray skies look gray.** Under clouds, rain, snow and fog, light comes from the whole sky and shadows fade, day and night.
   **Overcast Light** sets how much.
 - **Hills block the low sun and moon.** Once the sun or moon sinks behind a hill, a cliff or a tall building, its light is
-  gone there too. Shadows of characters, trees and houses stay short. Ray Tracing and Path Tracing.
+  gone there too. Shadows of characters, trees and houses stay short. **Land Blocks Low Sun & Moon** turns it off. Ray
+  Tracing and Path Tracing.
 - **Set Moon**, on the Diagnostics page, shows any day's moon at any phase.
+
+These are on at first, also with your existing settings. None of them changes anything with Lighting Off.
+
+### Lamps
+
 - **Ray-Traced Lamps is now called Lamps**, as it already was under Path Tracing.
+- **Lamps off now turns off lamps alone.** Spells and the lights that fill rooms and caves stay ray-traced.
+- **The lamp settings change lamps alone.** The lights the game places with no lamp, to fill a room or a cave, keep the
+  game's own strength and range whatever Lamp Intensity, Lamp Range and Indirect Lamp Lighting say. With the usual settings
+  those lights were 175 % as strong and reached three times as far, so some rooms and caves are a little darker.
+- Lamp Intensity no longer changes the light of spells and other effects, which have their own settings.
 - **Light Unlit Lanterns**, under Lamps, turns off the lanterns the game itself leaves dark. It is on at first,
   and a zone can have its own setting.
 - **Candles with no flame no longer give light,** in the Sacrarium, the Eldieme Necropolis [S] and six other zones.
@@ -19,17 +32,63 @@
 - **The lamps in Promyvion and Apollyon stay dark,** as the game has them.
 - No more light from bare rope posts, or from arches and stairways in San d'Oria with no lamp under them.
 - In the Sacrarium, the Phomiuna Aqueducts and on the Ashu Talif, dark lanterns now give light in the color of the zone's own lights.
-- **Lamps off now turns off lamps alone.** Spells and the lights that fill rooms and caves stay ray-traced.
-- **The lamp settings change lamps alone.** The lights the game places with no lamp, to fill a room or a cave, keep the
-  game's own strength and range whatever Lamp Intensity, Lamp Range and Indirect Lamp Lighting say. With the usual settings
-  those lights were 175 % as strong and reached three times as far, so some rooms and caves are a little darker.
-- Lamp Intensity no longer changes the light of spells and other effects, which have their own settings.
+- Mog Houses no longer go by another city's list of lamps.
+
+### Characters
+
+- **Character Brightness works in every lighting mode**, not only Path Tracing. With Lighting Off it does nothing.
+- **Characters in caves are no longer lit twice** under Ray Tracing, so they no longer stand out from the cave around them.
 - **A glowing weapon's light no longer stays behind** on the ground when its wearer leaves the view, or jumps between two
-  characters.
+  characters (#363).
+- **Night Darkness lets go of your character** when you switch to Lighting Off or Shadow Maps.
+- With a drawing limit set, characters no longer smear under DLSS and FSR.
+
+### Picture and frame rate
+
+- **Image Sharpness goes from -100 % to +100 %.** Below zero softens the picture, zero leaves it alone, and low values sharpen
+  more gently than before. New settings start at 0 %; yours stay where they are.
+- **Camera Anti-Jitter**, under Display, steadies the camera along walls. It is off at first (#373).
+- **Background FPS holds what you chose** with frame generation on. It ran at half that at 2x (#363).
+- **The two Multibox choices are now called 1 FPS** and **1 FPS (Faster Response)**. They work as before. With two or three
+  characters, try 15 or 30 FPS first (#363).
+- **Less work for your processor**, most of all in zones with a lot of scenery and at long draw distances.
+
+### DLSS, FSR and graphics cards
+
+- **DLSS works again on PCs with a virtual display**, such as one a streaming app installs. XIris could pick the display's copy
+  of the graphics card, and DLSS was refused. Thanks to chappychaps11 for finding the cause (#361).
+- **If DLSS or FSR can't start, the panel says why**, and the world stays at full size with its lighting. Automatic uses FSR
+  when DLSS doesn't start.
+- **Memory is given back** when lighting, frame generation or the water's reflections have been off for a while. Coming back,
+  the picture can be a little dim for a moment.
+- With two graphics cards that report the same memory, the faster one is used.
+
+### Controllers
+
 - **Controllers work in games started behind another window** under Ashita, as when several are started together. They
   stayed without one until it was plugged in again.
 - **No more pause when an Xbox controller connects** during play, or when something else is plugged in while the game has
   no controller. Other controllers, like a DualSense, still pause the game once as they connect, for less long.
+
+### Settings
+
+- **The Medium preset keeps its lighting.** It came back as Off at the next login.
+- A DLSS 5 preset stays as picked after a login.
+- A slider dragged out of the window keeps its value, and the panel can no longer be made larger than the window.
+- A greyed setting really does nothing now.
+- Talking to an NPC no longer changes your settings while you talk, with some frame rate plugins.
+- **Caves & Indoors** now covers Reisenjima Sanctorium.
+- `xiris.ini` takes `on` and `off` as well as `1` and `0`.
+
+### Fixes
+
+- **Fewer crashes:** when memory runs out, when the screen is reset, and going back to the PlayOnline viewer.
+- **A frozen picture gets another try every second**, where it stayed frozen until you closed the game.
+- **Lighting comes back cleanly** after it has been off for a while, with no bright wedges or dark moment.
+- Very bright light, like the stove in Bastok's Mog House, no longer turns green with contact shading.
+- Plain far-away scenery is no longer drawn over detailed walls in some spots.
+- Invisible characters no longer flicker dark with HDR and NVIDIA's frame generation.
+- XIris can no longer write a memory dump. A hidden setting could, and a dump can hold a login.
 
 ## 1.0.20
 
