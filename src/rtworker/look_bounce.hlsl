@@ -722,6 +722,12 @@ float3 truth_lamps_picked(LampWalk walk, uint picks, float3 p, float3 n, float3 
     }
     return sum / (picks * max(1, max(all.r, max(all.g, all.b)) / 1.5));
 }
+// land_leaves toward a random point of a wide light, so the edge of far land's shadow is soft.
+float land_leaves_soft(float3 p, inout uint rng) {
+    const uint real = asuint(cave.w);
+    float distance;
+    return real && land_hides(scene, p, truth_cone(land_way(real), kLandWide * asfloat(true_job.y), rng), distance) ? 1 - land_share(real) : 1;
+}
 // The direct light on point `p`: the sun or moon from a random point of it (not on the picture's own pixel, `every`:
 // truth_pixel takes the renderer's own share of it there), and the lamps and torches: on the picture's
 // own pixel (`every`) each one within reach, together at most 1.5 of their brightest colour (the lamp pass's rule), or
@@ -735,7 +741,7 @@ float3 truth_direct(float3 p, float3 n, float3 face, float lift, bool along, flo
         const float3 l = truth_cone(sun.xyz, asfloat(true_job.y), rng);
         const float toward = dot(n, l);
         if (toward > 0 && (along || dot(face, l) > 0) && !truth_blocked(p + truth_off(face, l, along) * lift, l, 4000, body_gap, rng))
-            light = sun_colour.rgb * (toward * land_leaves(p));
+            light = sun_colour.rgb * (toward * land_leaves_soft(p, rng));
     }
     const LampWalk walk = lamp_walk(p);
     float3 lamps = 0;
@@ -1190,7 +1196,7 @@ float3 truth_sunlit(uint2 px, Look s, float pixel, inout uint rng) {
         const float reach = traced_more.x, far = reach > 0 ? saturate((view_w(s.d) - 0.85 * reach) / (0.15 * reach)) : 0;
         if ((far > 0 && truth_random(rng) < far) ||
             !truth_blocked(s.p + (turned ? -s.face : truth_off(s.face, l, s.marked)) * s.lift, l, 4000, s.marked ? 0.25 : 0, rng, turned))
-            sunlit = term * lerp(land_leaves(s.p), 1, far);
+            sunlit = term * lerp(land_leaves_soft(s.p, rng), 1, far);
     }
     truth_card = 0;
     shadow_footprint = 0.25;

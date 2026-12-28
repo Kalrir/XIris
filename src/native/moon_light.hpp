@@ -36,23 +36,31 @@ inline MoonLook moon_look(uint32_t seconds) {
 }
 // What that moon does to the night's light: factors on the moon's own light and on the light from the night sky.
 // `phase` (0 to 1): how far its brightness follows the phase and the dark day's moon; `tint` (0 to 1): its colour, at an
-// even brightness and faint even at 1.
-struct MoonFactors { float moon[3]{1, 1, 1}, sky = 1; };
+// even brightness and faint even at 1. `soft`: how much of the moon's light then comes from the whole sky: starlight, which
+// casts no shadow.
+struct MoonFactors { float moon[3]{1, 1, 1}, sky = 1, soft = 0; };
 inline MoonFactors moon_factors(const MoonLook &m, float phase, float tint) {
     MoonFactors f;
-    const float lit = std::pow((std::max)(0.f, (std::min)(1.f, m.lit)), 1.2f);
+    const float shown = (std::max)(0.f, (std::min)(1.f, m.lit)), lit = std::pow(shown, 0.8f), dark = 1.f - shown;
     const float peak = (std::max)(m.colour[0], (std::max)(m.colour[1], m.colour[2]));
     // (a coloured day's moon as bright as any, the white one a little brighter, the dark one half)
-    const float picture = 1.f + 0.65f * ((std::min)(peak, 1.4f) - 1.f);
-    const float gives = (0.15f + 1.15f * lit) * picture;      // full 1.3, new 0.15: starlight, with hardly a shadow
-    const float sky = 0.8f + 0.25f * lit * picture;           // the sky keeps the night playable
+    const float picture = peak > 1.f ? 1.1f : 1.f + 0.65f * (peak - 1.f);
+    const float gives = (0.3f + 0.9f * lit) * picture;        // full 1.2, half 0.8, new 0.3
+    const float sky = 0.85f + 0.2f * lit * picture;           // the sky keeps the night playable
     const float level = 0.2126f * m.colour[0] + 0.7152f * m.colour[1] + 0.0722f * m.colour[2];
     f.sky = 1.f + (sky - 1.f) * phase;
+    f.soft = 0.75f * dark * dark * dark * phase;
     for (int i = 0; i < 3; ++i) {
         const float hue = level > 0.01f ? m.colour[i] / level : 1.f;
-        f.moon[i] = (1.f + (gives - 1.f) * phase) * (1.f + (hue - 1.f) * 0.3f * tint);
+        f.moon[i] = (1.f + (gives - 1.f) * phase) * (1.f + (hue - 1.f) * 0.12f * tint);
     }
     return f;
+}
+// Moonlight looks pale: the eye sees little colour by it, and the zones' own is a strong violet that turns white sand neon.
+// The factors that take a part of a light's colour out, its brightness kept.
+inline void moon_pale(const float light[3], float tint, float out[3]) {
+    const float level = 0.2126f * light[0] + 0.7152f * light[1] + 0.0722f * light[2];
+    for (int i = 0; i < 3; ++i) out[i] = light[i] > 0.01f ? 1.f + (level / light[i] - 1.f) * 0.4f * tint : 1.f;
 }
 // Grey skies: how much of the sun's or moon's light a weather (its folder's name in the zone's files) hands to the whole
 // sky. 0: a clear one, or one whose sky stays open.

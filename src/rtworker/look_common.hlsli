@@ -61,9 +61,10 @@ float3 point_at(int2 px, float w) {
 // Land hides the low sun and moon (Slot::sun_real). Our light never comes from lower than 20 degrees, so shadows keep a
 // sensible length; what stands behind a ridge was then lit by a sun that had set behind it. A second ray goes toward the REAL
 // sun or moon (`real`: its way, packed; 0: none asked), from kLandLift units above the point: whatever stands lower than
-// that over the point casts nothing by it (people, trees, houses keep the raised light's shadows), and what stands taller
+// that over the point casts nothing by it (people, fences, huts and leaves keep the raised light's shadows), and what stands taller
 // casts from its own foot out, so the two shadows leave no lit strip between them. Solid scenery alone.
-static const float kLandLift = 20;
+static const float kLandLift = 8;
+static const float kLandWide = 3;   // its edge as wide as from a light so many times the sun's size: far land, through the evening's haze
 float3 land_way(uint real) {
     const float2 e = float2(int2(real << 16, real) >> 16) / 32767;
     return float3(e.x, -sqrt(saturate(1 - dot(e, e))), e.y);   // (+y is down)

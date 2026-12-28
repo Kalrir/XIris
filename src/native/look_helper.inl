@@ -321,10 +321,11 @@ float sky_seen_[3]{};   // the game's sky as a level floor takes it (sky_level_c
 bool sky_seen_ok_=false;
 bool moon_lit_=false;   // our light this frame the moon's
 // The moon this frame (moon_light.hpp: its day's colour and phase, by the game's clock or the held ones), what grey skies leave
-// of the sun's or moon's light (1: all; the air's light takes it back out), and the way toward the real sun or moon while
+// of the sun's or moon's light (1: all; the air's light takes it back out), `sun_spread_` how much of it comes from the whole
+// sky, by clouds or a new moon (0: none), and the way toward the real sun or moon while
 // it stands low enough for land to hide it (world axes, a unit long; zero: no question asked).
 MoonLook moon_now_{};
-float overcast_kept_=1.f,sun_real_[3]{};
+float overcast_kept_=1.f,sun_spread_=0.f,sun_real_[3]{};
 uint32_t weather_said_=0; int moon_said_=-1;
 uint64_t sky_tint_epoch_=UINT64_MAX;
 // The game's sky this frame as a level floor takes it (look_sky_level); false without a dome this frame.
@@ -363,8 +364,9 @@ void look_sky_tint(const ZoneLight &light,uint64_t epoch,bool own,bool moon) {
 // The moon's phase and day on its light and the night sky's, then grey skies on whichever light is up. `outdoors`: our own
 // light, under the sun and moon. After the sky's colours, which start each frame's factors.
 void look_moon_weather(const ZoneLight &light,const D3DVECTOR &d,bool outdoors) {
-    overcast_kept_=1.f;
+    overcast_kept_=1.f; sun_spread_=0.f;
     const float open=outdoors ? 1.f-cave_share_ : 0.f;
+    float soft=0.f;   // (a new moon's share from the whole sky)
     if (open<=0.f) return;
     const bool steady_sky=light_day_ok_ && light_day_.records<=1;   // (Abyssea: one light all day, no moon to go by)
     if ((look_used_.moon_phase>0.f || look_used_.moon_tint>0.f) && !steady_sky) {
@@ -373,7 +375,13 @@ void look_moon_weather(const ZoneLight &light,const D3DVECTOR &d,bool outdoors) 
         else if (seconds) moon_now_=moon_look(seconds);
         if (seconds || look_used_.moon_stage) {
             const MoonFactors f=moon_factors(moon_now_,look_used_.moon_phase*open,look_used_.moon_tint*open);
-            if (moon_lit_) for (int i=0;i<3;++i) sun_tint_[i]*=f.moon[i];
+            if (moon_lit_) {
+                float now[3],pale[3];
+                for (int i=0;i<3;++i) now[i]=sun_light_diffuse_[i]*sun_tint_[i];
+                moon_pale(now,look_used_.moon_tint*open,pale);
+                for (int i=0;i<3;++i) sun_tint_[i]*=f.moon[i]*pale[i];
+                soft=f.soft;
+            }
             // (the night sky's light with the night's own hours, so nothing steps when the sun and moon change places)
             const float night=night_clock_>=0 ? look_night_share(float(night_clock_%5184000)/3600.f) : 0.f;
             night_ambient_*=1.f+(f.sky-1.f)*night;
@@ -388,8 +396,10 @@ void look_moon_weather(const ZoneLight &light,const D3DVECTOR &d,bool outdoors) 
     // The game keeps a clear day's sun in every weather (it casts no shadows with it). Under a grey sky that light comes from
     // the whole sky: what is taken off the sun or moon goes to the ambient, so open ground stays about as bright.
     uint32_t from=0,to=0; float weight=1.f;
-    if (look_used_.sun_overcast<=0.f || !environment_.weather(from,to,weight)) return;
-    const float dull=weather_dull(from)+(weather_dull(to)-weather_dull(from))*weight,share=dull*look_used_.sun_overcast*open;
+    const bool grey=look_used_.sun_overcast>0.f && environment_.weather(from,to,weight);
+    if (!grey && soft<=0.f) return;
+    const float dull=grey ? weather_dull(from)+(weather_dull(to)-weather_dull(from))*weight : 0.f,clouds=dull*look_used_.sun_overcast*open;
+    const float share=1.f-(1.f-clouds)*(1.f-soft);
     const float length=sqrtf(d.x*d.x+d.y*d.y+d.z*d.z),down=length>0.f ? (std::max)(0.3f,d.y/length) : 0.3f;
     for (int i=0;i<3;++i) {
         const float game=(std::max)(0.05f,float((light.ambient>>(16-8*i))&255)/255.f);
@@ -398,8 +408,8 @@ void look_moon_weather(const ZoneLight &light,const D3DVECTOR &d,bool outdoors) 
         sky_tint_[i]+=moved/(game*(std::max)(0.05f,night_ambient_));
         sun_tint_[i]*=1.f-share;
     }
-    overcast_kept_=1.f-share;
-    if (to!=weather_said_) {
+    overcast_kept_=1.f-clouds; sun_spread_=share;
+    if (grey && to!=weather_said_) {
         weather_said_=to;
         log("native: the weather %.4s: %.0f %% of the sun's or moon's light from the whole sky at frame %llu",reinterpret_cast<const char *>(&to),
             100.0*weather_dull(to)*look_used_.sun_overcast,static_cast<unsigned long long>(r_.frame));
@@ -2930,7 +2940,7 @@ void helper_slot_fill(look::Slot &slot,UINT w,UINT h,const float (&jitter)[2],bo
     // shadows (a ray toward the light from just off the face passes over blockers nearer than the gate, 2 units: the
     // face's own rock around its edge). The helper skips it where our own light draws.
     slot.sun_turned=look_used_.sun ? 2.f : 0.f;
-    slot.sun_soft=slot.sun_own && look_used_.sun_soft ? look_used_.sun_size : 0.f;   // soft shadow edges, with our own light
+    slot.sun_soft=slot.sun_own && look_used_.sun_soft ? look_used_.sun_size+(std::max)(0.f,2.f-look_used_.sun_size)*sun_spread_ : 0.f;   // soft shadow edges, with our own light (wide ones through clouds; 2 the helper's most)
     // Distant Lighting off: the sun's shadows and far cut-outs as far as bounce light's three nearest grids reach.
     slot.sun_reach=look_used_.draw_light ? 0.f : look::bounce_grid_reach(look::bounce_grids_least-1,bounce_spacing_now_>0.f ? bounce_spacing_now_ : 2.f);
     if (scenery_) scenery_->registry.sun_reach=slot.sun_reach;

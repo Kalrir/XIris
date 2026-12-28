@@ -1686,7 +1686,15 @@ int main() {
             }
             MoonLook full, none;
             none.lit = 0;
-            CHECK(moon_factors(full, 1, 0).moon[0] > 1.2f && moon_factors(none, 1, 0).moon[0] < 0.2f);
+            CHECK(moon_factors(full, 1, 0).moon[0] > 1.15f && moon_factors(none, 1, 0).moon[0] < 0.35f);
+            // A new moon's light is starlight, from the whole sky; a full one's its own.
+            CHECK(moon_factors(full, 1, 0).soft == 0.f && moon_factors(none, 1, 0).soft > 0.7f && moon_factors(none, 0, 1).soft == 0.f);
+            const float violet[3]{0.525f, 0.495f, 0.979f};
+            float pale[3];
+            moon_pale(violet, 1, pale);
+            CHECK(violet[2] * pale[2] < 0.85f && std::fabs(0.2126f * violet[0] * pale[0] + 0.7152f * violet[1] * pale[1] + 0.0722f * violet[2] * pale[2] - 0.5364f) < 1e-3f);
+            moon_pale(violet, 0, pale);
+            CHECK(pale[0] == 1.f && pale[2] == 1.f);
             // Grey skies: none on a clear day, most of it under plain clouds, all but nothing left in a blizzard.
             const auto name = [](const char *w) { uint32_t n; std::memcpy(&n, w, 4); return n; };
             CHECK(weather_dull(name("fine")) == 0.f && weather_dull(name("suny")) == 0.f && weather_dull(name("clod")) >= 0.8f && weather_dull(name("bliz")) > 0.9f);

@@ -530,7 +530,7 @@ float2 sun_pixel(uint2 xy) {
                 float distance;
                 if (land_hides(scene, marked ? world_point(px) : ray.Origin, land_way(real), distance)) {
                     hit = land_share(real);
-                    if (soft) shaded = float2(hit, distance);
+                    if (soft) shaded = float2(hit, kLandWide * distance);
                 }
             }
 #endif

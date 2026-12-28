@@ -109,8 +109,8 @@ struct LookOptions {
     float moon_phase = 0.f, moon_tint = 0.f;
     // Land hides the low sun and moon, with our own light and rays: our light never comes from lower than 20 degrees
     // (look_light_height), so what stands behind a ridge was lit by a sun that had set behind it. On, a second ray toward the
-    // real sun or moon, from 20 units up, lets only tall land and buildings take the light away: no long shadows of
-    // people, trees or houses.
+    // real sun or moon, from 8 units up, lets only what stands taller take the light away, as the light sinks: no long
+    // shadows of people, fences or huts.
     uint32_t sun_land = 0;
     // Darker nights, with our own light, outdoors (a zone lit by the sun and moon): from 17:00 to 20:00 the ambient light and
     // the moon's fade toward 1 - 0.75 x night and 1 - 0.35 x night, held to 04:00 and back by 07:00 (look_night_share);
