@@ -4,16 +4,15 @@
 
 ### Moon, weather and hills
 
-- **Moonlight follows the moon.** Nights are bright around the full moon and dark around the new moon, and moonlight takes a
-  faint tint of the moon's color that day. **Moon Phase Lighting** and **Moon Color** are under Night & Dark Places.
-- **Gray skies look gray.** Under clouds, rain, snow and fog, light comes from the whole sky and shadows fade, day and night.
-  **Overcast Light** sets how much.
-- **Hills block the low sun and moon.** Once the sun or moon sinks behind a hill, a cliff or a tall building, its light is
-  gone there too. Shadows of characters, trees and houses stay short. **Land Blocks Low Sun & Moon** turns it off. Ray
-  Tracing and Path Tracing.
+- **Hills block the low sun and moon** under Ray Tracing and Path Tracing. Once the sun or moon sinks behind a hill, a cliff
+  or a tall building, its light is gone there too. Shadows of characters, trees and houses stay short.
+- **Three new sliders for moonlight and gray skies**, all at 0 % until you turn them up:
+  - **Moon Phase Lighting** makes nights bright around the full moon and dark around the new moon.
+  - **Moon Color** gives moonlight a faint tint of the moon's color that day. Both are under Night & Dark Places.
+  - **Overcast Light**, under Sun & Moon, brings light from the whole sky and fades shadows under clouds, rain, snow and fog.
 - **Set Moon**, on the Diagnostics page, shows any day's moon at any phase.
 
-These are on at first, also with your existing settings. None of them changes anything with Lighting Off.
+None of this changes anything with Lighting Off.
 
 ### Lamps
 

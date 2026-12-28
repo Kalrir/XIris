@@ -4129,7 +4129,7 @@ void look_shape_sun(const D3DVECTOR &game,bool own,uint64_t epoch,float keep,int
         const float used=look_light_height(height),use=along<90.f ? used : 180.f-used;
         shaped=real;
         if (use!=along) { ray[0]=cosf(use/degrees)*length; ray[1]=sinf(use/degrees)*length; shaped=true; }
-        if (real && look_used_.sun_land && height>0.f && height<look_land_height) {   // (the tilt below, on the real way too)
+        if (real && look_used_.sun_own && !look_used_.sun_maps && height>0.f && height<look_land_height) {   // (the tilt below, on the real way too)
             const float tilt=look_used_.sun_tilt/degrees,down=sinf(along/degrees);
             sun_real_[0]=-cosf(along/degrees); sun_real_[1]=-down*cosf(tilt); sun_real_[2]=-down*sinf(tilt);
         }

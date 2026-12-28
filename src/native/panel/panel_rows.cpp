@@ -413,8 +413,6 @@ std::vector<Row> sun(const C &c) {
         slider("sun_tilt", "Sun & Moon Light Angle", 0, 45, "%.0f°", 1, "Tilts the direction of sunlight and moonlight southward, "
             "changing the angle of shadows without moving the visible sun or moon.")
             .indent(1).off(!own),
-        toggle("sun_land", "Land Blocks Low Sun & Moon", "Hills, cliffs and tall buildings block the sun and moon once they sink "
-            "behind them. Shadows of characters, trees and houses stay short.").indent(1).off(!own).rays(),
         slider("sun_overcast", "Overcast Light", 0, 100, PCT, 100, "Under clouds, rain, snow and fog, light comes softly from the whole sky "
             "and shadows fade. At 0%, the sun and moon shine as on a clear day.").indent(1).off(!own),
         slider("moon_phase", "Moon Phase Lighting", 0, 100, PCT, 100, "Makes nights brighter around the full moon and darker around the new "
@@ -877,7 +875,7 @@ const std::vector<Page> &layout() {
             { "Detail & Distance", nullptr, { "sharpen", "detail", "aniso", "draw_distance" } },
             { "Picture Adjustment", nullptr, { "picture_brightness", "picture_contrast", "picture_dark", "picture_color", "picture_warmth" } } } },
         { "light", "Light & Shadow", "The World", {
-            { "Sun & Moon", "sun_own", { "@sun", "sun_strength", "sun_tilt", "sun_soft", ">sun_size", "rock_soft", "sun_land", "sun_overcast" } },
+            { "Sun & Moon", "sun_own", { "@sun", "sun_strength", "sun_tilt", "sun_soft", ">sun_size", "rock_soft", "sun_overcast" } },
             { "Shadows", nullptr, { "sun_darkness", "sun_characters_shade", "paint_shade" } },
             { "Ambient Light", "ambient", { "ambient_level" } },
             { "Night & Dark Places", nullptr, { "night", "moon_phase", "moon_tint", "min_light", "cave_light" } },
@@ -1237,7 +1235,7 @@ std::string command(const std::string &key, const std::string &value) {
 const std::vector<std::string> &order() {
     static const std::vector<std::string> list = { "look", "preset", "world", "vsync", "camera_antijitter", "hdr", "hdr_white", "hdr_peak", "hdr_sun", "hdr_sky", "fps_limit", "fps_background", "render_fps", "render_background", "cutscene_speed",
         "detail", "aniso", "sharpen", "picture_brightness", "picture_contrast", "picture_dark", "picture_color", "picture_warmth", "ambient", "ambient_level", "cel", "cel_outline", "cel_width", "cel_detail", "cel_fade", "cel_shade", "cel_tones",
-        "rock_soft", "sun_size", "sun_soft", "sun_maps", "sun_tilt", "sun_land", "sun_overcast", "moon_phase", "moon_tint", "night",
+        "rock_soft", "sun_size", "sun_soft", "sun_maps", "sun_tilt", "sun_overcast", "moon_phase", "moon_tint", "night",
         "bounce_strength", "bounce_sky", "bounce_back", "bounce_colour", "bounce_lamp_strength",
         "cave_light", "min_light", "glow_light", "sun_bounce", "lamp_strength", "lamp_reach", "lamp_size", "lamps_far",
         "lamps_dark", "lamps_body", "lamps_all", "sky_living", "sky_colour", "sky_glow", "sky_sunlight", "sky_tint", "draw_distance", "draw_fog", "draw_light",

@@ -190,7 +190,6 @@ LookOptions look_start() {
     o.rock_soft = 0.1f;
     o.sun_size = 0.65f;
     o.sun_tilt = 15.f, o.night = 0.5f;
-    o.sun_overcast = o.moon_phase = o.moon_tint = 1.f, o.sun_land = 1;
     o.sun_darkness = 0.3f, o.sun_characters_shade = 0.2f;
     o.bounce_strength = 0.75f, o.bounce_colour = 0.75f, o.bounce_floor = 0.35f, o.bounce_lamp_strength = 1.5f;
     o.bounce_caves = 1, o.min_light = 0.75f, o.glow_light = 0.5f;
