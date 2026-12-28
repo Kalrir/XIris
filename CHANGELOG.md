@@ -44,13 +44,14 @@ None of this changes anything with Lighting Off.
 
 ### Picture and frame rate
 
+- **Higher frame rates in busy scenes.** XIris's lighting takes much less work from your processor, most of all in zones with a
+  lot of scenery and at long draw distances. On our test PC, frames in Apollyon take over a third less time than in 1.0.20.
 - **Image Sharpness goes from -100 % to +100 %.** Below zero softens the picture, zero leaves it alone, and low values sharpen
   more gently than before. New settings start at 0 %; yours stay where they are.
 - **Camera Anti-Jitter**, under Display, steadies the camera along walls. It is off at first (#373).
 - **Background FPS holds what you chose** with frame generation on. It ran at half that at 2x (#363).
 - **The two Multibox choices are now called 1 FPS** and **1 FPS (Faster Response)**. They work as before. With two or three
   characters, try 15 or 30 FPS first (#363).
-- **Less work for your processor**, most of all in zones with a lot of scenery and at long draw distances.
 
 ### DLSS, FSR and graphics cards
 
