@@ -190,6 +190,7 @@ LookOptions look_start() {
     o.rock_soft = 0.1f;
     o.sun_size = 0.65f;
     o.sun_tilt = 15.f, o.night = 0.5f;
+    o.sun_overcast = o.moon_phase = o.moon_tint = 1.f, o.sun_land = 1;
     o.sun_darkness = 0.3f, o.sun_characters_shade = 0.2f;
     o.bounce_strength = 0.75f, o.bounce_colour = 0.75f, o.bounce_floor = 0.35f, o.bounce_lamp_strength = 1.5f;
     o.bounce_caves = 1, o.min_light = 0.75f, o.glow_light = 0.5f;
@@ -409,6 +410,10 @@ bool look_apply_command(LookOptions &o, const char *line, bool rays) {
     } else if (n == 3 && is(verb, "ao") && is(word, "view")) {   // contact shading alone (a check)
         ok = flag(count, "off", "on", next.ao_view);
         if (ok && next.ao_view) next.view = next.traced_view = 0;   // (one view at a time)
+    } else if (n == 3 && is(verb, "moon") && is(word, "day")) {   // the held moon's day of the week, 0 Firesday to 7 Darksday
+        float day = 0;
+        ok = number(count, 0, 7, day);
+        if (ok) next.moon_day = uint32_t(day + 0.5f);
     } else if (n == 3 && is(verb, "traced") && is(word, "bounces")) {   // path tracing: bounces traced before the meters, 1 to 3
         float bounces = 0;
         ok = number(count, 1, 3, bounces);

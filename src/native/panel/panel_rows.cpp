@@ -413,6 +413,14 @@ std::vector<Row> sun(const C &c) {
         slider("sun_tilt", "Sun & Moon Light Angle", 0, 45, "%.0f°", 1, "Tilts the direction of sunlight and moonlight southward, "
             "changing the angle of shadows without moving the visible sun or moon.")
             .indent(1).off(!own),
+        toggle("sun_land", "Land Blocks Low Sun & Moon", "Hills, cliffs and tall buildings block the sun and moon once they sink "
+            "behind them. Shadows of characters, trees and houses stay short.").indent(1).off(!own).rays(),
+        slider("sun_overcast", "Overcast Light", 0, 100, PCT, 100, "Under clouds, rain, snow and fog, light comes softly from the whole sky "
+            "and shadows fade. At 0%, the sun and moon shine as on a clear day.").indent(1).off(!own),
+        slider("moon_phase", "Moon Phase Lighting", 0, 100, PCT, 100, "Makes nights brighter around the full moon and darker around the new "
+            "moon. At 0%, every night has the same moonlight.").indent(1).off(!own),
+        slider("moon_tint", "Moon Color", 0, 100, PCT, 100, "Gives moonlight a faint tint of the moon's color, which changes with the "
+            "day of the week.").indent(1).off(!own),
         slider("night", "Night Darkness", 0, 100, PCT, 100, "Adjusts how dark outdoor areas become at night while preserving "
             "lamp lighting.").indent(1).off(!own),
         toggle("sun_soft", "Soft Shadows", "Makes shadows soften farther from the objects casting them, rather than retaining hard edges.").indent(1).off(!own),
@@ -734,7 +742,7 @@ std::vector<Row> checks(const C &c) {
     const std::string on = c.str("check_on", ""), off = c.str("check_off", "");
     // (what Turn All Diagnostics Off puts back, from the values as they are now)
     std::vector<const char *> to_off;
-    for (const char *k : { "lamps_balls", "lamps_heat", "material_check", "sun_stage", "sun_run" }) if (c.on(k)) to_off.push_back(k);
+    for (const char *k : { "lamps_balls", "lamps_heat", "material_check", "sun_stage", "sun_run", "moon_stage" }) if (c.on(k)) to_off.push_back(k);
     R view = row(Kind::View, "view", "Lighting View", "Displays a diagnostic view of part of the rendering process. Only one "
         "lighting, Path Tracing or AO view can be active at a time. Path Tracing pauses during these views except GI "
         "Only.");
@@ -790,6 +798,13 @@ std::vector<Row> checks(const C &c) {
         slider("sun_day_minutes", "Day Length", 0.25, 10, "%.2f min", 1, "Sets how many real-world minutes a full "
             "accelerated visual day takes. FFXI's normal day lasts 57.6 minutes.")
             .indent(1).off(!c.on("sun_run")).check().any_card(),
+        toggle("moon_stage", "Set Moon", "Shows the moon of the selected day and phase, in the sky and in its light. The actual game "
+            "calendar is unaffected.").check().any_card(),
+        choice("moon_day", "Moon Day", { { 0, "Firesday" }, { 1, "Earthsday" }, { 2, "Watersday" }, { 3, "Windsday" }, { 4, "Iceday" },
+            { 5, "Lightningday" }, { 6, "Lightsday" }, { 7, "Darksday" } }, "Selects the day of the week, which sets the moon's color.")
+            .indent(1).off(!c.on("moon_stage")).check().any_card(),
+        slider("moon_lit", "Moon Phase", 0, 100, PCT, 100, "Selects how full the moon is: 0% is a new moon, 100% a full moon.")
+            .indent(1).off(!c.on("moon_stage")).check().any_card(),
         state(stage && stage->compare(0, 11, "unavailable") == 0 ? f(tr("Unavailable %s"), stage->substr(std::min<size_t>(12, stage->size())).c_str()) : ""),
     };
 }
@@ -862,10 +877,10 @@ const std::vector<Page> &layout() {
             { "Detail & Distance", nullptr, { "sharpen", "detail", "aniso", "draw_distance" } },
             { "Picture Adjustment", nullptr, { "picture_brightness", "picture_contrast", "picture_dark", "picture_color", "picture_warmth" } } } },
         { "light", "Light & Shadow", "The World", {
-            { "Sun & Moon", "sun_own", { "@sun", "sun_strength", "sun_tilt", "sun_soft", ">sun_size", "rock_soft" } },
+            { "Sun & Moon", "sun_own", { "@sun", "sun_strength", "sun_tilt", "sun_soft", ">sun_size", "rock_soft", "sun_land", "sun_overcast" } },
             { "Shadows", nullptr, { "sun_darkness", "sun_characters_shade", "paint_shade" } },
             { "Ambient Light", "ambient", { "ambient_level" } },
-            { "Night & Dark Places", nullptr, { "night", "min_light", "cave_light" } },
+            { "Night & Dark Places", nullptr, { "night", "moon_phase", "moon_tint", "min_light", "cave_light" } },
             { "Global Illumination", "sun_bounce", { "bounce_strength", "bounce_sky", "bounce_back", "bounce_colour" } },
             { "Ambient Occlusion", "ao", { "ao_strength", "ao_radius" } },
             { "Path Tracing", nullptr, { "traced_bounces", "traced_lamps", "traced_preset", "traced_regen" } },
@@ -900,7 +915,7 @@ const std::vector<Page> &layout() {
             { "Game", nullptr, { "texture_memory" } } } },
         { "checks", "Diagnostics", nullptr, {
             { "Views", nullptr, { "@checks", "view", "traced_view", "ao_view", "lamps_balls", "lamps_heat", "material_check" } },
-            { "Time of Day", nullptr, { "sun_stage", ">sun_hour", "sun_run", ">sun_day_minutes" } } } },
+            { "Time of Day", nullptr, { "sun_stage", ">sun_hour", "sun_run", ">sun_day_minutes", "moon_stage", ">moon_day", ">moon_lit" } } } },
         { "vr", "VR", nullptr, {
             { "Image Quality", nullptr, { "vr_dlss", "vr_edge", "vr_spacewarp", "vr_ahead", "headset_scale" } },
             { "Menu Panel", nullptr, { "headset_ui_dist", "headset_ui_size", "headset_ui_down", "headset_menu_width", "headset_menu_height" } },
@@ -1222,7 +1237,7 @@ std::string command(const std::string &key, const std::string &value) {
 const std::vector<std::string> &order() {
     static const std::vector<std::string> list = { "look", "preset", "world", "vsync", "camera_antijitter", "hdr", "hdr_white", "hdr_peak", "hdr_sun", "hdr_sky", "fps_limit", "fps_background", "render_fps", "render_background", "cutscene_speed",
         "detail", "aniso", "sharpen", "picture_brightness", "picture_contrast", "picture_dark", "picture_color", "picture_warmth", "ambient", "ambient_level", "cel", "cel_outline", "cel_width", "cel_detail", "cel_fade", "cel_shade", "cel_tones",
-        "rock_soft", "sun_size", "sun_soft", "sun_maps", "sun_tilt", "night",
+        "rock_soft", "sun_size", "sun_soft", "sun_maps", "sun_tilt", "sun_land", "sun_overcast", "moon_phase", "moon_tint", "night",
         "bounce_strength", "bounce_sky", "bounce_back", "bounce_colour", "bounce_lamp_strength",
         "cave_light", "min_light", "glow_light", "sun_bounce", "lamp_strength", "lamp_reach", "lamp_size", "lamps_far",
         "lamps_dark", "lamps_body", "lamps_all", "sky_living", "sky_colour", "sky_glow", "sky_sunlight", "sky_tint", "draw_distance", "draw_fog", "draw_light",

@@ -320,6 +320,12 @@ void night_clear() {
 float sky_seen_[3]{};   // the game's sky as a level floor takes it (sky_level_colour): this zone's last, through a frame without the dome
 bool sky_seen_ok_=false;
 bool moon_lit_=false;   // our light this frame the moon's
+// The moon this frame (moon_light.hpp: its day's colour and phase, by the game's clock or the held ones), what grey skies leave
+// of the sun's or moon's light (1: all; the air's light takes it back out), and the way toward the real sun or moon while
+// it stands low enough for land to hide it (world axes, a unit long; zero: no question asked).
+MoonLook moon_now_{};
+float overcast_kept_=1.f,sun_real_[3]{};
+uint32_t weather_said_=0; int moon_said_=-1;
 uint64_t sky_tint_epoch_=UINT64_MAX;
 // The game's sky this frame as a level floor takes it (look_sky_level); false without a dome this frame.
 bool sky_level_colour(float out[3]) const {
@@ -352,6 +358,51 @@ void look_sky_tint(const ZoneLight &light,uint64_t epoch,bool own,bool moon) {
         for (int i=0;i<3;++i) now[i]=sun_light_diffuse_[i]*sun_tint_[i];
         look_sky_tint_factors(sky_seen_,now,k,f);
         for (int i=0;i<3;++i) sun_tint_[i]*=f[i];
+    }
+}
+// The moon's phase and day on its light and the night sky's, then grey skies on whichever light is up. `outdoors`: our own
+// light, under the sun and moon. After the sky's colours, which start each frame's factors.
+void look_moon_weather(const ZoneLight &light,const D3DVECTOR &d,bool outdoors) {
+    overcast_kept_=1.f;
+    const float open=outdoors ? 1.f-cave_share_ : 0.f;
+    if (open<=0.f) return;
+    const bool steady_sky=light_day_ok_ && light_day_.records<=1;   // (Abyssea: one light all day, no moon to go by)
+    if ((look_used_.moon_phase>0.f || look_used_.moon_tint>0.f) && !steady_sky) {
+        const uint32_t seconds=environment_.world_seconds();
+        if (look_used_.moon_stage) { moon_day_colour(look_used_.moon_day,moon_now_.colour); moon_now_.lit=look_used_.moon_lit; }
+        else if (seconds) moon_now_=moon_look(seconds);
+        if (seconds || look_used_.moon_stage) {
+            const MoonFactors f=moon_factors(moon_now_,look_used_.moon_phase*open,look_used_.moon_tint*open);
+            if (moon_lit_) for (int i=0;i<3;++i) sun_tint_[i]*=f.moon[i];
+            // (the night sky's light with the night's own hours, so nothing steps when the sun and moon change places)
+            const float night=night_clock_>=0 ? look_night_share(float(night_clock_%5184000)/3600.f) : 0.f;
+            night_ambient_*=1.f+(f.sky-1.f)*night;
+            const unsigned day=look_used_.moon_stage ? look_used_.moon_day : seconds/3456%8;
+            if (const int said=int(day)*100+int(moon_now_.lit*20.f); said!=moon_said_) {
+                moon_said_=said;
+                log("native: the moon: day %u of the week (0 Firesday)%s, %.0f %% lit; its light x %.2f %.2f %.2f, the night sky's x %.2f; the game's picture %08X",day,look_used_.moon_stage ? ", held" : "",
+                    100.0*moon_now_.lit,double(f.moon[0]),double(f.moon[1]),double(f.moon[2]),double(f.sky),moon_card_);
+            }
+        }
+    }
+    // The game keeps a clear day's sun in every weather (it casts no shadows with it). Under a grey sky that light comes from
+    // the whole sky: what is taken off the sun or moon goes to the ambient, so open ground stays about as bright.
+    uint32_t from=0,to=0; float weight=1.f;
+    if (look_used_.sun_overcast<=0.f || !environment_.weather(from,to,weight)) return;
+    const float dull=weather_dull(from)+(weather_dull(to)-weather_dull(from))*weight,share=dull*look_used_.sun_overcast*open;
+    const float length=sqrtf(d.x*d.x+d.y*d.y+d.z*d.z),down=length>0.f ? (std::max)(0.3f,d.y/length) : 0.3f;
+    for (int i=0;i<3;++i) {
+        const float game=(std::max)(0.05f,float((light.ambient>>(16-8*i))&255)/255.f);
+        // (night_moon_ and night_ambient_ are multiplied in where the light is used: the moved light keeps the first alone)
+        const float moved=share*(look_used_.bounce_ours ? 1.1f : 0.85f)*down*sun_light_diffuse_[i]*sun_fade_*sun_tint_[i]*night_moon_;
+        sky_tint_[i]+=moved/(game*(std::max)(0.05f,night_ambient_));
+        sun_tint_[i]*=1.f-share;
+    }
+    overcast_kept_=1.f-share;
+    if (to!=weather_said_) {
+        weather_said_=to;
+        log("native: the weather %.4s: %.0f %% of the sun's or moon's light from the whole sky at frame %llu",reinterpret_cast<const char *>(&to),
+            100.0*weather_dull(to)*look_used_.sun_overcast,static_cast<unsigned long long>(r_.frame));
     }
 }
 bool sun_ray_shaped_=false;
@@ -2871,6 +2922,7 @@ void helper_slot_fill(look::Slot &slot,UINT w,UINT h,const float (&jitter)[2],bo
     // DLSS's reset: the motion starts fresh, or the helper's last picture is not last frame's (a gap in hand-offs).
     slot.reset=fresh || !slot.motion_valid || helper_last_frame_!=previous_picture_;
     slot.depth_step=depth16 ? 1.f/65535 : 1.f/16777216;
+    memcpy(slot.sun_real,sun_real_,sizeof sun_real_);
     memcpy(slot.sun_light,sun_ray_,sizeof slot.sun_light);   // (the game's direction unless look_shape_sun shapes it)
     slot.scene_frame=sun_scene_frame_;
     slot.sun_strength=look_used_.sun_strength;
@@ -2921,7 +2973,7 @@ void helper_slot_fill(look::Slot &slot,UINT w,UINT h,const float (&jitter)[2],bo
     // none; during a weather blend toward one, they fade with it).
     const float open=1.f-cave_share_;
     slot.shaft_strength=slot.sun && sun_celestial_ ? look_used_.shaft_strength*open : 0.f;
-    for (unsigned i=0;i<3;++i) slot.shaft_colour[i]=sun_light_diffuse_[i]*sun_fade_*night_moon_*sun_tint_[i];
+    for (unsigned i=0;i<3;++i) slot.shaft_colour[i]=sun_light_diffuse_[i]*sun_fade_*night_moon_*sun_tint_[i]/(std::max)(0.05f,overcast_kept_);   // (the air keeps its light under a grey sky)
     // The air: ground mist in the shafts' walk (so it needs the same light: a zone lit by the sun or moon), and how thick
     // the air is: by the dial, the game's own fog range against kAirFogEnd (a clear day's), between a third and four times.
     slot.mist=slot.sun && sun_celestial_ ? look_used_.mist*open : 0.f;
@@ -4021,6 +4073,7 @@ void look_shape_sun(const D3DVECTOR &game,bool own,uint64_t epoch,float keep,int
     }
     float fade=1.f,ray[3]{d.x,d.y,d.z};
     bool shaped=false;
+    sun_real_[0]=sun_real_[1]=sun_real_[2]=0.f;
     const float length=sqrtf(d.x*d.x+d.y*d.y);
     const D3DMATRIX &v=xf_[0];
     const uint64_t tick=GetTickCount64();
@@ -4066,6 +4119,10 @@ void look_shape_sun(const D3DVECTOR &game,bool own,uint64_t epoch,float keep,int
         const float used=look_light_height(height),use=along<90.f ? used : 180.f-used;
         shaped=real;
         if (use!=along) { ray[0]=cosf(use/degrees)*length; ray[1]=sinf(use/degrees)*length; shaped=true; }
+        if (real && look_used_.sun_land && height>0.f && height<look_land_height) {   // (the tilt below, on the real way too)
+            const float tilt=look_used_.sun_tilt/degrees,down=sinf(along/degrees);
+            sun_real_[0]=-cosf(along/degrees); sun_real_[1]=-down*cosf(tilt); sun_real_[2]=-down*sinf(tilt);
+        }
         if (look_used_.sun_tilt!=0.f) {   // the path turned toward the south (-z): the light travels north as it comes down (below 0: north, mirrored)
             const float tilt=look_used_.sun_tilt/degrees,down=ray[1];
             ray[1]=down*cosf(tilt); ray[2]=down*sinf(tilt); shaped=true;
@@ -4276,6 +4333,7 @@ bool look_sun_frame(const SceneRegistry &scene,const DirectX::XMFLOAT3 &eye,cons
         }
     }
     look_sky_tint(light,scene.epoch,own_state==SunOwnOn,moon_lit_);
+    look_moon_weather(light,d,own_state==SunOwnOn && (marked || d.z==0.f));
     sun_celestial_=sunlike;
     // Without GI, a cave's light is kept as the game draws it from halfway through a blend toward it, and through all of a
     // blend back to the sun (which comes up at its end); with GI, the meters' fill takes it over smoothly.

@@ -104,6 +104,7 @@ cbuffer job : register(b0) {
     float halos;             // halos round lamps and torches (`shafts`): their strength, 0 none
     float reach;             // Distant Lighting off: the shadows' reach in units (Slot::sun_reach; 0: no limit)
     float walk_rays;         // the walk's sun rays (`shafts`): 1 wanted, 0 skipped (halos or streaks alone read none)
+    uint real;               // the way toward the real sun or moon while land can hide it (land_way); 0: not asked
 };
 // How much of a shadow at view distance `w` fades out by `reach`: none to all over its last 15 % (1: not traced at all).
 float far_fade(float w) { return reach > 0 ? saturate((w - 0.85 * reach) / (0.15 * reach)) : 0; }
@@ -524,6 +525,15 @@ float2 sun_pixel(uint2 xy) {
                 shaded = float2(hit, distance);
             } else
                 hit = blocked(ray, footprint, id.xy, candidates, body_rays, gap);
+#ifndef SHADOW_MAPS
+            if (hit == 0 && real && casters.x) {   // lit by the raised light: is the real one behind the land?
+                float distance;
+                if (land_hides(scene, marked ? world_point(px) : ray.Origin, land_way(real), distance)) {
+                    hit = land_share(real);
+                    if (soft) shaded = float2(hit, distance);
+                }
+            }
+#endif
             hit *= 1 - far;
             if (soft && shaded.x > 0) shaded.x *= 1 - far;
             }
@@ -1027,7 +1037,11 @@ void shafts(uint3 id : SV_DispatchThreadID) {
         ray.Origin = eye + way * t;
         const float thick = exp(-0.05 * clamp(3 + eye.y - ray.Origin.y, -40, 400));
         mist += thick;
-        const float visible = 1 - blocked(ray, 8 * (t / stretch) * size.w / projection.y, uint2(px), candidates, body_rays);
+        float visible = 1 - blocked(ray, 8 * (t / stretch) * size.w / projection.y, uint2(px), candidates, body_rays);
+#ifndef SHADOW_MAPS
+        float ridge;
+        if (visible > 0 && real && casters.x && land_hides(scene, ray.Origin, land_way(real), ridge)) visible = 1 - land_share(real);
+#endif
         reached += visible;
         mist_lit += thick * visible;
     }

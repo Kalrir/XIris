@@ -57,5 +57,31 @@ float3 point_at(int2 px, float w) {
     const float3 p = float3((ndc.x * w - z * projection.z) / projection.x, (ndc.y * w - z * projection.w) / projection.y, z);
     return mul(float4(p, 1), inverse_view).xyz;
 }
+#ifndef SHADOW_MAPS
+// Land hides the low sun and moon (Slot::sun_real). Our light never comes from lower than 20 degrees, so shadows keep a
+// sensible length; what stands behind a ridge was then lit by a sun that had set behind it. A second ray goes toward the REAL
+// sun or moon (`real`: its way, packed; 0: none asked), from kLandLift units above the point: whatever stands lower than
+// that over the point casts nothing by it (people, trees, houses keep the raised light's shadows), and what stands taller
+// casts from its own foot out, so the two shadows leave no lit strip between them. Solid scenery alone.
+static const float kLandLift = 20;
+float3 land_way(uint real) {
+    const float2 e = float2(int2(real << 16, real) >> 16) / 32767;
+    return float3(e.x, -sqrt(saturate(1 - dot(e, e))), e.y);   // (+y is down)
+}
+// How much of the answer counts: none from 45 degrees up, all from 35 down.
+float land_share(uint real) { return real ? saturate((0.7071 + land_way(real).y) / 0.1335) : 0; }
+bool land_hides(RaytracingAccelerationStructure land, float3 p, float3 way, out float distance) {
+    RayDesc ray;
+    ray.Origin = p - float3(0, kLandLift, 0);
+    ray.Direction = way;
+    ray.TMin = 0;
+    ray.TMax = 4000;
+    RayQuery<RAY_FLAG_CULL_NON_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
+    q.TraceRayInline(land, RAY_FLAG_NONE, PICTURE_RAYS, ray);
+    q.Proceed();
+    distance = q.CommittedRayT();
+    return q.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
+}
+#endif
 #endif
 #endif

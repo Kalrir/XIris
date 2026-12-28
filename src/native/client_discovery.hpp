@@ -143,6 +143,14 @@ inline ZoneHere zone_here(const ZoneLightKind &k) { return k.known ? zone_here(k
 // False where nothing could be read (no object, no record, a fault).
 struct ZoneLightDay { unsigned records = 0, nested = 0; float scenery[3]{}, actor[3]{}, scenery_now[3]{}, actor_now[3]{}; uint32_t raw_now = 0; };
 bool zone_light_day(uintptr_t object, ZoneLightDay &out);
+// The weathers in use, by their folders' names in the zone's files (+0x20 of the blender's folder: `fine`, `clod`, `rain`
+// ...), and the new one's weight (1, and `from` the same as `to`, outside a blend). False where nothing could be read.
+bool zone_weather(uintptr_t object, uint32_t &from, uint32_t &to, float &weight);
+
+// The two questions the effects ask for the moon's picture: the day of the week (0 to 7) and the phase's step (0 to 11).
+// Each is a routine without arguments: the clock's answer, or a cutscene's.
+struct MoonHooks { uintptr_t weekday = 0, phase = 0; };
+const char *discover_moon(ClientText text, MoonHooks &out);
 
 // The sun's way in the zone object (`arc.zone`'s pointer) at `offset`: three floats, the way the sun's light travels (+y
 // down: the sun is up while y >= 0), written by the arc routine each frame with its orbit's tilt; a fixed light's own
