@@ -100,11 +100,11 @@ cbuffer job : register(b0) {
     float4 cave;             // x: how much of the zone's light is a cave's fixed one (the game's own marker), 0 the sun and moon
                              // to 1: every spot counts that much closed in for the game's light made ours (tune.y);
                              // path tracing: an HDR world's dials (1: as the game draws it), y the sun's or moon's share
-                             // on a lit surface, z the open sky; w: the way toward the real sun or moon while land can
-                             // hide it (look_common.hlsli's land_way, a float's bits; 0: not asked)
+                             // on a lit surface, z the open sky
     float4 water_sun;        // what the water mirrors (Water (Trial)): toward the sun as the game has it (world, unit),
     float4 water_glow;       // the colour of the game's glow round it (black: none this frame), and the fog over what is
     float4 water_fog;        // mirrored: where it starts, ends and is whole (z 0: none), its colour (bits, 0x00RRGGBB)
+    float4 land;             // x, y: the way toward the real sun or moon while land can hide it (land_way); 0: not asked
 };
 #define LOOK_VIEW
 #include "look_common.hlsli"   // (view_w, point_at, card_shown, unoct, hash, effects; PICTURE_RAYS: the pose the picture shows)
@@ -244,9 +244,9 @@ bool shaded(float3 from, float3 way, float reach = 4000, uint mask = METER_RAYS,
 }
 // The share of the sun's or moon's light at `p` that land leaves it (1: the real one is in the open, or not asked).
 float land_leaves(float3 p) {
-    const uint real = asuint(cave.w);
+    const float2 real = land.xy;
     float distance;
-    return real && land_hides(scene, p, land_way(real), distance) ? 1 - land_share(real) : 1;
+    return any(real) && land_hides(scene, p, land_way(real), distance) ? 1 - land_share(real) : 1;
 }
 // The same for a face turned from the light that still carries a share (rounded rock's softened cut), as the sun pass's
 // beyond(): `from` is on the face's far side, inside its own rock, and the backs of solid faces met are passed (up to
@@ -724,9 +724,9 @@ float3 truth_lamps_picked(LampWalk walk, uint picks, float3 p, float3 n, float3 
 }
 // land_leaves toward a random point of a wide light, so the edge of far land's shadow is soft.
 float land_leaves_soft(float3 p, inout uint rng) {
-    const uint real = asuint(cave.w);
+    const float2 real = land.xy;
     float distance;
-    return real && land_hides(scene, p, truth_cone(land_way(real), kLandWide * asfloat(true_job.y), rng), distance) ? 1 - land_share(real) : 1;
+    return any(real) && land_hides(scene, p, truth_cone(land_way(real), kLandWide * asfloat(true_job.y), rng), distance) ? 1 - land_share(real) : 1;
 }
 // The direct light on point `p`: the sun or moon from a random point of it (not on the picture's own pixel, `every`:
 // truth_pixel takes the renderer's own share of it there), and the lamps and torches: on the picture's

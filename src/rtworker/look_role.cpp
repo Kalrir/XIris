@@ -223,19 +223,18 @@ struct SunJob {
     float halos;                        // halos round lamps and torches (`shafts`): their strength, 0 none
     float reach;                        // the shadows' reach (Slot::sun_reach; 0: no limit)
     float walk_rays;                    // the walk's sun rays (`shafts`): 1 where shafts or mist can show them, 0 skipped
-    uint32_t real;                      // the way toward the real sun or moon while land can hide it (land_way); 0: not asked
+    float real[2];                      // the way toward the real sun or moon while land can hide it (land_way); 0: not asked
 };
-static_assert(sizeof(SunJob) == 200, "look_sun.hlsl's job; the root signature holds it as constants (64 values at most with its other parameters)");
+static_assert(sizeof(SunJob) == 204, "look_sun.hlsl's job; the root signature holds it as constants (64 values at most with its other parameters)");
 // Soft shadow edges' constants (look_soft.hlsl `job`).
 struct SoftJob {
     float depth_map[4], size[4], soft[4], pixel[4];
 };
-// Slot::sun_real as the programs take it (look_common.hlsli's land_way): x and z in 16 bits each, up known; 0: not asked.
-uint32_t land_way(const Slot &slot) {
+// Slot::sun_real as the programs take it (look_common.hlsli's land_way): x and z, up known; 0: not asked.
+void land_way(const Slot &slot, float *way) {
     const float *r = slot.sun_real;
-    if (!(r[1] < 0.f) || !(r[0] * r[0] + r[2] * r[2] <= 1.f)) return 0;
-    const auto part = [](float v) { return uint32_t(uint16_t(int16_t(lrintf(v * 32767.f)))); };
-    return part(r[0]) | part(r[2]) << 16;
+    if (!(r[1] < 0.f) || !(r[0] * r[0] + r[2] * r[2] <= 1.f)) way[0] = way[1] = 0.f;
+    else way[0] = r[0], way[1] = r[2];
 }
 // Bounce light's constants (look_bounce.hlsl `job`), one block per job slot.
 struct BounceJob {
@@ -263,6 +262,7 @@ struct BounceJob {
     float cave[4];                      // x: how much of the zone's light is a cave's fixed one (Slot::cave), 0 to 1; y, z: an HDR
                                         // world's dials, the sun's share and the open sky (hdr_dial; 1: as drawn)
     float water_sun[4], water_glow[4], water_fog[4];   // what the water mirrors (Slot's; water_sun a unit long)
+    float land[4];                      // x, y: the way toward the real sun or moon while land can hide it (land_way); 0: not asked
 };
 // look_lamps.hlsli's lamp_job: this job's lamps and torches and a grid of world columns over their reach, each column
 // listing the lamps that can touch it, so a pixel of the picture or a meter's spot looks at those alone; one block a ring
@@ -312,7 +312,7 @@ constexpr uint32_t kSunTable = 0, kLampTable = 12, kAoTable = 24, kRayTables = 3
 // and each pixel's own colour as layered (t10), then the game's sky round the eye (t11, a cube), then the sun pass's hard
 // shadow (t12: its soft edges' `shade`, read by ray tracing's reflections for the glint).
 constexpr uint32_t kTraceTable = kRayTables, kTraceViews = 11, kGenerationViews = kTraceTable + kTraceViews;
-static_assert(sizeof(BounceJob) == 1152 && sizeof(BounceJob) <= kBounceSecond && kBounceSecond + sizeof(BounceJob) <= kBounceThird &&
+static_assert(sizeof(BounceJob) == 1168 && sizeof(BounceJob) <= kBounceSecond && kBounceSecond + sizeof(BounceJob) <= kBounceThird &&
               kBounceThird + sizeof(BounceJob) <= kBounceBlock && kBounceBlock % 256 == 0 && kBounceSecond % 256 == 0 &&
               kBounceThird % 256 == 0, "look_bounce.hlsl's job (VR: a second at kBounceSecond, a third at kBounceThird)");
 constexpr uint32_t kBounceRays = 128;   // look_bounce.hlsl's RAYS
@@ -1960,7 +1960,7 @@ bool Helper::sun_pass(ID3D12GraphicsCommandList2 *list, Opened &g, const Slot &s
     j.jitter[2] = slot.sun_strength < 0.f ? 0.f : slot.sun_strength > 1.f ? 1.f : slot.sun_strength;   // the strength
     j.jitter[3] = mip_bias;
     j.light[0] = lx / len, j.light[1] = ly / len, j.light[2] = lz / len;
-    j.real = land_way(slot);
+    land_way(slot, j.real);
     j.casters[0] = maps || tlas != 0, j.casters[1] = bodies != 0;   // (the maps hold both)
     // The view: L6 step A's check view (1); with our own light also sun only (2) and no sun (3), without it the picture.
     j.casters[2] = slot.sun_own ? (slot.sun_view <= 3 ? slot.sun_view : 0u) : slot.sun_view == 1 ? 1u : 0u;
@@ -2808,7 +2808,7 @@ bool Helper::bounce_pass(ID3D12GraphicsCommandList2 *list, const Slot &slot, uns
     const bool lit = len > 1e-6f && (slot.bounce_sun[0] > 0 || slot.bounce_sun[1] > 0 || slot.bounce_sun[2] > 0);
     if (lit)
         j.sun[0] = lx / len, j.sun[1] = ly / len, j.sun[2] = lz / len, j.sun[3] = 1;
-    if (const uint32_t real = land_way(slot)) std::memcpy(&j.cave[3], &real, sizeof real);
+    land_way(slot, j.land);
     const auto unit = [](float v) { return v > 0.f ? (v < 1.f ? v : 1.f) : 0.f; };
     for (unsigned k = 0; k < 3; ++k) {
         j.sun_colour[k] = slot.bounce_sun[k] > 0 ? slot.bounce_sun[k] : 0.f;
@@ -3272,7 +3272,7 @@ bool Helper::traced_air(ID3D12GraphicsCommandList2 *list, Opened &g, const Slot 
     j.depth_map[3] = depth_step(slot);
     j.size[0] = float(width), j.size[1] = float(height), j.size[2] = 1.f / float(width), j.size[3] = 1.f / float(height);
     j.jitter[3] = mip_bias;
-    j.real = land_way(slot);
+    land_way(slot, j.real);
     j.light[0] = lx / len, j.light[1] = ly / len, j.light[2] = lz / len;   // (light[3] 0: no dials, the walk alone)
     j.casters[0] = tlas != 0, j.casters[1] = bodies != 0;
     j.casters[3] = slot.sun_own != 0;
