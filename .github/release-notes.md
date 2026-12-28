@@ -17,3 +17,4 @@ Workspace's drafts and whoever prepares a release both follow this page.
 - Only what is in this release. No promises, no guesses about speed: a number only if it was measured.
 - Don't name other people's add-ons or plugins. "Some frame rate plugins" is enough.
 - Thank people who found or made something by name. Add the issue as (#123), never "fixes #123".
+- A Workspace draft cites pull requests so nothing is missed. The published texts cite only issues players opened.
