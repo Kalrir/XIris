@@ -900,10 +900,11 @@ void lamps(uint3 id : SV_DispatchThreadID) {
 // Solid scenery and bodies block (the sun pass's own nearest-blocker test); trees, grass and fences do not (nearest()'s
 // `cutouts`).
 // The way for a pixel: its place in the 8 x 8 block, shuffled (times 37 in 64, a full turn through all of them), as one
-// of 8 rings by 8 steps around, each ring turned against the last.
+// of 8 rings by 8 steps around, each ring turned by a part of a step against the last (0.618 of a whole turn is nearly
+// five steps: every ring on the same 8 ways, a star of streaks round a character under a grey sky).
 float3 way_of(uint2 px) {
     const uint i = (((px.x & 7) + 8 * (px.y & 7)) * 37) & 63;
-    const float u = ((i & 7) + 0.5) / 8, turn = 6.2831853 * (((i >> 3) + 0.5) / 8 + 0.618034 * (i & 7));
+    const float u = ((i & 7) + 0.5) / 8, turn = 6.2831853 * ((i >> 3) + 0.5 + 0.618034 * (i & 7)) / 8;
     const float r = sqrt(u);
     return float3(r * cos(turn), r * sin(turn), sqrt(1 - u));
 }

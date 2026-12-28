@@ -1,5 +1,9 @@
 <!-- Write "For #N" for the issue this belongs to. The words close, fix or resolve before a number close that issue at the merge. -->
 
+## Release notes
+
+<!-- One or two short bullets in a player's words, or "No user-facing changes." See .github/release-notes.md. Leave CHANGELOG.md to the release. -->
+
 ## What changes
 
 ## Why

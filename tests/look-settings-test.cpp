@@ -1699,14 +1699,14 @@ int main() {
             const auto name = [](const char *w) { uint32_t n; std::memcpy(&n, w, 4); return n; };
             CHECK(weather_dull(name("fine")) == 0.f && weather_dull(name("suny")) == 0.f && weather_dull(name("clod")) >= 0.8f && weather_dull(name("bliz")) > 0.9f);
             LookOptions m;
-            CHECK(m.sun_overcast == 0.f && m.moon_phase == 0.f && m.moon_tint == 0.f && !m.sun_land);
-            CHECK(look_start().sun_overcast == 1.f && look_start().moon_phase == 1.f && look_start().moon_tint == 1.f && look_start().sun_land == 1);
-            CHECK(look_apply_command(m, "sun overcast 0.5") && look_apply_command(m, "moon phase 0.25") && look_apply_command(m, "moon tint 1") && look_apply_command(m, "sun land on"));
-            CHECK(m.sun_overcast == 0.5f && m.moon_phase == 0.25f && m.moon_tint == 1.f && m.sun_land == 1 && !look_apply_command(m, "moon tint 2"));
+            CHECK(m.sun_overcast == 0.f && m.moon_phase == 0.f && m.moon_tint == 0.f);
+            CHECK(look_start().sun_overcast == 0.f && look_start().moon_phase == 0.f && look_start().moon_tint == 0.f);   // (the player turns them up)
+            CHECK(look_apply_command(m, "sun overcast 0.5") && look_apply_command(m, "moon phase 0.25") && look_apply_command(m, "moon tint 1"));
+            CHECK(m.sun_overcast == 0.5f && m.moon_phase == 0.25f && m.moon_tint == 1.f && !look_apply_command(m, "moon tint 2"));
             CHECK(look_apply_command(m, "moon stage on") && look_apply_command(m, "moon day 7") && look_apply_command(m, "moon lit 0") && m.moon_day == 7 && !look_apply_command(m, "moon day 8"));
             LookOptions off = m;
             off.sun_own = 0;   // the game's own light: none of it
-            CHECK(look_effective(off).sun_overcast == 0.f && look_effective(off).moon_phase == 0.f && look_effective(off).moon_tint == 0.f && !look_effective(off).sun_land);
+            CHECK(look_effective(off).sun_overcast == 0.f && look_effective(off).moon_phase == 0.f && look_effective(off).moon_tint == 0.f);
         }
         {   // The living sky against the game's own sky (the game's sky data, December 14, 2026).
             // A level floor under one colour takes that colour; a dark zenith pulls the mean below the horizon's.

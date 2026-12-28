@@ -102,16 +102,11 @@ struct LookOptions {
     // offers 0 to 45); 0: the game's path.
     float sun_tilt = 0.f;
     // Grey skies, with our own light: in a dull weather the sun's or moon's light comes from the whole sky instead, that
-    // much of it (moon_light.hpp's weather_dull), so shadows fade and open ground stays as bright. 0 (as in clear weather) to 1.
+    // much of it (moon_light.hpp's weather_dull), so shadows fade and open ground stays as bright. 0 (as in clear weather; at first) to 1.
     float sun_overcast = 0.f;
     // The moon's light by its phase and day, with our own light (moon_light.hpp): how far its brightness follows them, and how
-    // much of the picture's colour that day it takes. 0 (every night alike, the zone's own colour) to 1.
+    // much of the picture's colour that day it takes. 0 (every night alike, the zone's own colour; at first) to 1.
     float moon_phase = 0.f, moon_tint = 0.f;
-    // Land hides the low sun and moon, with our own light and rays: our light never comes from lower than 20 degrees
-    // (look_light_height), so what stands behind a ridge was lit by a sun that had set behind it. On, a second ray toward the
-    // real sun or moon, from 8 units up, lets only what stands taller take the light away, as the light sinks: no long
-    // shadows of people, fences or huts.
-    uint32_t sun_land = 0;
     // Darker nights, with our own light, outdoors (a zone lit by the sun and moon): from 17:00 to 20:00 the ambient light and
     // the moon's fade toward 1 - 0.75 x night and 1 - 0.35 x night, held to 04:00 and back by 07:00 (look_night_share);
     // lamps and torches keep theirs, so they stand out. 0: the game's nights; 0 to 1. (VanaCore's night and its ratios.)
@@ -504,7 +499,6 @@ inline constexpr LookSetting kLookSettings[] = {
     look_number("sun_overcast", "sun overcast", "native.sun_overcast", &LookOptions::sun_overcast, 0, 1),
     look_number("moon_phase", "moon phase", "native.moon_phase", &LookOptions::moon_phase, 0, 1),
     look_number("moon_tint", "moon tint", "native.moon_tint", &LookOptions::moon_tint, 0, 1),
-    look_switch("sun_land", "sun land", "native.sun_land", &LookOptions::sun_land),
     look_number("mist", "mist", "native.mist", &LookOptions::mist, 0, 1),
     look_number("bounce_lamp_strength", "bounce lampstrength", "native.rt_bounce_lamp_strength", &LookOptions::bounce_lamp_strength, 0, 3),
     look_switch("lamps_own", "lamps", "native.rt_lamps", &LookOptions::lamps_own),
@@ -654,8 +648,10 @@ inline float look_light_height(float height) {
     const float used = 90.f - (90.f - height) * 0.9f;
     return used < 20.f ? 20.f : used;
 }
-// Below this height of the real sun or moon, land is asked whether it hides it (`sun_land`); the answer comes in over the
-// last 10 degrees of it (look_common.hlsli's land_hides).
+// Below this height of the real sun or moon, land is asked whether it hides it, always with our own light and rays: our
+// light never comes from lower than 20 degrees (look_light_height), so what stands behind a ridge was lit by a sun that had
+// set behind it. A second ray toward the real sun or moon, from 8 units up, lets only what stands taller take the light
+// away: no long shadows of people, fences or huts. The answer comes in over the last 10 degrees (look_common.hlsli's land_hides).
 inline constexpr float look_land_height = 45.f;
 // Its light's share at dawn and dusk: what level ground would lose as the light sinks to its real height, which
 // the height used keeps from it; none at the horizon. (December 15, 2026: in place of an ease over a set angle, which at
@@ -792,7 +788,7 @@ inline LookOptions look_effective(const LookOptions &o) {
     if (e.traced && e.sun && !e.sun_maps) e.sun_own = e.sun_bounce = e.bounce_ours = e.lamps_own = 1;
     // Shadow maps: as on a card without ray tracing (the frame sets them on such a card: look_frame.inl). What needs rays
     // is off, also where a check would hold it on; the views of it fall back to the picture below.
-    if (e.sun_maps) e.sun_bounce = e.lamps_own = e.ao = e.ao_view = e.traced = e.traced_view = e.sun_land = 0;
+    if (e.sun_maps) e.sun_bounce = e.lamps_own = e.ao = e.ao_view = e.traced = e.traced_view = 0;
     // The master off: the game's picture, the game's stepped sun and moon included (sun_smooth does not need `sun`).
     if (!o.look) e.world = e.resize = e.names_after = e.motion = e.jitter = e.mip_bias = e.aniso = e.helper = e.view = e.dlss = e.sun = e.sun_smooth = e.framegen = e.dlss5 = e.detail = e.hdr = 0;
     if (!o.look) { e.sharpen = 0.f; e.cel = 0; e.mist = 0.f; }
@@ -816,7 +812,7 @@ inline LookOptions look_effective(const LookOptions &o) {
         e.lamps_own = 0;    // lamps of our own are lit from our own light's surface
         e.ao = e.ao_view = 0;   // contact shading starts from our own light's exact surface
         e.sun_tilt = 0.f; e.night = 0.f;
-        e.sun_overcast = e.moon_phase = e.moon_tint = 0.f; e.sun_land = 0;
+        e.sun_overcast = e.moon_phase = e.moon_tint = 0.f;
         e.traced_characters = 1.f;   // Character Brightness is a dial on our own light
         if (e.view == ViewSunOnly || e.view == ViewNoSun) e.view = ViewPicture;
     } else e.sun_strength = 1.f;   // with our own light, Shadow darkness sets the shade (strength would split it in two)
