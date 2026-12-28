@@ -17,7 +17,7 @@ uint64_t attached_devices() {
 }
 PadSearch *PadSearch::live_ = nullptr;
 PadSearch::Search PadSearch::search_ = nullptr;
-void PadSearch::init() {
+void PadSearch::init(HWND window) {
     PadSearchCall found{};
     if (const char *missing = discover_pad_search(ClientText::loaded(reinterpret_cast<uintptr_t>(GetModuleHandleW(L"FFXiMain.dll"))), found)) {
         log("native: the game's gamepad search is left as it is (%s not found)", missing); return;
@@ -25,6 +25,7 @@ void PadSearch::init() {
     search_ = reinterpret_cast<Search>(found.search);
     if (!redirect(found.call, reinterpret_cast<uintptr_t>(&hook))) return;
     site_ = found;
+    window_ = window;
     live_ = this;
     log("native: the game's gamepad search waits for a device to be plugged in or out");
 }
@@ -37,9 +38,14 @@ void PadSearch::frame() {
     if (live_ == this && !*reinterpret_cast<const uint8_t *>(site_.enabled)) devices_ = 0;   // (switched on again, it searches once whatever is plugged in)
 }
 void __fastcall PadSearch::hook(void *input, void *) {
+    if (!live_) { search_(input); return; }
     const auto now = attached_devices();
-    if (live_ && now && now == live_->devices_) return;
-    if (live_) live_->devices_ = now;
+    const bool front = GetForegroundWindow() == live_->window_;
+    if (now && now == live_->devices_ && !(front && live_->behind_)) return;
+    live_->devices_ = now;
+    live_->behind_ = !front;
+    const auto start = GetTickCount64();
     search_(input);
+    log("native: the game searched for a gamepad %s (%llu ms)", front ? "in front" : "behind another window", GetTickCount64() - start);
 }
 }

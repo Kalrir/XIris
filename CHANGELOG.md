@@ -19,6 +19,8 @@
 - Lamp Intensity no longer changes the light of spells and other effects, which have their own settings.
 - **A glowing weapon's light no longer stays behind** on the ground when its wearer leaves the view, or jumps between two
   characters.
+- **Controllers work in games started behind another window** under Ashita, as when several are started together. They
+  stayed without one until it was plugged in again.
 
 ## 1.0.20
 
