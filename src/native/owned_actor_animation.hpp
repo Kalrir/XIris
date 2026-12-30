@@ -31,7 +31,7 @@ public:
     // one frame old.
     bool capture(uint32_t actor, uint32_t model, uint32_t manager, uint32_t motion_start, const char **cause = nullptr,
                  float look_steps = 0, const float *place_position = nullptr, const float *place_direction = nullptr);
-    std::shared_ptr<scene::PoseData> evaluate(uint64_t model) const;
+    std::shared_ptr<scene::PoseData> evaluate() const;
     // Continue a retained look from the late shared pose if native input becomes unavailable.
     void retain_shared_look(const std::array<float, 3> &eased);
     // Whether the captured placement matrix (scene::AnimationData::root: a body the game lays on the ground, or holds

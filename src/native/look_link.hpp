@@ -93,6 +93,9 @@ class LookLink {
     // A new generation of shared textures (sizes and formats from `g`; its number is assigned here). The caller keeps
     // the old textures until its own GPU is done with them.
     bool publish(const look::Generation &g, Textures &out);
+    // Nothing has wanted the pictures for a while: the helper lets go of the last generation too (it otherwise keeps it until
+    // a newer one). The caller lets go of its own; the next publish makes new ones.
+    void let_pictures_go();
     // The gate, at the cut, with no CPU wait: alive, Ready, `generation` acknowledged, done not past the last hand-off.
     bool usable(uint64_t generation, const char *&why);
     // On the renderer's queue, right after the inputs' submission: writes the slot (its n is set here), then
@@ -137,6 +140,11 @@ class LookLink {
     // The frames between two NVIDIA allows on this card (0 until the helper first made frame generation).
     // (local zonecull weather) The last hand-off whose finished result got the helper's own rain or snow (its low 32 bits).
     unsigned weather_drawn() const { return control_ ? unsigned(InterlockedCompareExchange(&control_->weather_drawn, 0, 0)) : 0; }
+    // (local zonecull weather, step 4) How open to the sky the player stands (look::Control::weather_open), 0 to 1; not known: 1.
+    float weather_open() const {
+        const LONG v = control_ ? InterlockedCompareExchange(&control_->weather_open, 0, 0) : 0;
+        return v & 256 ? float(v & 255) / 255.f : 1.f;
+    }
     unsigned between_most() const { return control_ ? unsigned(InterlockedCompareExchange(&control_->between_most, 0, 0)) : 0; }
     // AMD's Ray Regeneration (path tracing's grain with FSR, where asked for): look::PartOff / PartReady / PartFailed.
     long regen_state() const { return control_ ? InterlockedCompareExchange(&control_->regen_state, 0, 0) : look::PartOff; }
@@ -163,11 +171,16 @@ class LookLink {
     // helper's state for them (look::PartOff / PartReady / PartFailed and why).
     ID3D12Resource *bounce_light() const { return bounce_light_.Get(); }
     ID3D12Resource *bounce_reach() const { return bounce_reach_.Get(); }
-    // Bounce light's two pictures made now, if they are not (once a link: after a failure, not again). True: they are
-    // there, and a generation may then ask the helper to open bounce light (look::GenerationBounce).
+    // Bounce light's two pictures made now, if they are not (once a link: after a failure, not again; ones that were let go
+    // are tried again every 30 seconds). True: they are there, and a generation may then ask the helper to open bounce light
+    // (look::GenerationBounce).
     bool make_bounce();
     // ... let go (the helper could not open bounce light: it holds none of them then).
     void drop_bounce();
+    // Nothing has wanted bounce light for a while: its two pictures let go, and the helper's own memory for it with them
+    // (it keeps its programs). make_bounce brings both back, with no new generation. Only once bounce_status says ready.
+    void let_bounce_go();
+    bool bounce_resting() const { return bounce_resting_; }   // ... let go so, and not made again yet
     // They were tried on this link and are not there (no memory, or let go after the helper's failure).
     bool bounce_unmade() const { return bounce_tried_ && !bounce_light_; }
     void bounce_status(long &state, unsigned &result) const;
@@ -242,5 +255,8 @@ class LookLink {
     bool nvidia_early_ = false;
     uint32_t light_early_ = look::EarlyAll;   // (every part at the start, as before version 54, unless the renderer says)
     bool bounce_tried_ = false;               // make_bounce tried on this link
+    ULONGLONG bounce_tried_at_ = 0;           // ... when last
+    bool bounce_resting_ = false;             // let_bounce_go let them go: they may be made again
+    uint64_t bounce_number_ = 0;              // the last pair made (Control::bounce_pictures)
 };
 }

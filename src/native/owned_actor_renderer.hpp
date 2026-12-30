@@ -71,7 +71,7 @@ inline bool owned_actor_current(const SceneRegistry &scene,const SceneObject &o)
         o.owned_deformation->assets_owner==o.owned_assets_owner && o.owned_deformation->assets_revision==o.owned_assets_revision &&
         o.owned_materials->current(o.actor,o.owned_assets_model,scene.actor_scene_ticks);
 }
-// Lighting can use retained geometry after a distance or budget release.
+// A body the game unloaded keeps its geometry only with the VR extra (SceneRegistry::drop_unloaded_copy).
 // Eye admission separately preserves the game's model limits by default.
 // Only a view (main or eye) may admit an Invisible body; lighting keeps logical hiding.
 inline bool owned_actor_retained(const SceneRegistry &scene,const SceneObject &o,bool eye_view=false) {
@@ -180,6 +180,7 @@ private:
     OwnedActorGpuOutput gpu_spare_;
     const ID3D12Resource *shown_buffer_=nullptr;
     uint64_t shown_frame_=UINT64_MAX;
+    uint64_t shown_picture_=UINT64_MAX;   // ... and as the motion counts (MotionSink::frame: pictures, not game updates)
     uint32_t entity_=0;
     UploadAlloc streams_{};
     UINT size_class_=0;

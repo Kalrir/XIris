@@ -228,6 +228,10 @@ std::shared_ptr<OwnedActorAssets> capture_owned_actor_assets(uint32_t model, uin
     }
     assets->counter_proxy_mesh=assets->counter_proxy_mesh && assets->parts.size()==1;
     if (assets->parts.empty()) return refuse("model has no drawable mesh parts");
+    if (const auto rig = animation_input::resident(rd(model + 0xc), manager)) {
+        const uint16_t bones = read<uint16_t>(rig + 0x32);
+        for (const FaceRig &r : kFaceRigs) if (r.bones == bones) { assets->face = face_rig(bones, reinterpret_cast<const uint8_t *>(rig + 0x34)); break; }
+    }
     if (assets->cloth_parts) {
         // Collision spheres: 64 slots of 18 bytes, 0x6c past the skeleton's point table.
         const auto rig = animation_input::resident(rd(model + 0xc), manager);

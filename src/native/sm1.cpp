@@ -1242,7 +1242,6 @@ Result Gen::run()
         return res_;
     }
     version_ = t_[0];
-    res_.version = version_;
     ver_ = ver_of(version_);
     if (vs_ ? (!is_vs_version(version_) || ver_ < 0x0100 || ver_ > 0x0101)
             : (!is_ps_version(version_) || ver_ < 0x0100 || ver_ > 0x0104)) {

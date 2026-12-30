@@ -7,6 +7,8 @@
 WeatherState weather_{};
 uint64_t weather_epoch_=UINT64_MAX,weather_note_tick_=0;
 uint64_t weather_frame_=UINT64_MAX;   // the frame look_weather_frame last ran on (a frame of our light)
+// Whether that was this picture or the last one (frames count game updates: with a drawing limit several pass between two).
+bool weather_lately() const { return weather_frame_!=UINT64_MAX && drawn_lately(weather_frame_,r_.frame,previous_picture_); }
 int64_t weather_qpc_=0;            // ... and when (the performance counter: GetTickCount64 steps by 16 ms, and what falls would judder)
 int weather_said_=-2;              // the weather last logged (-2: none since the log was turned on)
 int weather_used_=-1;              // the weather the look takes now (forced or the game's; -1: not known)
@@ -16,6 +18,7 @@ unsigned weather_recon_lines_=0;
 uint32_t weather_recon_flashes_=0;
 unsigned weather_recon_others_=0;
 std::vector<uint64_t> weather_recon_seen_;
+uint32_t weather_salt_=0;           // (each session its own patterns on characters: weather_roll.hpp)
 float weather_dt_=0.f;             // seconds since the frame before (a stall: at most half of one)
 int weather_kind_now_=0;           // what the element being drawn is of the game's weather (look_weather_hides: 1 rain, 2 snow, 3 lightning, 4 snow smoke)
 bool weather_watch_=false;         // the game's weather elements are looked at in the effect dispatch (look_weather_hides)
@@ -32,7 +35,7 @@ void look_weather_frame(uint64_t epoch) {
     const double passed=weather_qpc_ && rate.QuadPart>0 ? double(now.QuadPart-weather_qpc_)/double(rate.QuadPart) : 0.;
     const float dt=passed>0. ? float((std::min)(passed,0.5)) : 0.f;   // (a stall counts as half a second)
     weather_qpc_=now.QuadPart;
-    if (weather_frame_!=UINT64_MAX && r_.frame-weather_frame_>1) weather_.lightning.cut();   // (frames without the weather: no second rise)
+    if (weather_frame_!=UINT64_MAX && !weather_lately()) weather_.lightning.cut();   // (frames without the weather: no second rise)
     weather_frame_=r_.frame;
     uint32_t raw=0;
     const int game=environment_.weather_id(&raw);
@@ -44,9 +47,11 @@ void look_weather_frame(uint64_t epoch) {
     }
     weather_dt_=dt;
     const uint32_t begun=weather_.lightning.begun;
-    weather_.step(dt,used);   // (not known: no rain, the ground dries)
+    weather_.step(dt,used,r_.look_link.weather_open()*weather_open_);   // (not known: no rain, the ground dries)
     if (zc_weather_log>0 && weather_.lightning.begun!=begun)
         log("zonecull: weather: our flash %u at frame %llu%s",weather_.lightning.begun,static_cast<unsigned long long>(r_.frame),weather_.lightning.bolt>0.f ? ", with a bolt" : "");
+    if (!weather_salt_) weather_salt_=uint32_t(now.QuadPart)|1u;
+    weather_rolls={environment_.local_id(),weather_mix(weather_salt_,weather_.body.turn),weather_mix(~weather_salt_,weather_.others.turn)};
     weather_used_=used;
     weather_open_=1.f-(cave_share_<0.f ? 0.f : cave_share_>1.f ? 1.f : cave_share_);
     // Whether the game's own weather is looked at: only while something falls or it storms (no cost in clear weather).
@@ -67,9 +72,11 @@ void look_weather_frame(uint64_t epoch) {
         } else if (tick-weather_note_tick_>=15000) {
             weather_note_tick_=tick;
             scene_wind_.log_sway();
+            log("zonecull: weather: the player wet %.2f, frost %.2f, sand %.2f (sky over them %.2f); others wet %.2f, frost %.2f, sand %.2f",weather_.body.wet,weather_.body.frost,weather_.body.sand,
+                r_.look_link.weather_open()*weather_open_,weather_.others.wet,weather_.others.frost,weather_.others.sand);
             log("zonecull: weather %d (%s): ground wet %.3f, puddles %.3f, rain %.2f, snow %.2f, open %.2f, wind %.1f %.1f, fall %.1f, veil %.2f, leaves %.2f, dust %.2f, trees bend %.2f (ours %.2f), wet surfaces %s, ours drawn %s",
                 used,weather_name(used),weather_.wet,weather_.puddle,weather_.rain,weather_.snow,weather_open_,weather_.wind[0],weather_.wind[1],weather_.fall,
-                weather_.haze,weather_.leaves,weather_.dust,weather_.bend(),weather_.bend_ours(),zc_weather_wet_off>0 ? "off" : "on",weather_hides(r_.frame,weather_frame_,tick,weather_drawn_tick_,true) ? "yes" : "no");
+                weather_.haze,weather_.leaves,weather_.dust,weather_.bend(),weather_.bend_ours(),zc_weather_wet_off>0 ? "off" : "on",weather_hides(weather_lately(),tick,weather_drawn_tick_,true) ? "yes" : "no");
         }
     } else weather_said_=-2;
     if (weather_recon_until_ && (tick>weather_recon_until_ || zc_weather_log<=0)) {
@@ -81,7 +88,7 @@ void look_weather_frame(uint64_t epoch) {
 // (step 3) The weather's wind for the zone's swaying pieces, before their update (device.cpp's snapshot): the frame before's.
 void look_weather_gusts() {
     SceneWind::Gusts g;
-    if (weather_frame_!=UINT64_MAX && r_.frame-weather_frame_<=1 && look_used_.weather_fx && look_used_.sun && !(zc_weather_parts&ZcWindOff)) {
+    if (weather_lately() && look_used_.weather_fx && look_used_.sun && !(zc_weather_parts&ZcWindOff)) {
         for (int i=0;i<3;++i) g.moved[i]=weather_.snow_at[i];
         g.clock=weather_.clock; g.bend=weather_.bend();
         g.ours=weather_.bend_ours()*look_used_.weather_wind*weather_open_;
@@ -102,6 +109,14 @@ void look_weather_slot(look::Slot &slot) {
     float *w=slot.weather;
     for (float &v:slot.weather) v=0.f;
     w[27]=weather_field(lamp_zone_) ? 1.f : 0.f;   // (weather or not: the ground's shine, look_bounce.hlsl's truth_shine_at)
+    // (step 4) What the weather left on characters, indoors too: it dries, melts and falls off there.
+    if (weather_frame_==r_.frame && weather_used_>=0 && look_used_.weather_fx && look_used_.sun && look_used_.weather_characters && look_used_.weather_body>0.f && !(zc_weather_parts&ZcBodyOff)) {
+        const float by=look_used_.weather_body;
+        const float wet_by=by*weather_left(look_used_.weather_rain),frost_by=by*weather_left(look_used_.weather_snow),sand_by=by*weather_left(look_used_.weather_wind);
+        w[28]=weather_.body.packed(wet_by,frost_by,sand_by); w[29]=weather_.others.packed(wet_by,frost_by,sand_by);
+        w[30]=light_centre_player_ ? 1.f : 0.f; w[31]=float(weather_rolls.mine>>16)/65536.f;
+        w[5]=weather_.wind[0]; w[6]=weather_.wind[1]; w[16]=float(weather_.clock);
+    }
     if (weather_frame_!=r_.frame || weather_used_<0 || !look_used_.weather_fx || !look_used_.sun || !(weather_open_>0.f)) return;
     const WeatherState &s=weather_;
     const float open=weather_open_;
@@ -184,7 +199,7 @@ bool look_weather_hides(uintptr_t element) {
     const int kind=weather_kind_now_=it->second;
     // (local zonecull wx25) A dial at 0% means none at all: the game's own goes too, whether or not ours is drawn (it lies in
     // the picture DLSS and Ray Reconstruction gather over frames, with no motion of its own, and smeared: 2026-12-23).
-    if (kind && !(zc_weather_parts&ZcHideGameOff) && look_used_.weather_fx && look_used_.sun && weather_frame_!=UINT64_MAX && r_.frame-weather_frame_<=1 &&
+    if (kind && !(zc_weather_parts&ZcHideGameOff) && look_used_.weather_fx && look_used_.sun && weather_lately() &&
         !((kind==1 ? look_used_.weather_rain : kind==3 ? look_used_.weather_lightning : look_used_.weather_snow)>0.f)) {
         if (!weather_none_said_) {
             weather_none_said_=true;
@@ -196,7 +211,7 @@ bool look_weather_hides(uintptr_t element) {
     if (kind==3) {
         const uint64_t tick=GetTickCount64();
         if (!(zc_weather_parts&(ZcHideGameOff|ZcFlashOff)) && look_used_.weather_lightning>0.f && weather_.storm>0 &&
-            weather_hides(r_.frame,weather_frame_,tick,weather_drawn_tick_,weather_open_>=0.5f && weather_.covers(1))) {
+            weather_hides(weather_lately(),tick,weather_drawn_tick_,weather_open_>=0.5f && weather_.covers(1))) {
             if (!weather_dark_said_) {
                 weather_dark_said_=true;
                 log("zonecull: weather: the game's own lightning hidden under ours from frame %llu",static_cast<unsigned long long>(r_.frame));
@@ -212,7 +227,7 @@ bool look_weather_hides(uintptr_t element) {
         return false;
     }
     if (!kind || (zc_weather_parts&ZcHideGameOff)) return false;
-    if (!weather_hides(r_.frame,weather_frame_,GetTickCount64(),weather_drawn_tick_,weather_open_>=0.5f && weather_.covers(kind))) return false;
+    if (!weather_hides(weather_lately(),GetTickCount64(),weather_drawn_tick_,weather_open_>=0.5f && weather_.covers(kind))) return false;
     const bool hide=kind==1 ? !(zc_weather_parts&ZcRainOff) && look_used_.weather_rain>0.f : !(zc_weather_parts&ZcSnowOff) && look_used_.weather_snow>0.f;
     if (hide && !weather_hid_said_) {
         weather_hid_said_=true;

@@ -7,6 +7,7 @@
 #include "panel/panel_rows.hpp"
 #include "panel/panel_zones.hpp"
 #include "panel/report.hpp"
+#include "zone_here.hpp"
 #include "look_settings.hpp"   // (DLSS 5's tops: the sliders stop where the renderer does)
 #include "imgui.h"
 #include "imgui_internal.h"   // (a button pressed by its name: ActivateItemByID)
@@ -54,6 +55,9 @@ extern "C" int __cdecl xi12_look_command(const char *line) {
     for (size_t i = 0; i < preset_names.size(); ++i)
         if (s == "preset " + preset_names[i]) renderer["sun"] = "1", renderer["lamps_far"] = preset_far[i];
     if (s == "sun on" || s == "sun off" || s == "preset off") renderer["sun"] = s == "sun on" ? "1" : "0";
+    for (int i = 1; i <= 5; ++i)   // (DLSS 5's presets, where the renderer has its dials)
+        if (renderer.count("dlss5_mix") && s == xi12::panel::command("dlss5_preset", std::to_string(i)))
+            for (const auto &[k, x] : xi12::panel::dlss5_preset_keys(i)) renderer[k] = x;
     if (s == "ambient on" || s == "ambient off") renderer["ambient"] = s == "ambient on" ? "1" : "0";
     // (the zone tests' own, there once the renderer has them; path tracing on switches upscaling on, as the renderer does)
     const std::string was_dlss = renderer["dlss"], was_traced = renderer["traced"];
@@ -98,14 +102,47 @@ static std::vector<xi12::panel::Row> every(const xi12::panel::Values &v) {
     for (auto &page : xi12::panel::all_rows(v)) for (auto &r : page) list.push_back(std::move(r));
     return list;
 }
-static ImDrawData *frame() {
-    ImDrawData *d = xi12::panel::frame(1920, 1080);
+static ImDrawData *frame(unsigned width = 1920, unsigned height = 1080) {
+    ImDrawData *d = xi12::panel::frame(width, height);
     if (d && d->Textures)   // (the device's part: made, or let go)
         for (ImTextureData *t : *d->Textures) {
             if (t->Status == ImTextureStatus_WantCreate || t->Status == ImTextureStatus_WantUpdates) { t->SetTexID(1); t->SetStatus(ImTextureStatus_OK); }
             else if (t->Status == ImTextureStatus_WantDestroy) { t->SetTexID(ImTextureID_Invalid); t->SetStatus(ImTextureStatus_Destroyed); }
         }
     return d;
+}
+
+// How many times a character's file is saved while `act` runs (each save is written aside, then renamed over it); -1: not known.
+template <class Act> static int saves_of(const std::filesystem::path &file, Act act) {
+    const auto mark = file.parent_path() / L"saves.end";
+    const HANDLE dir = CreateFileW(file.parent_path().c_str(), FILE_LIST_DIRECTORY, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                                   OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OVERLAPPED, nullptr);
+    if (dir == INVALID_HANDLE_VALUE) return -1;
+    alignas(DWORD) static char told[32768];
+    static OVERLAPPED o;
+    o = {};
+    o.hEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    const auto ask = [&] { return ReadDirectoryChangesW(dir, told, sizeof told, FALSE, FILE_NOTIFY_CHANGE_FILE_NAME, nullptr, &o, nullptr) != 0; };
+    int saves = 0;
+    bool asked = ask(), ended = false;
+    if (asked) act(), write(mark, "x");   // (the mark's own line ends the count)
+    while (asked && !ended) {
+        DWORD bytes = 0;
+        if (WaitForSingleObject(o.hEvent, 5000) != WAIT_OBJECT_0) { CancelIo(dir), GetOverlappedResult(dir, &o, &bytes, TRUE); break; }
+        if (!GetOverlappedResult(dir, &o, &bytes, FALSE) || !bytes) break;
+        for (const char *p = told;;) {
+            const auto *n = reinterpret_cast<const FILE_NOTIFY_INFORMATION *>(p);
+            const std::wstring name(n->FileName, n->FileNameLength / sizeof(wchar_t));
+            saves += n->Action == FILE_ACTION_RENAMED_NEW_NAME && name == file.filename().wstring();
+            ended |= name == mark.filename().wstring();
+            if (!n->NextEntryOffset) break;
+            p += n->NextEntryOffset;
+        }
+        if (!ended) asked = ask();
+    }
+    CloseHandle(dir), CloseHandle(o.hEvent);
+    std::filesystem::remove(mark);
+    return ended ? saves : -1;
 }
 
 int main() {
@@ -189,13 +226,19 @@ int main() {
         CHECK(start_lines_in("native.fsr_framegen=3.1 ; older\nnative.leave_models = a b, c\nnative.smooth_text = 0") ==
               (Lines{ { "native.fsr_framegen", "3.1" }, { "native.leave_models", "a b, c" }, { "native.smooth_text", "0" } }));
         CHECK(start_lines_in("dred = 0\ndred = 1\n") == (Lines{ { "dred", "1" } }) && start_lines_in("dred = 1\ndred = maybe").empty());
-        for (const char *no : { "", "\n", "dred", "dred =", "; dred = 1", "#dred = 1", "[dred = 1", "dred = 2", "add dred = 1", "backend = native",
+        for (const char *v : { "on", "Off", "true", "NO", "yes", "0" })   // (the words the renderer takes, kept as they were typed)
+            CHECK(start_lines_in(std::string("dred = ") + v) == (Lines{ { "dred", v } }));
+        for (const char *no : { "", "\n", "dred", "dred =", "dred = onn", "; dred = 1", "#dred = 1", "[dred = 1", "dred = 2", "add dred = 1", "backend = native",
                                 "native.nvidia_dir = C:\\x", "native.fsr_framegen = new", "native.leave_models =", "native.bogus = 1" })
             CHECK(start_lines_in(no).empty());
         CHECK(start_lines_in("native.leave_models = " + std::string(2000, 'a')).empty());
         const std::string ini = "; mine\r\ndred = 0\r\nnative.vsync = 1\n#dred = 1\ndred=0 ; off\nlast = 2";
         CHECK(with_start_line(ini, "dred", "1") == "; mine\r\nnative.vsync = 1\n#dred = 1\nlast = 2\r\ndred = 1\r\n");
         CHECK(with_start_line(ini, "dred", "") == "; mine\r\nnative.vsync = 1\n#dred = 1\nlast = 2");
+        // A UTF-8 mark in front of the file is no part of its first line, and stays the file's.
+        CHECK(start_lines_in("\xEF\xBB\xBF" "dred = 1\n") == (Lines{ { "dred", "1" } }) && start_lines_in("last = 2\n\xEF\xBB\xBF" "dred = 1\n").empty());
+        CHECK(with_start_line("\xEF\xBB\xBF" "dred = 0\nlast = 2\n", "dred", "1") == "\xEF\xBB\xBF" "last = 2\ndred = 1\r\n");
+        CHECK(with_start_line("\xEF\xBB\xBF" "dred = 0\n", "dred", "1") == "\xEF\xBB\xBF" "dred = 1\r\n");
         CHECK(with_start_line("", "dred", "1") == "dred = 1\r\n" && with_start_line("", "dred", "").empty());
     }
     // Expanded Texture Memory: the line under it says what came of it at this start, and the switch is greyed where it cannot.
@@ -251,7 +294,7 @@ int main() {
                                { "sun_maps", rt == "yes" ? "1" : "0" }, { "sun_bounce", "1" }, { "lamps_own", "1" }, { "ao", "1" }, { "traced", "1" } };
             CHECK(!shows("light", v, "sun_bounce") && !shows("brightness", v, "glow_light") && !shows("light", v, "lamps_own"));
             CHECK(has("light", v, "lamps_far") && !find(every(v), "lamps_far").off && has("light", v, "sun_own"));
-            CHECK(!shows("brightness", v, "traced_bodies") && !shows("shadows", v, "ao"));
+            CHECK(shows("brightness", v, "traced_bodies") && !find(every(v), "traced_bodies").off && !shows("shadows", v, "ao"));
             CHECK(has("shadows", v, "sun_darkness") && !find(every(v), "sun_darkness").off);
             CHECK(find(every(v), "ao_view").off && find(every(v), "view").items.size() == 9);
             CHECK(has("brightness", v, "cave_light") && !find(every(v), "cave_light").off && !find(every(v), "shaft_strength").off);
@@ -271,6 +314,17 @@ int main() {
         const Values v = { { "ready", "1" }, { "sun", "1" }, { "sun_own", "1" }, { "sun_cutouts", "1" }, { "state_rt", "yes" },
                            { "sun_bounce", "1" }, { "lamps_own", "1" } };
         CHECK(!find(every(v), "sun_bounce").off && !find(every(v), "sun_soft").off);
+        {   // Path tracing never runs without upscaling: no mark leads back to Off under it, one leads back to another mode.
+            Values pt = v;
+            pt["traced"] = "1", pt["dlss"] = "2", pt["default_dlss"] = "0";
+            CHECK(!find(every(pt), "dlss").key.empty() && !find(every(pt), "dlss").reset);
+            pt["default_dlss"] = "3";
+            CHECK(find(every(pt), "dlss").reset);
+            pt["default_dlss"] = "0", pt["state_rt"] = "maps";   // (path tracing cannot run there, so Off is Off)
+            CHECK(find(every(pt), "dlss").reset);
+            pt["state_rt"] = "yes", pt["traced"] = "0";
+            CHECK(find(every(pt), "dlss").reset);
+        }
         CHECK(has("shadows", v, "ao") && !shows("quality", v, "traced_dlss") && has("surfaces", v, "material_maps"));
         // Reflections run with ray tracing too: their rows there, greyed without bounce light, and none
         // under Shadow Maps. Roughness greyed while nothing mirrors.
@@ -383,10 +437,11 @@ int main() {
             CHECK(section(traced, "Global Illumination").kind == Kind::Heading && !find(light(traced), "bounce_strength").key.empty());
             CHECK(find(light(v), "traced_bounces").key.empty() && find(every(v), "traced_bounces").needs == "Requires Path Tracing");
             for (const Row &r : light(v)) CHECK(r.label != "Path Tracing" && !r.off);
-            Values maps = v;   // (no ray-traced lamps there: what is left of the page is how far lamps show)
+            Values maps = v;   // (no ray-traced lamps there: what is left of the page is Character Brightness and how far lamps show)
             maps["sun_maps"] = "1";
             const std::vector<Row> lamps = usable(rows("lamps", maps));
-            CHECK(!lamps.empty() && lamps[0].kind == Kind::Heading && lamps[0].label == "Distance" && !find(lamps, "lamps_far").key.empty());
+            CHECK(lamps.size() == 4 && lamps[0].kind == Kind::Heading && lamps[0].label == "Characters" && lamps[1].key == "traced_bodies" &&
+                  lamps[2].kind == Kind::Heading && lamps[2].label == "Distance" && lamps[3].key == "lamps_far");
             Values off = v;
             off["sun"] = "0";
             // (Lighting Off leaves only Ambient Light on its page: it works with every lighting, the game's own too)
@@ -417,10 +472,11 @@ int main() {
             CHECK(!lamp.empty() && lamp[0] == "lamp_strength" && std::count(dark.begin(), dark.end(), "min_light") == 1 && dark[0] == "picture_dark" && dark[1] == "sun_darkness");
             CHECK(!bounces.empty() && bounces[0] == "traced_bounces" && names("").empty() && names("   ").empty() && names("zzzz").empty());
             CHECK(search("water", all_rows(v))[0].page == page_of("surfaces"));
+            CHECK(!search("multibox", all_rows(v)).empty() && search("multibox", all_rows(v))[0].row.key == "fps_background");   // (its old name)
             // ... and by the name a setting had before.
             for (const auto &[old, key] : std::map<std::string, std::string>{ { "Brightness (Paper White)", "hdr_white" }, { "Sun & Moon Path Tilt", "sun_tilt" },
                      { "Sun & Moon Size", "sun_size" }, { "Baked Shading", "paint_shade" }, { "Lamp GI Intensity", "bounce_lamp_strength" }, { "lamp size", "lamp_size" },
-                     { "Crystals Give Light", "lamps_own" }, { "Crystal Lighting", "lamps_own" }, { "Realistic Light Sources", "lamps_own" }, { "Flame-First Lamps", "lamps_own" },
+                     { "Crystals Give Light", "lamps_own" }, { "Ray-Traced Lamps", "lamps_own" }, { "Crystal Lighting", "lamps_own" }, { "Realistic Light Sources", "lamps_own" }, { "Flame-First Lamps", "lamps_own" },
                      { "Lanterns Glow From Within", "lamps_body" }, { "Most Effect Lights", "spell_most" }, { "Material Maps", "material_maps" },
                      { "Water (Trial)", "traced_water" }, { "Enhanced Water Rendering", "traced_water" }, { "Line Distance", "cel_fade" }, { "NVIDIA's Skin Mask", "dlss5_automask" },
                      { "XIris's Mixing", "dlss5_mix" }, { "Keep XIris's Lighting", "dlss5_keep" }, { "DLSS 5 Colors", "dlss5_colors" }, { "Keep Bright Lights", "dlss5_lights" },
@@ -441,6 +497,13 @@ int main() {
             for (const Row &r : every(z)) if (r.kind == Kind::State && r.label.find(text) != std::string::npos) return true;
             return false;
         };
+        Values rays = cave;   // (and it works with ray tracing and shadow maps too, not with Lighting Off)
+        rays["traced"] = "0";
+        CHECK(!find(every(rays), "traced_bodies").off);
+        rays["sun_maps"] = "1";
+        CHECK(!find(every(rays), "traced_bodies").off);
+        rays["sun"] = "0";
+        CHECK(find(every(rays), "traced_bodies").off);
         CHECK(!find(every(cave), "traced_bodies").off && !find(every(cave), "cave_light").off &&
               zone_said(cave, "cave (game-defined)"));
         Values turning = cave;
@@ -609,9 +672,9 @@ int main() {
             const int i = background_choice(rates, start);
             return i < 0 ? bg.none : bg.items.at(i).label;
         };
-        CHECK(selected() == "Multibox");
+        CHECK(selected() == "1 FPS");
         const std::vector<std::string> labels = { "Same as Max FPS", "5 FPS", "10 FPS", "15 FPS", "30 FPS", "60 FPS",
-                                                 "Multibox", "Multibox (Faster Response)" };
+                                                 "1 FPS", "1 FPS (Faster Response)" };
         const int updates[] = { 0, 5, 10, 15, 30, 60, 15, 30 };
         for (size_t i = 0; i < labels.size(); ++i) {
             const auto pair = background_keys(int(bg.items.at(i).value));
@@ -625,11 +688,11 @@ int main() {
         CHECK(defaults_of(keys, rates) == (Defaults{ { "render_background", "0" } }));
         rates.erase("default_render_background");
         rates["default_fps_background"] = "15";
-        CHECK(selected(true) == "Multibox" && selected() == "Multibox (Faster Response)");
+        CHECK(selected(true) == "1 FPS" && selected() == "1 FPS (Faster Response)");
         rates["render_background"] = "2";
         CHECK(selected() == "Custom" && selected(true) == "Custom" && background_keys(background_choice(rates)).empty());
         rates["default_render_background"] = "1";
-        CHECK(selected(true) == "Multibox" && defaults_of(keys, rates) == (Defaults{ { "fps_background", "15" }, { "render_background", "1" } }));
+        CHECK(selected(true) == "1 FPS" && defaults_of(keys, rates) == (Defaults{ { "fps_background", "15" }, { "render_background", "1" } }));
         rates["fps_background"] = "22", rates["render_background"] = "0";
         CHECK(selected() == "Custom");
         rates["fps_background"] = "0", rates["render_background"] = "1";
@@ -671,7 +734,7 @@ int main() {
         for (const auto &e : std::filesystem::directory_iterator(characters)) if (e.path().filename() == file) return true;
         return false;
     };
-    write(characters / L"Con_.txt", "dlss=3\n");
+    write(characters / L"Con_.txt", "format=6\ndlss=3\n");
     sent.clear();
     CHECK(command("character cON") == 1);
     frame();
@@ -680,7 +743,7 @@ int main() {
     CHECK(xi12::panel::frame(1920, 1080, false) == nullptr);
     command("fps"), frame();
     CHECK(read(characters / L"Con_.txt").find("show_fps=0") != std::string::npos && !listed(L"cON.txt") && !listed(L"Con.txt"));
-    write(characters / L"Nul.txt", "dlss=1\n");
+    write(characters / L"Nul.txt", "format=6\ndlss=1\n");
     if (listed(L"Nul.txt")) {   // (Windows 11)
         sent.clear();
         CHECK(command("character Nul") == 1);
@@ -688,8 +751,8 @@ int main() {
         CHECK(sent == (std::vector<std::string>{ "defaults", command("dlss", "1") }) && listed(L"Nul_.txt") && !listed(L"Nul.txt"));
     }
     // With no add-on the game's own word names the character (in_world), each with their own settings.
-    write(characters / L"Anna.txt", "dlss=2\n");
-    write(characters / L"Bert.txt", "dlss=3\n");
+    write(characters / L"Anna.txt", "format=6\ndlss=2\n");
+    write(characters / L"Bert.txt", "format=6\ndlss=3\n");
     const auto world = [&](uint32_t id, const char *name) { sent.clear(); in_world(id, name); frame(); };
     const std::vector<std::string> anna{ "defaults", command("dlss", "2") }, bert{ "defaults", command("dlss", "3") };
     world(9, "Nul"), world(0, "");   // (whom the commands above named: in the world, then gone)
@@ -705,8 +768,8 @@ int main() {
     world(0, ""), world(2, "Bert");   // another character: theirs, and a change is kept for them alone
     CHECK(sent == bert);
     command("cel on"), frame();
-    CHECK(read(characters / L"Bert.txt").find("cel=1") != std::string::npos && read(characters / L"Anna.txt") == "dlss=2\n");
-    write(characters / L"Bert.txt", "dlss=3\n");
+    CHECK(read(characters / L"Bert.txt").find("cel=1") != std::string::npos && read(characters / L"Anna.txt") == "format=6\ndlss=2\n");
+    write(characters / L"Bert.txt", "format=6\ndlss=3\n");
     world(0, ""), world(1, "Anna");   // and back
     CHECK(sent == anna);
     // An add-on's name goes before the game's (one changed on the screen, say), given before the world or in it ...
@@ -726,10 +789,18 @@ int main() {
     // Path tracing's Character Brightness saved under its older name, before it took in the sun's share: that 1.3 is
     // today's 1, so a saved 1.5 comes over as 1.5 / 1.3 and the character looks as it did.
     sent.clear();
-    write(characters / L"Tora.txt", "traced_characters=1.5\n");
+    write(characters / L"Tora.txt", "sharpen=0.5\ntraced_characters=1.5\n");
     CHECK(command("character Tora") == 1);
     frame();
     CHECK(sent == (std::vector<std::string>{ "defaults", "traced characters 1.154" }));
+    // A dial only a test build had (Character Ambient Light), saved beside it: passed over, the rest as saved.
+    sent.clear();
+    write(characters / L"Tora.txt", "format=5\ntraced_ambient=0.5\ntraced_bodies=2\n");
+    CHECK(command("character Zulu") == 1);
+    frame(), sent.clear();
+    CHECK(command("character Tora") == 1);
+    frame();
+    CHECK(sent == (std::vector<std::string>{ "defaults", command("sharpen", "0.1"), command("traced_bodies", "2") }));
     // Older files: Sharpening's old start (30 %) moves to the new one (before format 2). Path tracing's own upscaling mode
     // (before format 3) becomes the Upscaling tab's where path tracing is chosen, and is read no more elsewhere.
     sent.clear();
@@ -743,19 +814,19 @@ int main() {
     CHECK(command("character Iris") == 1);
     frame();
     CHECK(sent == (std::vector<std::string>{ "defaults", command("sharpen", "0.3") }));
-    write(characters / L"Iris.txt", "format=2\ntraced=1\ndlss=1\ntraced_dlss=3\n");
+    write(characters / L"Iris.txt", "format=2\nsharpen=0.5\ntraced=1\ndlss=1\ntraced_dlss=3\n");
     command("character Zulu"), frame(), sent.clear();
     CHECK(command("character Iris") == 1);
     frame();
     CHECK(sent == (std::vector<std::string>{ "defaults", command("traced", "1"), command("dlss", "3") }));
-    write(characters / L"Iris.txt", "format=2\ntraced=1\nsun_maps=1\ndlss=1\ntraced_dlss=3\n");   // (Shadow Maps chosen: kept)
+    write(characters / L"Iris.txt", "format=2\nsharpen=0.5\ntraced=1\nsun_maps=1\ndlss=1\ntraced_dlss=3\n");   // (Shadow Maps chosen: kept)
     command("character Zulu"), frame(), sent.clear();
     CHECK(command("character Iris") == 1);
     frame();
     CHECK(sent == (std::vector<std::string>{ "defaults", command("sun_maps", "1"), command("traced", "1"), command("dlss", "1") }));
     // Lamps & Torches in GI saved off comes over as Indirect Lamp Lighting at 0 %; the settings the lighting always has now
     // (look_always_on), saved by 1.0.13 away from what it has, are read no more and change nothing else.
-    write(characters / L"Juno.txt", "format=2\nbounce_lamps=0\nbounce_lamp_strength=1.5\nsun_characters=0\nao_bodies=0\n");
+    write(characters / L"Juno.txt", "format=2\nsharpen=0.5\nbounce_lamps=0\nbounce_lamp_strength=1.5\nsun_characters=0\nao_bodies=0\n");
     sent.clear();
     CHECK(command("character Juno") == 1);
     frame();
@@ -781,14 +852,14 @@ int main() {
           "format=3\nsharpen=0.25\n");
     // Spell & Ability Lighting saved before Effect Lighting's groups (format 3) stays the strength of each group it covered;
     // Weapon Glow Lighting stays its own. From format 4 Spells is Spells alone.
-    write(characters / L"Juno.txt", "format=3\nspell_light=0.5\nweapon_light=2\n");
+    write(characters / L"Juno.txt", "format=3\nsharpen=0.5\nspell_light=0.5\nweapon_light=2\n");
     command("character Zulu"), frame(), sent.clear();
     CHECK(command("character Juno") == 1);
     frame();
     CHECK(sent == (std::vector<std::string>{ "defaults", command("spell_light", "0.5"), command("ability_light", "0.5"),
         command("skill_light", "0.5"), command("monster_light", "0.5"), command("pet_light", "0.5"), command("craft_light", "0.5"),
         command("weapon_light", "2") }));
-    write(characters / L"Juno.txt", "format=4\nspell_light=0.5\n");
+    write(characters / L"Juno.txt", "format=4\nsharpen=0.5\nspell_light=0.5\n");
     command("character Zulu"), frame(), sent.clear();
     CHECK(command("character Juno") == 1);
     frame();
@@ -798,7 +869,7 @@ int main() {
     for (const auto &[older, strength] : std::vector<std::pair<std::string, std::string>>{ { "shafts=0\nshaft_strength=0.7\n", "0" },
              { "shafts=1\nshaft_strength=0.7\n", "0.7" }, { "shafts=1\n", "0.5" }, { "shaft_strength=0.7\n", "" },
              { "preset=2\nshaft_strength=0.7\n", "" }, { "preset=3\nshaft_strength=0.7\n", "0.7" } }) {
-        write(characters / L"Juno.txt", ("format=4\n" + older).c_str());
+        write(characters / L"Juno.txt", ("format=4\nsharpen=0.5\n" + older).c_str());
         command("character Zulu"), frame(), sent.clear();
         CHECK(command("character Juno") == 1);
         frame();
@@ -809,7 +880,7 @@ int main() {
     CHECK(from_code("XIris:format=4;shafts=0") == "format=4\nshafts=0\n" && !remembered("shafts"));
     // DLSS 5's dials saved at 800 % (before their tops): sent as saved, never dropped, so the renderer takes each at its
     // top (look-settings-test) with the rest of the look; a settings code carries them the same way.
-    write(characters / L"Juno.txt", "format=4\ndlss5_tone=8.000\ndlss5_detail=8.000\ndlss5_skin=8.000\n");
+    write(characters / L"Juno.txt", "format=4\nsharpen=0.5\ndlss5_tone=8.000\ndlss5_detail=8.000\ndlss5_skin=8.000\n");
     command("character Zulu"), frame(), sent.clear();
     CHECK(command("character Juno") == 1);
     frame();
@@ -820,7 +891,7 @@ int main() {
         if (!r.key.empty()) CHECK(pinnable(r.group_id, r.head ? "*" : r.key));
     // Another character: the start values first, then theirs.
     sent.clear();
-    write(characters / L"Yuki.txt", "aniso=4\nwater=0\nlamps_flames=0\nlamps_crystals=0\n");   // (the last three: settings gone, never sent)
+    write(characters / L"Yuki.txt", "format=6\naniso=4\nwater=0\nlamps_flames=0\nlamps_crystals=0\n");   // (the last three: settings gone, never sent)
     write(characters / L"Yuki.txt.home", "display.vsync 1 vsync\nlight.sun_darkness 0 *\nlamps.lamps_crystals 0 lamps_crystals lamps_flames\nlamps.lamps_body 0 lamps_plants\nvr.vr_dlss 1 gone vr_edge\n");
     CHECK(command("character Yuki") == 1);
     frame();
@@ -868,6 +939,42 @@ int main() {
         ImGui::SetWindowSize("###xiris_panel", ImVec2(560, 600));
         frame(), frame(), frame();
         CHECK(left && right && left->Pos.x == right->Pos.x && left->Pos.y > right->Pos.y);
+        // The whole panel stays in the game's window: a corner or an edge dragged past it stops there, one left partly
+        // outside (as a saved one can be) or larger than a smaller game window is brought in.
+        const auto inside = [](float w, float h) {
+            const ImGuiWindow *p = ImGui::FindWindowByName("###xiris_panel");
+            return p->Pos.x >= 0 && p->Pos.y >= 0 && p->Pos.x + p->Size.x <= w && p->Pos.y + p->Size.y <= h;
+        };
+        const auto drag = [](ImVec2 from, ImVec2 to) {   // (the panel takes the real pointer away each frame: a button's change after ours keeps that for the next)
+            ImGuiIO &io = ImGui::GetIO();
+            io.AddMousePosEvent(from.x, from.y), io.AddMouseButtonEvent(0, true), frame();
+            io.AddMousePosEvent(to.x, to.y), io.AddMouseButtonEvent(2, true), frame();
+            const ImGuiWindow *p = ImGui::FindWindowByName("###xiris_panel");
+            const ImRect held(p->Pos, ImVec2(p->Pos.x + p->Size.x, p->Pos.y + p->Size.y));
+            io.AddMouseButtonEvent(0, false), io.AddMouseButtonEvent(2, false);
+            for (int i = 0; i < 6; ++i) frame();
+            return held;
+        };
+        const auto place = [](ImVec2 at, ImVec2 size) {
+            ImGui::SetWindowPos("###xiris_panel", at), ImGui::SetWindowSize("###xiris_panel", size);
+            frame(), frame();
+        };
+        place(ImVec2(600, 200), ImVec2(1000, 700));
+        ImRect held = drag(ImVec2(1597, 897), ImVec2(2700, 1500));   // the lower right corner
+        CHECK(held.Min.x == 600 && held.Min.y == 200 && held.Max.x == 1920 && held.Max.y == 1080);
+        place(ImVec2(600, 200), ImVec2(1000, 700));
+        held = drag(ImVec2(603, 897), ImVec2(-500, 1500));   // the lower left one
+        CHECK(held.Min.x == 0 && held.Min.y == 200 && held.Max.x == 1600 && held.Max.y == 1080);
+        place(ImVec2(600, 200), ImVec2(1000, 700));
+        held = drag(ImVec2(1100, 200), ImVec2(1100, -500));   // the upper edge
+        CHECK(held.Min.x == 600 && held.Min.y == 0 && held.Max.x == 1600 && held.Max.y == 900);
+        place(ImVec2(595, 180), ImVec2(1900, 726));
+        CHECK(inside(1920, 1080) && size().x == 1900 && size().y == 726);
+        place(ImVec2(-700, -300), ImVec2(1000, 700));
+        CHECK(inside(1920, 1080) && size().x == 1000);
+        place(ImVec2(900, 300), ImVec2(1000, 700));
+        ::frame(800, 600), ::frame(800, 600);
+        CHECK(inside(800, 600) && size().x == 800 && size().y == 600);
         ImGui::SetWindowSize("###xiris_panel", ImVec2(1000, 800));
         command("display"), frame();
         command("hide");
@@ -877,9 +984,9 @@ int main() {
     sent.clear();
     CHECK(command("fps") == 1);
     CHECK(frame() != nullptr);
-    CHECK(read(characters / L"Yuki.txt") == "format=5\naniso=4\nshow_fps=1\n" && sent.empty());
+    CHECK(read(characters / L"Yuki.txt") == "format=6\naniso=4\nshow_fps=1\n" && sent.empty());
     command("fps");
-    CHECK(frame() == nullptr && read(characters / L"Yuki.txt") == "format=5\naniso=4\nshow_fps=0\n");
+    CHECK(frame() == nullptr && read(characters / L"Yuki.txt") == "format=6\naniso=4\nshow_fps=0\n");
     // Windower forwards the text after //xiris as a panel command. All four limits
     // use the native setting, persist separately, and never toggle the panel.
     {
@@ -908,7 +1015,7 @@ int main() {
         CHECK(frame() == nullptr && sent == (std::vector<std::string>{
             "fps screen", "fps render off", "fps renderbg off", "fps background off", "fps background 30", "fps off"}));
         command("character Yuki"), frame();
-        CHECK(read(characters / L"Yuki.txt") == "format=5\naniso=4\nshow_fps=0\n");
+        CHECK(read(characters / L"Yuki.txt") == "format=6\naniso=4\nshow_fps=0\n");
     }
     // Settings from the chat (issue 80): sent as their rows send them and kept for the character, the panel left shut. A
     // tab's word alone still opens the panel on it; anything else after a setting's word is no setting.
@@ -931,20 +1038,29 @@ int main() {
         frame();
         return renderer == before;
     };
+    // Every preset keeps the lighting on, Medium too, whose other values are the start's; Off after it keeps it off.
+    for (size_t i = 0; i < preset_names.size(); ++i) {
+        const std::string pick = "preset " + preset_names[i];
+        CHECK(restarted("Yuki", { pick.c_str() }) && renderer["sun"] == "1" && renderer["lamps_far"] == preset_far[i]);
+        CHECK(restarted("Yuki", { pick.c_str(), "preset off" }) && renderer["sun"] == "0" && renderer["lamps_far"] == preset_far[i]);
+    }
     CHECK(restarted("Yuki", { "preset high", "preset off" }) && renderer["sun"] == "0" && renderer["lamps_far"] == "3");
     CHECK(restarted("Yuki", { "preset low", "preset off", "preset ultra" }) && renderer["sun"] == "1" && renderer["lamps_far"] == "5");
     CHECK(command("character Vega") == 1);   // (no settings yet: Off alone leaves the start values under it)
-    CHECK(restarted("Vega", { "preset off" }) && read(characters / L"Vega.txt") == "format=5\ntraced=0\nsun=0\n" && renderer["lamps_far"] == "2");
+    CHECK(restarted("Vega", { "preset off" }) && read(characters / L"Vega.txt") == "format=6\ntraced=0\nsun=0\n" && renderer["lamps_far"] == "2");
     // Path tracing from the chat is the Lighting choice's: the sun on, shadow maps off, path tracing on.
     sent.clear();
     CHECK(command("pt on") == 1);
     frame();
     CHECK(sent == (std::vector<std::string>{ "sun maps off", "sun on", "traced on" }));
     command("pt off"), frame();
-    write(characters / L"Uma.txt", "preset=3\nsun=1\n");   // (the file as High, Off, then Sun & Moon Shadows ticked leave it)
+    write(characters / L"Uma.txt", "format=6\npreset=3\nsun=1\n");   // (the file as High, Off, then Sun & Moon Shadows ticked leave it)
     CHECK(command("character Uma") == 1);
     frame();
     CHECK(renderer["sun"] == "1" && renderer["lamps_far"] == "3");
+    write(characters / L"Uma.txt", "format=6\npreset=2\ntraced=0\n");   // (a file as picking Medium leaves it)
+    command("character Zulu"), frame(), command("character Uma"), frame();
+    CHECK(renderer["sun"] == "1" && renderer["lamps_far"] == "2");
     CHECK(command("character Yuki") == 1);
     frame();
     sent.clear();
@@ -975,7 +1091,7 @@ int main() {
     sent.clear();
     CHECK(command("character Nova") == 1);
     frame();
-    CHECK(read(characters / L"Nova.txt") == "format=5\nsharpen=0.25\n");
+    CHECK(read(characters / L"Nova.txt") == "format=6\nsharpen=0.25\n");
     CHECK(sent == (std::vector<std::string>{ "defaults", command("sharpen", "0.25") }));
     command("character Yuki"), frame();
     // Every tab drawn (in flat; the VR tab greyed), then closed again, and the lighting tab's own with path tracing on.
@@ -1013,10 +1129,11 @@ int main() {
     renderer.erase("state_memory_notice");
     renderer["state_helper"] = "stopped";
     bool restart = false;
-    for (const char *why : { "", "missing", "other version" }) {
+    for (const char *why : { "", "missing", "other version", "gave up" }) {
         renderer["state_helper_why"] = why;
         const std::string said = helper_stopped({ { "state_helper_why", why } }, restart);
         CHECK(restart == (std::strcmp(why, "other version") != 0) && (said.find("xiris-helper.exe is missing") != std::string::npos) == !std::strcmp(why, "missing"));
+        CHECK((said.find("attempt to restart them automatically") != std::string::npos) == !*why);   // (not once its tries are used)
         CHECK(opened() >= plain + quads(said) + (restart ? quads("Restart Lighting & Upscaling") : 0));
     }
     renderer.erase("state_helper");
@@ -1050,10 +1167,10 @@ int main() {
             renderer["fps_background"] = "15", renderer["render_background"] = "0";
             command("display"), frame(), frame();
             sent.clear();
-            CHECK(choose("Multibox").find("fps_background=15\nrender_fps=20\nrender_background=1\n") != std::string::npos);
+            CHECK(choose("1 FPS").find("fps_background=15\nrender_fps=20\nrender_background=1\n") != std::string::npos);
             CHECK(sent == (std::vector<std::string>{ "fps renderbg 1" }));
             renderer["render_background"] = "1";
-            CHECK(choose("Multibox (Faster Response)").find("fps_background=30\nrender_fps=20\nrender_background=1\n") != std::string::npos);
+            CHECK(choose("1 FPS (Faster Response)").find("fps_background=30\nrender_fps=20\nrender_background=1\n") != std::string::npos);
             renderer["fps_background"] = "30";
             sent.clear();
             CHECK(choose("30 FPS").find("fps_background=30\nrender_fps=20\nrender_background=0\n") != std::string::npos);
@@ -1064,6 +1181,16 @@ int main() {
             press("/display.vsync", "##reset_fps_background");
             CHECK(sent == (std::vector<std::string>{ "fps renderbg 1" }));
             CHECK(read(file).find("background=") == std::string::npos && read(file).find("render_fps=20\n") != std::string::npos);
+            // One change is one save: a lighting mode is three switches, and a reset mark takes its line out.
+            CHECK(saves_of(file, [&] { command("pt on"), frame(); }) == 1);
+            for (const char *kept : { "sun=1\n", "sun_maps=0\n", "traced=1\n" }) CHECK(read(file).find(kept) != std::string::npos);
+            CHECK(saves_of(file, [&] { command("fps 60"), frame(); }) == 1 && read(file).find("fps_limit=60\n") != std::string::npos);
+            renderer["fps_limit"] = "60", renderer["default_fps_limit"] = "0";
+            command("display"), frame(), frame(), frame();
+            sent.clear();
+            CHECK(saves_of(file, [&] { press("/display.vsync", "##reset_fps_limit"); }) == 1);
+            CHECK(sent == (std::vector<std::string>{ command("fps_limit", "0") }) && read(file).find("fps_limit=") == std::string::npos);
+            renderer.erase("fps_limit"), renderer.erase("default_fps_limit");
             command("character Yuki"), frame();
         }
         CHECK(command("diagnostics") == 1);
@@ -1095,11 +1222,11 @@ int main() {
             const std::string before = read(yuki);
             command("preferences"), frame(), frame(), frame();
             press("##xiris_page", "Share##xiris_share");
-            CHECK(clip.rfind("XIris:format=5", 0) == 0);
+            CHECK(clip.rfind("XIris:format=6", 0) == 0);
             clip = "nothing for XIris";
             press("##xiris_page", "Paste##xiris_code"), press("##xiris_page", "Import##xiris_import");
             CHECK(read(yuki) == before);
-            clip = "XIris:format=5;sharpen=0.75;cel=1";
+            clip = "XIris:format=6;sharpen=0.75;cel=1";
             press("##xiris_page", "Paste##xiris_code"), press("##xiris_page", "Import##xiris_import");
             CHECK(read(yuki) == before);
             press("##Popup", "Apply##xiris_import");
@@ -1148,9 +1275,9 @@ int main() {
             const auto is = [&](const char *k, const char *x) { return renderer[k] == x; };
             const auto has = [&](const std::filesystem::path &file, const char *line) { return ("\n" + read(file)).find("\n" + std::string(line) + "\n") != std::string::npos; };
             const auto go = [&](int to) { sent.clear(), in_zone(to), frame(); };
-            const std::string normal = "format=5\nmin_light=0.4\nsun=1\n";
+            const std::string normal = "format=6\nmin_light=0.4\nsun=1\n";
             write(mine, normal.c_str());
-            write(theirs, "format=5\n[103]\nlighting=3\nnight=0.8\nbogus=1\nhdr=1\npreset=1\n[9999]\nnight=1\n");
+            write(theirs, "format=6\n[103]\nlighting=3\nnight=0.8\nbogus=1\nhdr=1\npreset=1\n[9999]\nnight=1\n");
             in_zone(102), command("character Zara"), frame();
             CHECK(is("sun", "1") && is("traced", "0") && is("night", "0.300") && is("min_light", "0.400") && is("dlss", "0"));
             go(103);
@@ -1242,17 +1369,21 @@ int main() {
             // Reset All puts the normal settings back and leaves the zones theirs; another character has none of it.
             command("preferences"), frame(), frame(), frame();
             press("##xiris_page", "Reset All Settings"), press("##Popup_", "Reset Everything##xiris_reset");
-            CHECK(read(mine) == "format=5\n" && is("sun", "1") && is("ambient", "0") && has(theirs, "[103]"));
+            CHECK(read(mine) == "format=6\n" && is("sun", "1") && is("ambient", "0") && has(theirs, "[103]"));
             go(102);
             CHECK(is("sun", "0"));
-            go(103), command("hide"), write(characters / L"Yves.txt", "format=5\n"), command("character Yves"), frame();
+            go(103), command("hide"), write(characters / L"Yves.txt", "format=6\n"), command("character Yves"), frame();
             CHECK(is("sun", "0") && !std::filesystem::exists(characters / L"Yves.txt.zones"));
             go(102), go(103);
             CHECK(sent.empty());
             // Caves & Indoors goes over the normal settings in every indoor zone and Mog House, a zone's own over both.
             CHECK(zone_indoors(173) && zone_indoors(195) && zone_indoors(MOG_HOUSE) && !zone_indoors(33) && !zone_indoors(103) && !zone_indoors(256) && !zone_indoors(0) && !zone_indoors(CAVES));
-            write(characters / L"Quin.txt", "format=5\nsun=1\n");
-            write(characters / L"Quin.txt.zones", "format=5\n[173]\nnight=0.8\n[10001]\nlighting=3\nnight=0.5\ncel=1\n[10002]\ncel=0\n");
+            // The zones the renderer takes for open ground under a fixed light are the panel's too: Al'Taieu, and not Reisenjima
+            // Sanctorium, a roofed hall.
+            for (const auto &r : xi12::native::kZoneRules) CHECK(zone_name(r.zone) && !(r.open && zone_indoors(r.zone)));
+            CHECK(zone_indoors(293) && zone_indoors(251));
+            write(characters / L"Quin.txt", "format=6\nsun=1\n");
+            write(characters / L"Quin.txt.zones", "format=6\n[173]\nnight=0.8\n[10001]\nlighting=3\nnight=0.5\ncel=1\n[10002]\ncel=0\n");
             const auto quin = characters / L"Quin.txt.zones";
             const auto of = [&](int z) { std::string head; for (const auto &[n, lines] : zones_parts(read(quin), head)) if (n == z) return lines; return std::string("none"); };
             in_zone(102), command("character Quin"), frame();
@@ -1299,8 +1430,8 @@ int main() {
             // Upscaling, frame generation, Background FPS (two settings) and DLSS 5's preset (several): the zone's, and back.
             for (const auto &[k, x] : std::map<std::string, std::string>{ { "framegen", "0" }, { "fps_background", "0" }, { "render_background", "0" },
                     { "dlss5_mix", "0" }, { "dlss5_tone", "1" }, { "dlss5_detail", "1" }, { "dlss5_keep", "0" } }) start_values[k] = x;
-            write(characters / L"Xan.txt", "format=5\nsun=1\n");
-            write(characters / L"Xan.txt.zones", "format=5\n[100]\nlighting=3\ndlss=0\n[103]\ndlss=3\nframegen=1\nfps_background=30\nrender_background=30\ndlss5_mix=1\ndlss5_tone=0.3\ndlss5_detail=0.7\ndlss5_keep=0.5\n[104]\ndlss=3\n");
+            write(characters / L"Xan.txt", "format=6\nsun=1\n");
+            write(characters / L"Xan.txt.zones", "format=6\n[100]\nlighting=3\ndlss=0\n[103]\ndlss=3\nframegen=1\nfps_background=30\nrender_background=30\ndlss5_mix=1\ndlss5_tone=0.3\ndlss5_detail=0.7\ndlss5_keep=0.5\n[104]\ndlss=3\n");
             in_zone(102), command("character Xan"), frame();
             const std::map<std::string, std::string> usual = renderer;
             go(103);
@@ -1318,6 +1449,36 @@ int main() {
                 Values v = { { "dlss5_keep", "0" } };
                 for (const auto &[k, x] : dlss5_preset_keys(i)) v[k] = x;
                 CHECK(dlss5_preset_of(v) == i);
+            }
+            // DLSS 5's preset picked on its page is kept as the values it sets: a dial saved before it does not come back at the
+            // next login, one put back after it stays so, and a preset that leaves Keep alone leaves the saved one.
+            {
+                const auto file = characters / L"Xan.txt";
+                const auto preset_now = [&] { return dlss5_preset_of(Values(renderer.begin(), renderer.end())); };
+                const auto login = [&] { command("hide"), command("character Yves"), frame(), command("character Xan"), frame(); return preset_now(); };
+                const auto choose = [&](const char *label) {
+                    command("dlss5"), frame(), frame(), frame();
+                    press("/dlss5.dlss5", "##dlss5_preset"), press("##Combo_", label);
+                };
+                const auto put_back = [&](const char *mark) {   // (the start values said, as the renderer says those that differ)
+                    for (const auto &[k, x] : std::map<std::string, std::string>{ { "mix", "0" }, { "tone", "1.000" }, { "detail", "1.000" }, { "preset", "5" } }) renderer["default_dlss5_" + k] = x;
+                    command("dlss5"), frame(), frame(), frame();
+                    press("/dlss5.dlss5", mark);
+                };
+                start_values["dlss5"] = "1";
+                write(file, "format=6\nsun=1\ndlss5_tone=0.8\ndlss5_keep=0.4\n");
+                CHECK(login() == 0 && is("dlss5_tone", "0.800") && is("dlss5_keep", "0.400"));
+                choose("NVIDIA's Own");
+                CHECK(preset_now() == 4 && login() == 4 && is("dlss5_keep", "0.400"));
+                choose("Balanced");
+                CHECK(preset_now() == 2 && has(file, "dlss5_tone=0.3") && read(file).find("dlss5_preset") == std::string::npos && login() == 2);
+                put_back("##reset_dlss5_tone");
+                CHECK(is("dlss5_tone", "1") && login() == 0 && is("dlss5_tone", "1") && is("dlss5_detail", "0.700"));
+                choose("Balanced"), put_back("##reset_dlss5_preset");
+                CHECK(preset_now() == 5 && read(file) == "format=6\nsun=1\ndlss5_keep=0.5\n" && login() == 5);
+                // A file from before that, with the preset itself: a dial saved beside it still stands over it.
+                write(file, "format=6\nsun=1\ndlss5_preset=2\ndlss5_tone=0.8\n");
+                CHECK(login() == 0 && is("dlss5_mix", "1") && is("dlss5_tone", "0.800") && is("dlss5_detail", "0.700") && is("dlss5_keep", "0.500"));
             }
             go(103), command("hide"), command("character Yves"), frame();
             start_values = before, renderer = start_values;
@@ -1467,6 +1628,24 @@ int main() {
     CHECK(ImGui::GetIO().Fonts->Fonts.Size == 3);
     CHECK(pages()[0].title == "表示");
     shutdown();
+    // None of the fonts for it on the PC: English, not a panel of empty boxes; the choice stays saved and works once one is there.
+    std::filesystem::create_directories(root / L"no fonts");
+    fonts_folder = (root / L"no fonts").wstring() + L"\\";
+    log_lines.clear();
+    init(nullptr, root.wstring());
+    CHECK(command("display") == 1 && active_lang() == Lang::Ja);
+    const unsigned japanese = lang_generation();
+    frame(), frame();
+    CHECK(active_lang() == Lang::En && lang_generation() != japanese && pages()[0].title == "Display" && ImGui::GetIO().Fonts->Fonts.Size == 1);
+    CHECK(panel_lang_setting() == 3 && read(settings / L"language.txt") == "3\n");
+    CHECK(std::count_if(log_lines.begin(), log_lines.end(), [](const std::string &l) { return l.find("fonts for Japanese") != std::string::npos; }) == 1);
+    shutdown();
+    fonts_folder.clear();
+    init(nullptr, root.wstring());
+    CHECK(command("display") == 1);
+    frame(), frame();
+    CHECK(active_lang() == Lang::Ja && pages()[0].title == "表示" && ImGui::GetIO().Fonts->Fonts.Size == 2);
+    shutdown();
 
     // Remove test override so full coverage check tests the real shipped zh-CN.txt and ja.txt verbatim.
     std::filesystem::remove(settings / L"lang" / L"zh-CN.txt");
@@ -1479,7 +1658,7 @@ int main() {
         static const std::set<std::string> exact = {
             "VR", "XIris", "English", "DLAA", "NVIDIA DLSS", "AMD FSR", "NVIDIA DLSS / DLAA", "VR DLSS / DLAA", "AMD Ray Regeneration", "DLSS 5",
             "2x", "3x", "4x", "30", "60", "90", "120", "144", "165", "240", "360", "64", "128", "256", "512",
-            "5 FPS", "10 FPS", "15 FPS", "30 FPS", "60 FPS", "HDR", "100 nits", "150 nits", "200 nits", "250 nits", "300 nits", "400 nits", "600 nits", "800 nits", "1000 nits", "1500 nits", "2000 nits",
+            "1 FPS", "5 FPS", "10 FPS", "15 FPS", "30 FPS", "60 FPS", "HDR", "100 nits", "150 nits", "200 nits", "250 nits", "300 nits", "400 nits", "600 nits", "800 nits", "1000 nits", "1500 nits", "2000 nits",
             "50%", "60%", "70%", "75%", "80%", "90%", "100%", "110%", "125%", "150%", "175%", "200%",
             "%.0f%%", "%+.0f%%", "%.1f", "%.0f", "%.2f", "%.0f°", "%.2f°", "%.0fpx"
         };
@@ -1557,6 +1736,8 @@ int main() {
           { "state_zone_kind", "cave" }, { "state_zone_by", "light" }, { "traced", "1" }, { "state_traced", "not in caves and indoor zones that keep the game's light" } },
         { { "ready", "1" }, { "state_vr", "0" }, { "state_rt", "yes" }, { "sun", "1" }, { "sun_own", "1" }, { "sun_bounce", "1" }, { "lamps_own", "1" },
           { "traced", "1" }, { "state_traced", "failed" } },
+        { { "ready", "1" }, { "state_vr", "0" }, { "state_rt", "yes" }, { "sun", "1" }, { "state_upscaler", "dlss" }, { "dlss", "2" }, { "state_dlss", "failed" },
+          { "state_dlss_code", "0xBAD00000" }, { "traced", "1" }, { "state_traced", "failed" }, { "state_traced_why", "test" } },
         { { "ready", "1" }, { "state_vr", "0" }, { "state_rt", "yes" }, { "sun", "1" }, { "sun_own", "1" }, { "state_zone_kind", "to_outdoors" },
           { "state_zone_by", "game" }, { "state_zone_change", "60" } },
         { { "ready", "1" }, { "state_vr", "0" }, { "state_rt", "maps" }, { "sun", "1" }, { "sun_own", "1" }, { "state_zone_kind", "cave" }, { "state_zone_by", "game" } },
@@ -1599,6 +1780,19 @@ int main() {
                 return false;
             };
             const std::string nvidia = "NVIDIA GPU required", sun_on = "Sun & Moon Shadow Rendering", pack = "some maps could not be loaded";
+            // Why an upscaler, frame generation or path tracing did not start: every reason the renderer can give is translated.
+            const std::string gtx = "NVIDIA GeForce GTX 1080", rtx = "NVIDIA GeForce RTX 4070";
+            for (const std::string &card : { gtx, rtx })
+                for (const unsigned code : { 0xBAD00000u, 0xBAD00001u, 0xBAD0000Cu, 0xBAD0000Du, 0x8007000Eu })
+                    for (const char *why : { xi12::native::look_upscaler_refusal(xi12::native::UpscalerDlss, code, card),
+                                             xi12::native::look_upscaler_refusal(xi12::native::UpscalerFsr, code, card),
+                                             xi12::native::look_framegen_refusal(code, card), xi12::native::look_traced_refusal(code) })
+                        CHECK(!*why || std::string(tr(why)) != why);
+            CHECK(std::string(tr("requires DLSS or FSR")) != "requires DLSS or FSR");
+            const std::string driver = "DLSS requires a newer NVIDIA driver", ray = xi12::native::look_traced_refusal(0xBAD0000Cu);
+            CHECK(said({ { "state_upscaler", "dlss" }, { "dlss", "2" }, { "state_dlss", "failed" }, { "state_dlss_why", driver } }, tr(driver.c_str())));
+            const std::vector<Row> over = rows("top", { { "state_rt", "yes" }, { "sun", "1" }, { "traced", "1" }, { "state_traced", "failed" }, { "state_traced_why", ray } });
+            CHECK(std::any_of(over.begin(), over.end(), [&](const Row &r) { return r.kind == Kind::State && r.label.find(tr(ray.c_str())) != std::string::npos; }));
             CHECK(tr(nvidia.c_str()) != nvidia && said({ { "state_dlss_available", "no" }, { "state_dlss_why", nvidia } }, tr(nvidia.c_str())));
             const Values holds = { { "check_on", sun_on + ", Path Tracing" } };
             CHECK(said(holds, std::string(tr(sun_on.c_str())) + ", " + tr("Path Tracing")) && !said(holds, sun_on));
@@ -1606,8 +1800,8 @@ int main() {
                 "Active: 12 textures with maps (3 matched by name), 4 without (" + pack + "); using XIris roughness values because the pack has none" } };
             CHECK(said(maps, "12") && !said(maps, "Active") && !said(maps, pack) && !said(maps, "roughness"));
         }
-        // Check all three helper_stopped() messages translate in zh-CN and ja.
-        for (const char *why : { "", "missing", "other version" }) {
+        // Check all four helper_stopped() messages translate in zh-CN and ja.
+        for (const char *why : { "", "missing", "other version", "gave up" }) {
             bool r1 = false, r2 = false;
             set_panel_lang(1, false);
             const std::string en_msg = helper_stopped({ { "state_helper_why", why } }, r1);
@@ -1682,6 +1876,10 @@ int main() {
             CHECK(has(a, part));
         }
         CHECK(has(report_text("1", "", ashita, "", {}, v), "Add-ons: not known (type /addon list"));
+        Values two_gb = v;   // (the notice names the game's program: a private server's own can carry the server's name)
+        two_gb["state_memory_notice"] = "The game is limited to 2 GB of address space: loader.exe is not Large Address Aware.";
+        const std::string of_small = report_text("1", "", ashita, "", {}, two_gb);
+        CHECK(has(of_small, "memory_notice: the game has 2 GB of address space") && !has(of_small, "loader") && !has(a, "memory_notice"));
         const std::string w = report_text("1", "", windower, "", {}, v);
         CHECK(has(w, "Plugins (1): LuaCore\n") && has(w, "Add-ons: not known (type //lua list"));
         const std::string none = report_text("1", "", {}, "", {}, {});   // (before anything is known)

@@ -2,6 +2,7 @@
 #include "native.hpp"
 #include "rt_service.hpp"
 #include "scene_registry.hpp"
+#include "sun_casters.hpp"
 #include <map>
 #include <set>
 #include <tuple>
@@ -79,19 +80,21 @@ class RtAssets {
         uint32_t pose;
         Shared *shared;            // its model's, as Model has them
         uint32_t missing;
-        const SceneObject *object;
+        const ScenePiece *piece;
         bool bent;                 // a plant the wind leans: two placements
     };
-    // (local zonecull wx48) What one object's tests found (publish_sun): made by whichever thread had it, in the walk's place.
+    // (local zonecull wx48) What one piece's tests found (publish_sun): made by whichever thread had it, in the walk's place.
     struct Seen {
         float distance;
         uint32_t pose;
-        const std::shared_ptr<SceneryAsset> *asset;   // null: it casts nothing
+        uint8_t lod;               // 3: it casts nothing
         bool cutout, bent;
     };
     std::vector<Seen> seen_;
     std::vector<uint32_t> places_;   // each caster's first placement in the frame's list (UINT32_MAX: none)
-    Model &model(const std::shared_ptr<SceneryAsset> &asset, bool alpha, SunStats &stats);
+    std::vector<SunRecords::Fed> fed_;   // ... what its record is made from
+    std::vector<uint32_t> rewrite_;      // ... the casters whose records are written again
+    Model &model(const ScenePiece &piece, unsigned lod, bool alpha, SunStats &stats);
     Device *device_;
     Renderer &renderer_;
     bool ray_textures_=false;   // ... an opaque shape's go too (ray_textures)
@@ -106,17 +109,14 @@ class RtAssets {
     size_t models_used_ = 0;
     uint64_t sun_pass_ = 0;
     std::vector<Caster> casters_;
-    // (local zonecull p2) The registry's objects in its walk order, kept while its set of objects is unchanged (walk_key_:
-    // the registry, its epoch, generations handed out, retirements, resets and size; every insert and erase moves one),
-    // so the walk reads them from a flat list with prefetches instead of chasing the map's nodes. Same objects, same
-    // order, same tests: the same casters. zc-p2sun.off: the map walk; zc-sunverify.flag: both, compared.
-    std::vector<const SceneObject *> walk_;
-    uint64_t walk_key_[6]{};
+    // (zc-sunverify.flag: the threads' casters compared with one thread's)
     std::vector<Caster> verify_casters_;
-    uint64_t zc_calls_[2]{}, zc_ticks_[2]{}, zc_builds_ = 0, zc_verified_ = 0, zc_bad_ = 0;
+    uint64_t zc_calls_[2]{}, zc_ticks_[2]{}, zc_verified_ = 0, zc_bad_ = 0;
     std::vector<Missing> missing_;
     std::vector<uint32_t> missing_order_;
     std::vector<float> select_scratch_;
+    SunRecords records_;   // what the ring's slots hold
+    const rt::Control *records_ring_ = nullptr;
     uint64_t epoch_ = UINT64_MAX;
     DWORD worker_ = 0;
 };

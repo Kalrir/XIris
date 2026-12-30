@@ -203,6 +203,7 @@ int main(int argc,char **argv) {
  {   // The gamepad search: found, its call leads into the game, the search is a routine of its own; a call someone else redirected is left alone
   PadSearchCall pad{};CHECK(!discover_pad_search(text,pad));
   CHECK(text.contains(pad.search) && pad.search!=pad.call && text.branch(pad.call)==pad.search && pad.enabled>=text.data_start && pad.enabled<text.data_start+text.data_size);
+  CHECK(pad.xinput==pad.enabled+4 && pad.device==0x90 && pad.helper==0xc9a && pad.connected==0xc99 && pad.user==0xc9c);
   DWORD was;CHECK(VirtualProtect(reinterpret_cast<void *>(pad.call+1),4,PAGE_READWRITE,&was));
   auto &relative=*reinterpret_cast<uint32_t *>(pad.call+1);const auto own=relative;relative=0x70000000u-uint32_t(pad.call);
   PadSearchCall taken{};CHECK(discover_pad_search(text,taken) && !taken.call);
@@ -235,6 +236,7 @@ int main(int argc,char **argv) {
  }
  {   // The game's clock: the two tick functions 0x30 apart, both and movement on the app object the divisor setter names, the
      // frame timing among the game's own code; a tick function already taken (another tool's jump in its padding) is left alone
+  MoonHooks moon;CHECK(!discover_moon(text,moon) && moon.weekday && moon.phase);   // the held moon of Diagnostics
   GameClockSites clock{};CHECK(!discover_game_clock(text,clock));
   CHECK(clock.tick[1]==clock.tick[0]+0x30 && clock.app_slot>=text.data_start && clock.app_slot<text.data_start+text.data_size);
   CHECK(text.contains(clock.move,5) && text.contains(clock.timing) && *reinterpret_cast<const uint8_t *>(clock.move)==0xA1);
@@ -394,6 +396,7 @@ int main(int argc,char **argv) {
   smooth_forget();
   const GameCopy game(raw);
   void *taken=nullptr;unsigned routines=0;
+  GameTime viewer;viewer.init();   // (the viewer's own device: made before the game's code is there, and still drawing once it is gone)
   for(int run=0;run<4;++run) {
    const HMODULE m=game.load();CHECK(m);
    const auto copy=ClientText::loaded(uintptr_t(m));GameClockSites at{};CHECK(!discover_game_clock(copy,at));
@@ -404,7 +407,11 @@ int main(int argc,char **argv) {
     FrameLimit limit{};for(int frame=0;frame<3;++frame){time.frame(limit,nullptr,-1,0,1);CHECK(!GameTime::in_event());}
     CHECK(GameTime::routines_on()>40);
    }
+   FrameLimit limit{};viewer.frame(limit,nullptr,-1,0,1);CHECK(!viewer.why());
    FreeLibrary(m);CHECK(!GetModuleHandleW(L"FFXiMain.dll"));
+   CHECK(!GameTime::in_event());
+   for(int frame=0;frame<3;++frame)viewer.frame(limit,nullptr,-1,0,1);
+   CHECK(viewer.why() && !GameTime::routines_present() && !GameTime::in_event());
    if(!run)CHECK((taken=VirtualAlloc(m,0x10000,MEM_RESERVE,PAGE_NOACCESS))!=nullptr);   // (its place taken: the next goes elsewhere)
   }
   VirtualFree(taken,0,MEM_RELEASE);

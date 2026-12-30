@@ -58,5 +58,5 @@ std::array<float, 16> animation_body_root(const Animation &);
 // body rotation's forward, then scale first and position last, as for the standing body.
 std::array<float, 16> animation_ground_root(const Animation &, const float smoothed[3]);
 // `eased`, when given, receives the look point the game would store back (model +0xB0) for this pose.
-std::shared_ptr<PoseData> animate(uint64_t model, const RigData &, const AnimationData &, float *eased = nullptr);
+std::shared_ptr<PoseData> animate(const RigData &, const AnimationData &, float *eased = nullptr);
 } // namespace xi12::scene

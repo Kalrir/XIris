@@ -1,5 +1,6 @@
 #include "look_settings.hpp"
 #include "command_file.hpp"
+#include "../front/file_layout.hpp"
 #include "vr/vr_settings.hpp"
 #include <psapi.h>
 #include <algorithm>
@@ -8,6 +9,7 @@
 #include <cstdlib>
 #include <cmath>
 #include <cstring>
+#include <cwchar>
 #include <mutex>
 
 namespace xi12 { void log(const char *fmt, ...); }   // the renderer's log (src/front/host.cpp)
@@ -18,6 +20,7 @@ std::atomic<uint32_t> revision{0};
 bool ready = false;
 LookOptions current, start;   // start: the values at start (look_start, then xiris.ini's), for "defaults"
 LookOptions base;   // start with the last quality preset picked: what one setting goes back to (default_<key>)
+std::string base_text;   // look_values(base), kept until base changes (empty: to be worked out)
 std::string state;
 CommandFile commands;
 
@@ -35,9 +38,10 @@ std::string headset_values() {
 }
 // The start values where they differ from the current ones, as default_<key>=<value> lines: the panels put one setting
 // back from them. What a quality preset sets goes back to the last preset picked. A key not listed is at that value. (The
-// two lists have the same keys in the same order.)
-std::string changed_defaults() {
-    const std::string now = look_values(current), was = look_values(base);
+// two lists have the same keys in the same order.) `now`: the current ones, look_values(current).
+std::string changed_defaults(const std::string &now) {
+    if (base_text.empty()) base_text = look_values(base);
+    const std::string &was = base_text;
     std::string out;
     for (size_t a = 0, b = 0; a < now.size() && b < was.size();) {
         const size_t ea = now.find('\n', a), eb = was.find('\n', b);
@@ -49,8 +53,9 @@ std::string changed_defaults() {
 }
 // Every value, as xi12_look_values and look-command.txt.values give them; the caller holds the mutex.
 std::string values_text() {
+    const std::string now = ready ? look_values(current) : std::string();
     return "format=1\nready=" + std::string(ready ? "1" : "0") + "\nrevision=" + std::to_string(current.revision) + "\n" +
-        (ready ? look_values(current) + changed_defaults() + state + headset_values() : std::string());
+        (ready ? now + changed_defaults(now) + state + headset_values() : std::string());
 }
 
 bool is(const char *a, const char *b) { return std::strcmp(a, b) == 0; }
@@ -181,7 +186,6 @@ LookOptions look_start() {
     o.dlss = DlssOff, o.dlss_last = DlssDlaa;   // (DLSS off until the player picks a mode; "dlss toggle" switches DLAA on)
     o.vr_dlss = DlssBalanced;
     o.aniso = 1;
-    o.sharpen = 0.1f;
     o.sun_own = 1;
     o.rock_soft = 0.1f;
     o.sun_size = 0.65f;
@@ -198,25 +202,33 @@ LookOptions look_start() {
     return o;
 }
 
-void look_read_ini(LookOptions &o, const std::function<std::string(const char *key)> &get,
+void look_read_ini(LookOptions &o, const std::function<std::string(const char *key)> &as_written,
                    const std::function<void(const std::string &line)> &complain) {
+    const auto get = [&](const char *key) { return layout::plain_word(as_written(key)); };   // (yes, True: "on"; a choice of words has its "off" too)
     const auto bad = [&](const char *key, const std::string &text, const char *takes) {
         complain(std::string(key) + " = " + text + " not understood (" + takes + "); the start value stays");
     };
     for (const LookSetting &k : kLookSettings) {   // (a setting with no ini key here has its own code below, or none)
         const std::string text = k.ini ? get(k.ini) : std::string();
         if (text.empty()) continue;
-        if (k.whole_ini) {   // a whole number, 0 off and anything else on (as the renderer's other integer keys)
-            char *end = nullptr;
-            const long v = std::strtol(text.c_str(), &end, 10);
-            if (*end) bad(k.ini, text, "0 or 1");
-            else o.*k.u = v != 0;
-        } else if (k.off) {
+        if (k.off && is(k.off, "off")) {   // on or off, or a number, 0 off and anything else on (as the renderer's other keys)
+            int v = 0;
+            if (layout::number_in(text, v)) o.*k.u = v != 0;
+            else bad(k.ini, text, "off or on, 0 or 1");
+        } else if (k.off) {   // two words of its own
             if (text == k.off || text == k.on) o.*k.u = text == k.on ? 1 : 0;
             else bad(k.ini, text, (std::string(k.off) + " or " + k.on).c_str());
-        } else if (!setting_number(text.c_str(), k, o.*k.f)) {
+        } else {
+            // HDR's two brightnesses take 0 (Windows' own, the screen's own) or a real one, as their typed commands do.
+            const float least = k.f == &LookOptions::hdr_white ? 80.f : k.f == &LookOptions::hdr_peak ? 200.f : 0.f;
+            float v = 0;
+            if (setting_number(text.c_str(), k, v) && !(v > 0 && v < least)) {
+                o.*k.f = v;
+                continue;
+            }
             char takes[48];
-            std::snprintf(takes, sizeof takes, "%g to %g", double(k.lo), double(k.hi));
+            if (least > 0) std::snprintf(takes, sizeof takes, "0 or %g to %g", double(least), double(k.hi));
+            else std::snprintf(takes, sizeof takes, "%g to %g", double(k.lo), double(k.hi));
             bad(k.ini, text, takes);
         }
     }
@@ -397,6 +409,10 @@ bool look_apply_command(LookOptions &o, const char *line, bool rays) {
     } else if (n == 3 && is(verb, "ao") && is(word, "view")) {   // contact shading alone (a check)
         ok = flag(count, "off", "on", next.ao_view);
         if (ok && next.ao_view) next.view = next.traced_view = 0;   // (one view at a time)
+    } else if (n == 3 && is(verb, "moon") && is(word, "day")) {   // the held moon's day of the week, 0 Firesday to 7 Darksday
+        float day = 0;
+        ok = number(count, 0, 7, day);
+        if (ok) next.moon_day = uint32_t(day + 0.5f);
     } else if (n == 3 && is(verb, "traced") && is(word, "bounces")) {   // path tracing: bounces traced before the meters, 1 to 3
         float bounces = 0;
         ok = number(count, 1, 3, bounces);
@@ -482,9 +498,9 @@ std::string look_describe(const LookOptions &o) {
         snprintf(mist, sizeof mist, ", ground mist %.0f %%", 100 * o.mist);
         s += mist;
     }
-    if (o.sharpen > 0.f) {
+    if (o.sharpen != 0.f) {
         char sharp[48];
-        snprintf(sharp, sizeof sharp, ", sharpened %.0f %%", 100 * o.sharpen);
+        snprintf(sharp, sizeof sharp, o.sharpen < 0 ? ", softened %.0f %%" : ", sharpened %.0f %%", 100 * fabsf(o.sharpen));
         s += sharp;
     }
     if (o.picture_brightness != 0.f || o.picture_contrast != 0.f || o.picture_dark != 0.f || o.picture_color != 0.f || o.picture_warmth != 0.f) {
@@ -742,6 +758,7 @@ void open_own(CommandFile &channel, const std::wstring &shared) {
 void look_settings_init(const LookOptions &defaults, const std::wstring &command_path) {
     std::lock_guard<std::mutex> lock(mutex);
     current = start = base = defaults;
+    base_text.clear();
     current.revision = revision.fetch_add(1, std::memory_order_release) + 1;
     if (commands.open(command_path)) log("native: look: a command left in look-command.txt from before this start was set aside");
     open_own(game_commands, command_path);
@@ -767,8 +784,11 @@ void find_windower() {
     DWORD bytes = 0;
     if (K32EnumProcessModules(GetCurrentProcess(), mods, sizeof mods, &bytes))
         for (DWORD i = 0; i < bytes / sizeof(HMODULE) && i < 512 && !hook; ++i) {
-            wchar_t name[64];
-            if (K32GetModuleBaseNameW(GetCurrentProcess(), mods[i], name, 64) && _wcsicmp(name, L"Hook.dll") == 0) hook = mods[i];
+            // (its name from its path: K32GetModuleBaseNameW walks the whole list again for every module)
+            wchar_t file[MAX_PATH];
+            const DWORD n = GetModuleFileNameW(mods[i], file, MAX_PATH);
+            const wchar_t *name = n && n < MAX_PATH ? std::wcsrchr(file, L'\\') : nullptr;
+            if (name && _wcsicmp(name + 1, L"Hook.dll") == 0) hook = mods[i];
         }
     if (!hook) return;
     windower_looked = true;
@@ -842,12 +862,14 @@ extern "C" int __cdecl xi12_look_command(const char *line) {
     const bool rays = state.find("\nstate_rt=maps\n") == std::string::npos;
     if (line && !std::strcmp(line, "defaults")) {   // every setting back to its start value (the panels' Reset to Defaults)
         next = base = start;
+        base_text.clear();
         next.stats_serial = current.stats_serial, next.helper_serial = current.helper_serial;
     } else if (!look_apply_command(next, line, rays)) return 0;
     else if (const unsigned p = !std::strncmp(line, "preset ", 7) ? look_preset_of(next) : 0; p >= 1 && p <= LookPresets) {
         const uint32_t sun = base.sun;   // (a preset's values, not the lighting's switch)
         look_preset(base, p);
         base.sun = sun;
+        base_text.clear();
     }
     if (!(next == current) || next.stats_serial != current.stats_serial || next.helper_serial != current.helper_serial) {
         current = next;

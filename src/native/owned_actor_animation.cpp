@@ -1,6 +1,7 @@
 #include "owned_actor_animation.hpp"
 #include "../scene/animation_input.hpp"
 #include <cmath>
+#include <iterator>
 
 namespace xi12::native {
 using namespace scene;
@@ -95,8 +96,8 @@ bool OwnedActorAnimation::capture(uint32_t actor, uint32_t model, uint32_t manag
     }
     RigData replacement{};
     const RigData *rig = &rig_;
-    if (source_rig_ != raw_rig) {
-        const auto bones = read<uint16_t>(raw_rig + 0x32);
+    // (taken again also when another skeleton stands at its address: the bones above were checked against that one's count)
+    if (const auto bones = read<uint16_t>(raw_rig + 0x32); source_rig_ != raw_rig || rig_.bones != bones) {
         if (!bones || bones > 128)
             return refuse("skeleton bone count outside 1..128");
         const auto *bind = reinterpret_cast<const uint8_t *>(raw_rig + 0x34);
@@ -110,7 +111,7 @@ bool OwnedActorAnimation::capture(uint32_t actor, uint32_t model, uint32_t manag
     // takes nothing from the heap, and a refused one leaves the last inputs as they were.
     AnimationData &input = scratch_;
     input.nodes.clear();
-    input.state = body(actor, rig->bones, 0);
+    input.state = body(actor);
     if (place_position) std::copy_n(place_position, 3, input.state.position);
     if (place_direction) std::copy_n(place_direction, 3, input.state.direction);
     input.root = body_placement(actor, input.state, owned_placement_verified);
@@ -160,19 +161,21 @@ bool OwnedActorAnimation::capture(uint32_t actor, uint32_t model, uint32_t manag
     });
     if (!resident_motions)
         return refuse("motion clip not resident");
-    input.state.nodes = uint32_t(input.nodes.size());
     input.look = head;
     input.carry = carry;
     if (rig == &replacement) { rig_ = std::move(replacement); source_rig_ = raw_rig; }
     std::swap(input_, input);
     clocks_.swap(clocks);
+    // A clip only the map still holds goes: a character would keep every attack, cast and emote it has shown. This
+    // capture's and the one before's (scratch_) are held, so a steady pose copies nothing.
+    for (auto i = clips_.begin(); i != clips_.end();) i = i->second.clip.use_count() <= 1 ? clips_.erase(i) : std::next(i);
     ready_ = true;
     return true;
 }
 
-std::shared_ptr<PoseData> OwnedActorAnimation::evaluate(uint64_t model) const {
+std::shared_ptr<PoseData> OwnedActorAnimation::evaluate() const {
     if (!ready_) return nullptr;
-    auto pose = animate(model, rig_, input_, input_.look.active ? eased_.data() : nullptr);
+    auto pose = animate(rig_, input_, input_.look.active ? eased_.data() : nullptr);
     eased_ready_ = input_.look.active;
     return pose;
 }
@@ -260,7 +263,6 @@ bool OwnedActorAnimation::advance(float delta, float pair_step) {
         }
         n.state.next = i + 1 < input_.nodes.size() && input_.nodes[i+1].state.layer == n.state.layer ? input_.nodes[i+1].state.weight : 0;
     }
-    input_.state.nodes = uint32_t(input_.nodes.size());
     return true;
 }
 

@@ -68,6 +68,7 @@ float3 lamp_light(float3 p) {
     const uint most = min(w.count, 12);
     for (uint k = 0; k < most; ++k) {
         const uint i = lamp_of(w, k);
+        if (lamp_dial(i) == 0) continue;   // (a light for the meters alone, or the lamps are off)
         const float3 to = lamp_at[i].xyz - p;
         const float near = saturate(1 - dot(to, to) / max(lamp_at[i].w * lamp_at[i].w, 1e-3));
         sum += lamp_colour[i].rgb * near * near;
@@ -582,9 +583,16 @@ float facing_up(float2 at) { return saturate(facing(at)); }
 // (local zonecull wx40) Whether dust can lie at a point near the ground's height: never on a ceiling. Mountains here have
 // no top of their own: seen from above, a cave's ceiling is the ground, and the dust ran over it (Mount Zhayolm, seen
 // 2026-12-24). On what stands steep, a cave's wall or a person's boots, only if a step back toward the eye is not under a
-// roof (the mean of four cells): a wall under its own ceiling has none, boots in the open keep theirs.
+// roof (the mean of four cells): a wall under its own ceiling has none, boots in the open keep theirs. A character's pixel
+// (the depth there is not our scenery's) goes by that step alone: its faces that lean down a little were left out one by
+// one, so a storm's dust drew their flat outlines on its legs (Eastern Altepa, seen 2026-12-27).
+bool dust_scenery(float2 at) {
+    const int2 t = clamp(int2(at * picture.z), 0, int2(picture.xy) - 1);
+    const float d = depth[t], w = d >= 1 ? 1e6 : min(depth_map.x / (d - depth_map.y), 1e6);
+    return abs(asfloat(surface[uint3(t, 0)].x) - w) < 0.001 + 0.0005 * w;
+}
 float dust_lies(float2 at, float3 p, float3 way, float r) {
-    const float up = facing(at);
+    const float up = dust_scenery(at) ? facing(at) : 0;
     float lies = smoothstep(-0.3, -0.05, up);
     [branch] if (lies > 0 && up < 0.4) {
         const float3 q = p - way * min(1.5, 0.5 * r);

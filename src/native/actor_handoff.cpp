@@ -77,11 +77,6 @@ bool resolve_pose(uintptr_t base) {
     return true;
 }
 
-struct StockPoseStats {
-    uint32_t prepared, audited, published, fallback;
-    uint32_t masks_differ, weights_differ, matrices_differ, input_differ;
-};
-StockPoseStats stock_pose_stats{};
 constexpr unsigned motion_slots = 7;
 constexpr unsigned motion_stride = 20;
 constexpr unsigned pose_max_bones = 128;
@@ -194,7 +189,7 @@ bool prepare_stock_pose(uint32_t actor, uint32_t model, StockPreparedPose &out, 
     if (bones > pose_max_bones || !capture_stock_motion(model, out.motions))
         return false;
 
-    const auto body = animation_input::body(actor, bones, 0);
+    const auto body = animation_input::body(actor);
     const auto placed = animation_input::body_placement(actor, body, owned_placement_verified);
     out.root = placed ? *placed : animation_body_root(body);
     if (root) std::copy_n(root, 16, out.root.begin());
@@ -263,18 +258,13 @@ void publish_stock_pose(uint32_t model, const StockPreparedPose &pose) {
 }
 
 bool audit_stock_pose(uint32_t model, const StockPreparedPose &pose) {
-    ++stock_pose_stats.audited;
     const bool matrices_differ = std::memcmp(reinterpret_cast<const void *>(pose.palette),
         pose.matrices.data(), pose.matrices.size() * sizeof(float)) != 0;
     const bool masks_differ = std::memcmp(reinterpret_cast<const void *>(pose.live_mask),
         pose.mask.data(), pose.bones()) != 0;
-    stock_pose_stats.matrices_differ += matrices_differ;
-    stock_pose_stats.masks_differ += masks_differ;
     for (unsigned slot = 0; slot < motion_slots; ++slot) {
-        if (appearance_word(model + weight_offset + slot * motion_stride) != pose.weights[slot]) {
-            ++stock_pose_stats.weights_differ;
+        if (appearance_word(model + weight_offset + slot * motion_stride) != pose.weights[slot])
             return false;
-        }
     }
     return !matrices_differ && !masks_differ;
 }
@@ -356,7 +346,6 @@ std::shared_ptr<PoseData> ActorHandoff::scene_shared_pose(SceneObject &o, uint32
 #endif
     if (!ready) return nullptr;
     auto pose = std::make_shared<PoseData>();
-    pose->model = model; pose->header = {tick, uint32_t(tick), shared.prepared.bones()};
     pose->matrices.assign(shared.prepared.matrices.begin(),shared.prepared.matrices.end());
     std::copy_n(shared.prepared.root.data() + 12, 3, pose->position.begin());
     shared.tick = tick; shared.pose = pose;
@@ -372,7 +361,7 @@ bool ActorHandoff::scene_shared_draw_pose(SceneRegistry &scene, uint32_t actor, 
         !position || !direction || !owned_placement_verified) return false;
     auto *o = scene.actor_record(actor);
     const auto model = animation_input::rd(actor + 0x6b8);
-    if (!o || scene.actor_visual_hidden(*o) || !o->native_ready) return false;
+    if (!o || !model || scene.actor_visual_hidden(*o) || !o->native_ready) return false;   // (no model: nothing to pose)
     const bool first_use = scene.actor_consumers && !scene.actor_background_consumer(*o);
     if (!first_use && (!scene.share_actor_pose || !o->owned_animation || !o->owned_pose ||
         o->owned_pose_model != model || o->owned_pose_tick != o->actor_ticks)) return false;
@@ -392,7 +381,7 @@ bool ActorHandoff::scene_shared_draw_pose(SceneRegistry &scene, uint32_t actor, 
         auto pose = scene.share_actor_pose ? scene_shared_pose(*o, model, o->actor_ticks, reinterpret_cast<const float *>(body),
                                      weight == 0.f || weight == -1.f ? 0 : look, true) : nullptr;
         if (pose) o->owned_animation->retain_shared_look(o->shared_pose->eased);
-        else pose = o->owned_animation->evaluate(model);
+        else pose = o->owned_animation->evaluate();
         // Capture already committed the draw-step inputs. Use them here even if private native preparation refused;
         // re-entering actor_look_step would compare those new inputs to themselves and miss a moved body.
         if (!pose) { o->owned_pose.reset(); o->owned_deformation.reset(); o->pose_cause = "pose evaluation failed"; return false; }
@@ -451,6 +440,7 @@ static IDirect3DBaseTexture8 *actor_sky(uint32_t actor) {
 }
 
 bool ActorHandoff::scene_pose_ready(ClientText text) {
+    actor_pose={};   // (found anew: a game started again from the PlayOnline viewer can be loaded at another address)
     actor_material_layout={};actor_material_layout.enabled=cfg_int("native.actor_material_effects",1)!=0;
     if (!IsProcessorFeaturePresent(PF_AVX_INSTRUCTIONS_AVAILABLE)) {
         log("native: scene actor deformation unavailable (AVX); ordinary path retained"); return false;
@@ -556,7 +546,7 @@ void ActorHandoff::scene_material_object(SceneRegistry &scene, SceneObject &o) {
     auto &out = *o.owned_materials;
     if (!out.begin(actor, model, scene.actor_scene_ticks)) return;
     const char *cause = "appearance refused";
-    auto appearance = early_appearance(actor_render, actor, true, &cause);
+    auto appearance = early_appearance(actor_render, actor, &cause);
     if (!appearance) { o.material_cause = cause; return; }
     // Reflective gear is drawn the game's way: the environment map on stage 1 from the camera-space normal, through
     // the game's transform (draw_actor). Each view uses its own camera, so the eyes get their own reflection.

@@ -55,8 +55,8 @@ RWTexture2D<float> regen_depth : register(u13);  // (AMD's Ray Regeneration only
 // look_bounce.hlsl wrote it; the mirror light's last smoothing step leaves its result here (rgb) for `finish`.
 RWTexture2D<float4> mirror : register(u14);
 struct Job {
-    float4 size;        // width, height, 1/width, 1/height
-    float4 depth_map;   // P._43, P._34*P._33 (the view distance from the stored depth)
+    float2 size;        // width, height
+    float2 depth_map;   // P._43, P._34*P._33 (the view distance from the stored depth)
     uint4 step;         // x: this frame's history (0, 1); y: 1 no history (start afresh); z: the smoothing's spacing;
                         // w: bit 1 the game's effects laid over, bits 2 and 3
                         // which `smoothed` is read and written, bit 4 the mirror light (`finish`: the two lights apart),
@@ -73,12 +73,18 @@ float bright(float3 c) { return dot(c, float3(0.2126, 0.7152, 0.0722)); }
 float3 reflects(uint2 px) { return max(2 * albedo[px].rgb + specular[px].rgb, 0.02); }   // (the two lights as one: AMD's)
 float3 matte(uint2 px) { return max(2 * albedo[px].rgb, 0.02); }
 bool ours(uint2 px) { const float3 n = normal[px].xyz; return dot(n, n) > 0.25; }
+// A light that is not a number, or infinite, taken as none: once in the history it would never leave it, and it would spread
+// to the pixels around it. Any other light stays exactly as it is.
+float3 sound(float3 light) {
+    if (!all(isfinite(light))) light = 0;
+    return light;
+}
 // This frame's light at a pixel of ours, without the surface's own colour: the matte light, or (`lane` 1) what the mirror
 // saw; false where there is none (a pixel with no mirror has no mirror light; the game's own sea has no matte light, its
 // picture is clean: filtered with the light on our sea bed beside it, the edge between them was a dotted line).
 bool light_at(uint2 px, uint lane, out float3 light) {
     const float4 m = mirror[px];
-    light = lane ? m.rgb : max(under[px].rgb - m.a * m.rgb, 0) / matte(px);
+    light = sound(lane ? m.rgb : max(under[px].rgb - m.a * m.rgb, 0) / matte(px));
     return lane ? m.a > 0 : albedo[px].a > 0.25;
 }
 float inverse_w(float d) { return (d - job.depth_map.y) / job.depth_map.x; }
@@ -295,7 +301,7 @@ void prepare(uint3 id : SV_DispatchThreadID) {
         regen_depth[px] = 1e7;
         return;
     }
-    float3 light = under[px].rgb / reflects(px);
+    float3 light = sound(under[px].rgb / reflects(px));
     const float b = bright(light);
     if (b > 16) light *= 16 / b;
     history[0][px] = float4(light, 2.0);   // (a bounce's typical reach in the world's units: unknown per pixel)

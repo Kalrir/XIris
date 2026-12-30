@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstring>
 #include <mutex>
+#include <new>
 #include <string>
 #include <vector>
 
@@ -14,7 +15,8 @@ class ActorOutlines {
 public:
     static constexpr size_t kMostCallers = 8, kMostEntries = 4096, kLongestName = 64;
     enum class Result { Kept, First, Cleared, Refused };   // First: this caller's first list since it last had none
-    Result set(const char *source, const XIrisActorOutline *entries, uint32_t count) {
+    // With no memory left the list is refused: the caller is another program, and an exception let out would end the game.
+    Result set(const char *source, const XIrisActorOutline *entries, uint32_t count) try {
         if (!source || !*source || strnlen(source, kLongestName + 1) > kLongestName || count > kMostEntries || (count && !entries))
             return Result::Refused;
         std::lock_guard hold(lock_);
@@ -30,6 +32,7 @@ public:
         }
         it->presents = 0;
         it->entries.clear();
+        it->entries.reserve(count);   // (refused here it is empty, never half a list)
         for (uint32_t i = 0; i < count; ++i) {
             const auto &e = entries[i];
             if (e.actor && e.serverId && (e.argb >> 24) && std::isfinite(e.pixels) && e.pixels > 0 && e.pixels <= 16 &&
@@ -38,13 +41,18 @@ public:
         }
         std::sort(it->entries.begin(), it->entries.end(), [](const auto &a, const auto &b) { return a.actor < b.actor; });
         return first ? Result::First : Result::Kept;
-    }
+    } catch (const std::bad_alloc &) { return Result::Refused; }
     // At each Present: a list not sent again since the Present before is dropped.
     void present() {
         std::lock_guard hold(lock_);
         callers_.erase(std::remove_if(callers_.begin(), callers_.end(), [](Caller &c) { return ++c.presents >= 2; }), callers_.end());
     }
     void clear() { std::lock_guard hold(lock_); callers_.clear(); }
+    // Whether any character is asked for now.
+    bool any() {
+        std::lock_guard hold(lock_);
+        return std::any_of(callers_.begin(), callers_.end(), [](const Caller &c) { return !c.entries.empty(); });
+    }
     // The outline asked for this character (actor and server id both matching); actor 0: none.
     XIrisActorOutline find(uint32_t actor, uint32_t server_id) {
         std::lock_guard hold(lock_);

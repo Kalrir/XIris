@@ -11,7 +11,7 @@ extern "C" void __cdecl XIrisSetActorOutlinesV1(const char *source,const XIrisAc
     static std::atomic<unsigned> logged{0};
     if((result==ActorOutlines::Result::First || result==ActorOutlines::Result::Refused) && logged++<16)
         xi12::log(result==ActorOutlines::Result::First ? "native: outlines: %.64s sent a list of %u characters"
-            : "native: outlines: a list from %.64s refused (%u entries; no name, too long, or too many callers)",source ? source : "(no name)",count);
+            : "native: outlines: a list from %.64s refused (%u entries; no name, too long, too many callers, or no memory left)",source ? source : "(no name)",count);
 }
 
 namespace xi12::native {
@@ -20,6 +20,12 @@ void swap_outputs(OwnedActorGpuOutput &a,OwnedActorGpuOutput &b) {
     std::swap(a.renderer,b.renderer); std::swap(a.mesh,b.mesh); std::swap(a.buffer,b.buffer); std::swap(a.state,b.state); std::swap(a.early_epoch,b.early_epoch);
 }
 const DirectX::XMFLOAT4X4 identity{1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1};
+// No memory left for our copy of a body, asked for inside the game's own model draw: let out, the exception would go through the
+// game's code and end the game. Caught here, before anything of the device's state is changed, the game draws that body.
+void no_memory() {
+    static bool told=false;
+    if(!told) { told=true; log("native: no memory left to draw a character's copy: the game draws it until there is"); }
+}
 }
 void OwnedActorRenderer::init(Device &device,Renderer &renderer,uint32_t entity,bool suppress_body,bool all,
     std::shared_ptr<OwnedActorGpuSkin> gpu_skin) {
@@ -36,12 +42,13 @@ void OwnedActorRenderer::shutdown() {
     material_tick_=main_frame_=UINT64_MAX; main_actor_=0;
     views_={}; observed_actor_=0; main_key_=main_generation_=0;
 }
-void OwnedActorRenderer::sync(const SceneRegistry &scene) {
+void OwnedActorRenderer::sync(const SceneRegistry &scene) try {
     if(set_frame_==scene.frame)return;
     set_frame_=scene.frame;actors_.clear();body_actor_=nullptr;
     for(auto it=entries_.begin();it!=entries_.end();) {
         const auto found=scene.objects.find(it->first);
-        if(found==scene.objects.end() || found->second.generation!=it->second.generation) {
+        // (or its body was unloaded and our copy of it let go: SceneRegistry::drop_unloaded_copy)
+        if(found==scene.objects.end() || found->second.generation!=it->second.generation || (!found->second.actor && !found->second.owned_assets)) {
             it->second.renderer->shutdown();it=entries_.erase(it);
         } else ++it;
     }
@@ -57,7 +64,7 @@ void OwnedActorRenderer::sync(const SceneRegistry &scene) {
         }
         if(o.actor)actors_.emplace(o.actor,found->second.renderer.get());
     }
-}
+} catch(const std::bad_alloc &) { no_memory(); }   // (the bodies not listed are the game's this frame; listed anew the next)
 OwnedActorRenderer *OwnedActorRenderer::find_actor(uintptr_t actor) const {
     const auto found=actors_.find(actor);return found==actors_.end()?nullptr:found->second;
 }
@@ -70,7 +77,7 @@ unsigned OwnedActorRenderer::covered_eyes(const SceneRegistry &scene,uintptr_t a
         found->second.owned_assets!=assets_ || found->second.owned_deformation!=deformation_)return 0;
     return owned_actor_eye_mask(views_[1],views_[2],scene.frame,found->second.owned_pose_tick,material_tick_);
 }
-const SceneObject *OwnedActorRenderer::prepare(const SceneRegistry &scene,bool main_view) {
+const SceneObject *OwnedActorRenderer::prepare(const SceneRegistry &scene,bool main_view) try {
     if (!entity_ || !scene.schedule_actor_pose) return nullptr;
     const SceneObject *object=nullptr;
     if(source_key_) {const auto found=scene.objects.find(source_key_);if(found!=scene.objects.end())object=&found->second;}
@@ -94,6 +101,7 @@ const SceneObject *OwnedActorRenderer::prepare(const SceneRegistry &scene,bool m
             }
         }
         if (!bytes || bytes>UINT_MAX) return nullptr;
+        std::vector<ActorPartDraw> parts(assets.parts.size()); size_t offset=0;   // (first: with no memory left for it no slice is taken)
         r_->ensure_open();
         UINT size_class=0;UploadAlloc streams{};
         if(gpu) {
@@ -111,7 +119,6 @@ const SceneObject *OwnedActorRenderer::prepare(const SceneRegistry &scene,bool m
             if(shown_frame_==scene.frame) motion_forget(device_,this);   // this frame's record uses the buffers going now
             gpu_output_.reset();gpu_spare_.reset();
         }
-        std::vector<ActorPartDraw> parts(assets.parts.size()); size_t offset=0;
         for (size_t p=0;p<assets.parts.size();++p) {
             const auto &source=assets.parts[p]; auto &part=parts[p];
             part.uv=static_cast<VertexBuffer8 *>(source.uv.Get());
@@ -136,6 +143,8 @@ const SceneObject *OwnedActorRenderer::prepare(const SceneRegistry &scene,bool m
         triangle_count_=0;
         for (size_t p=0;p<parts_.size();++p) {
             parts_[p].passes=std::move(passes[p]);
+            // (local zonecull wx56) A Ghrah's reflection picture is a bright rainbow, which made its body look oily: a third of it.
+            if(o.model==1160) for(auto &pass:parts_[p].passes) if(pass.environment) pass.factor=(pass.factor&0xFFFFFF)|(DWORD((pass.factor>>24)/3)<<24);
             for(const auto &pass:parts_[p].passes)triangle_count_+=pass.type==D3DPT_TRIANGLESTRIP?(pass.count>2?pass.count-2:0):pass.count/3;
         }
         material_tick_=o.owned_materials->tick; passes_ready_=true;
@@ -166,7 +175,7 @@ const SceneObject *OwnedActorRenderer::prepare(const SceneRegistry &scene,bool m
     }
 #endif
     return object;
-}
+} catch(const std::bad_alloc &) { no_memory(); return nullptr; }   // (what was not finished is made again at the next call)
 bool OwnedActorRenderer::render(const SceneRegistry &scene,const SceneryTarget &target,
     const DirectX::XMFLOAT4X4 &view,const DirectX::XMFLOAT4X4 &projection) {
     if(all_) {
@@ -210,6 +219,14 @@ bool OwnedActorRenderer::render(const SceneRegistry &scene,const SceneryTarget &
     // then one blended quad); at alpha 0 the game draws nothing.
     const auto alpha=(target.view_id==1 || target.view_id==2)?actor_view_fade_alpha(scene,*o):owned_actor_alpha(o->actor);
     ActorEnvironment environment{o->owned_materials->environment_transform,o->owned_materials->sky_transform};
+    // (its face, where no weather lies: actor_face.hpp)
+    struct FaceOff { ~FaceOff() { face_drawn={}; roll_drawn={}; } } face_off;
+    roll_drawn=weather_roll(o->entity_id);
+    if (assets_ && assets_->face>=0) {
+        const FaceRig &rig=kFaceRigs[assets_->face];
+        const auto *pose=deformation_ && deformation_->gpu_pose ? deformation_->gpu_pose.get() : o->owned_pose.get();
+        if (pose && pose->matrices.size()>=(rig.head+1u)*16u) face_drawn=actor_face(rig,pose->matrices.data()+rig.head*16u);
+    }
     if (alpha && !ActorHandoff::scene_draw(device_,o->owned_materials->material,parts_,actor_view,alpha,&environment,uint32_t(o->actor),
         o->invisible && target.view_id==0)) return false;
     if (target.view_id==0) {
@@ -222,8 +239,12 @@ bool OwnedActorRenderer::render(const SceneRegistry &scene,const SceneryTarget &
         if(auto *sink=alpha?motion_sink(device_):nullptr) {
             unsigned bias=0;   // the material's D3D8 depth bias (ZBIAS), as the body's draws use it
             for(unsigned i=0;i<scene::RenderCount;++i) if(scene::render_states[i]==D3DRS_ZBIAS) bias=o->owned_materials->material.state[i]&0x1F;
-            record_motion(*sink,scene,bias);
-            if(const auto ring=actor_outlines().find(uint32_t(o->actor),o->entity_id); ring.actor) record_ring(*sink,ring,bias);
+            try {
+                record_motion(*sink,scene,bias);
+                if(const auto ring=actor_outlines().find(uint32_t(o->actor),o->entity_id); ring.actor) record_ring(*sink,ring,bias);
+            } catch(const std::bad_alloc &) {   // the body is drawn: only its records are left out, all of them (half would tear it)
+                sink->forget(this); shown_buffer_=nullptr; shown_frame_=UINT64_MAX;
+            }
         }
     }
     if (target.view_id<views_.size()) {
@@ -241,7 +262,7 @@ void OwnedActorRenderer::record_motion(MotionSink &sink,const SceneRegistry &sce
     ++sink.bodies;
     ID3D12Resource *current=deformation_ && deformation_->gpu_pose ? gpu_output_.buffer.Get() : nullptr;
     if(!current) { ++sink.bodies_cpu; shown_buffer_=nullptr; shown_frame_=UINT64_MAX; return; }
-    if(shown_frame_+1!=scene.frame || !shown_buffer_) ++sink.bodies_unseen;
+    if(shown_picture_+1!=sink.frame || !shown_buffer_) ++sink.bodies_unseen;   // allow(frame-number): MotionSink::frame counts pictures
     else if(shown_buffer_!=current && gpu_spare_.buffer.Get()==shown_buffer_ && gpu_spare_.mesh==gpu_output_.mesh) {
         ++sink.bodies_moved;
         const auto base=current->GetGPUVirtualAddress(),before=gpu_spare_.buffer->GetGPUVirtualAddress();
@@ -257,7 +278,7 @@ void OwnedActorRenderer::record_motion(MotionSink &sink,const SceneRegistry &sce
             }
         }
     }
-    shown_buffer_=current; shown_frame_=scene.frame;
+    shown_buffer_=current; shown_frame_=scene.frame; shown_picture_=sink.frame;
 }
 // A body another program asked to outline (actor_outlines.hpp): its surfaces as the main view drew them, for the rings'
 // mask at the cut.

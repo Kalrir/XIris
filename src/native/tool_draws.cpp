@@ -115,7 +115,12 @@ void note_addons(const std::string &list) {
     if (noted == list) return;
     quiet = false;   // (until the new list is read)
     noted = list, changed = true;
-    if (!started) started = true, std::thread(watch).detach();
+    if (!started)
+        try {
+            std::thread(watch).detach();
+            started = true;
+        } catch (const std::exception &) {   // (no thread to be had: the pictures keep going through Ashita)
+        }
     woken.notify_one();
 }
 }

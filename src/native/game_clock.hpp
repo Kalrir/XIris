@@ -28,6 +28,12 @@ struct RenderClock {
     void reset() { phase = 0; }
 };
 
+// Whether a mark a draw left is this picture's or the last one's. Frames are game updates: under a drawing limit several can
+// pass between two pictures, so the last picture's frame is given (Device::previous_picture_), never taken as frame - 1.
+constexpr bool drawn_lately(uint64_t mark, uint64_t frame, uint64_t previous_picture) {
+    return mark == frame || mark == previous_picture;
+}
+
 // The frame limit as the settings and the moment give it.
 struct FrameLimit {
     uint32_t setting = 1;      // native.fps_limit: 0 off, 1 the screen, 20 to 1000 that rate
@@ -52,12 +58,14 @@ struct FrameLimit {
         if (shown > 1 && vsync && !vr && refresh && (setting == 1 || !rate)) rate = refresh;
         // Skipped pictures have no blocking Present to pace the game under V-Sync.
         if (render_rate() && vsync && refresh) rate = rate ? (std::min)(rate, double(refresh)) : refresh;
-        if (!in_front && background) rate = rate ? (std::min)(rate, double(background)) : background;
         // Out of the world (title, character select, between zones) the game counts its waits for the servers in frames
         // (VanaCore: unlocked, FFXI-3001 three or four seconds after the map server's first packet). The timeout is kept to
         // the clock now (WaitClock); never unlimited there all the same.
         if (!in_world) rate = rate ? (std::min)(rate, 1000.0) : 1000.0;
-        return shown > 1 ? rate / shown : rate;
+        if (shown > 1) rate /= shown;
+        // Behind other windows: this one counts the game's updates, not what is shown, so it comes after the frames made.
+        if (!in_front && background) rate = rate ? (std::min)(rate, double(background)) : background;
+        return rate;
     }
 };
 
@@ -69,10 +77,12 @@ struct GameStep {
     double recent[4] = {}, carry = 0, smooth = 0;   // smooth: this frame's step in 60ths, fractions kept
     double carry_before = 0;                        // the carry owed before this frame's whole 60ths
     double real = 0;                                // the step before a cutscene's speed-up
-    unsigned count = 0;
+    unsigned at = 0, count = 0;                     // the next place in `recent`, and how many are filled (at most 4)
     // `speed`: a cutscene played faster (1 normal): the step times it, the wall clock's account kept without it.
     double next(double seconds, double speed = 1) {
-        recent[count++ % 4] = (std::min)((std::max)(0.0, seconds * 60), 20.0);
+        recent[at] = (std::min)((std::max)(0.0, seconds * 60), 20.0);
+        at = (at + 1) % 4;
+        if (count < 4) ++count;   // (never counted on: past 2^32 frames it came round to 0, and the mean was 0 / 0 for good)
         const unsigned n = (std::min)(count, 4u);
         real = 0;
         for (unsigned i = 0; i < n; ++i) real += recent[i];

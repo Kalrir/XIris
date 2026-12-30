@@ -104,9 +104,13 @@ float3 sharpened(int2 p, float3 e) {
     const int2 hi = int2(src_size) - 1;
     const float3 b = saturate(src_at(clamp(p + int2(0, -1), 0, hi)).rgb), d = saturate(src_at(clamp(p + int2(-1, 0), 0, hi)).rgb);
     const float3 f = saturate(src_at(clamp(p + int2(1, 0), 0, hi)).rgb), h = saturate(src_at(clamp(p + int2(0, 1), 0, hi)).rgb);
+    const float3 neighbours = b + d + f + h;
+    // At full softness keep half the centre and give each neighbour an eighth.
+    if (sharpen < 0) return lerp(e, neighbours * 0.25, -0.5 * sharpen);
     const float3 lo = min(e, min(min(b, d), min(f, h))), top = max(e, max(max(b, d), max(f, h)));
-    const float3 w = sqrt(saturate(min(lo, 1 - top) / max(top, 1e-5))) * (-1 / lerp(8.0, 5.0, sharpen));
-    return saturate((e + (b + d + f + h) * w) / (1 + 4 * w));
+    const float3 w = sqrt(saturate(min(lo, 1 - top) / max(top, 1e-5))) * -0.2;
+    // Blend the full CAS result so the slider starts continuously at zero.
+    return lerp(e, saturate((e + neighbours * w) / (1 + 4 * w)), sharpen);
 }
 // The name a names-layer pixel belongs to: of the names' rectangles that hold it, the one whose centre is nearest (a name
 // is laid out around its centre); -1: none.
@@ -355,7 +359,7 @@ float4 window_colour(float4 pos, bool hdr, out float3 world) {
     float4 c = resized(pos.xy);
     float3 above = hdr ? max(c.rgb - 1, 0) : 0;
     c = saturate(c);
-    if (sharpen > 0 && all(src_size == dst_size)) c.rgb = sharpened(int2(pos.xy), c.rgb);   // (1:1: DLSS's output)
+    if (sharpen != 0 && all(src_size == dst_size)) c.rgb = sharpened(int2(pos.xy), c.rgb);   // (1:1: DLSS's output)
     if (!one_to_one && cel > 0) { const float f = toned(pos.xy, c.rgb); c.rgb = saturate(c.rgb * f); above *= f; }
     if (!one_to_one && outline > 0) { const float f = 1 - ink_picture.Load(int3(pos.xy, 0)); c.rgb *= f; above *= f; }
     if (!one_to_one && frosted != 0) {   // an Invisible body over the picture, what shows through it frosted (issue 98)
@@ -368,7 +372,7 @@ float4 window_colour(float4 pos, bool hdr, out float3 world) {
             float3 sum = c.rgb, sum_above = above;
             [unroll] for (int k = 0; k < 12; ++k) {
                 const float a = k * 0.5236 + (k & 1) * 0.2618, r = k < 6 ? 1.0 : 2.0;
-                const float3 t = src.SampleLevel(lin, uv + r * step * float2(cos(a), sin(a)), 0).rgb;
+                const float3 t = src_near(uv + r * step * float2(cos(a), sin(a))).rgb;
                 sum += saturate(t); sum_above += max(t - 1, 0);
             }
             const float blur = saturate(b.a * 4);
@@ -680,6 +684,13 @@ void LookPasses::bind(UINT width, UINT height, D3D12_CPU_DESCRIPTOR_HANDLE first
                       const D3D12_CPU_DESCRIPTOR_HANDLE *ink, const D3D12_CPU_DESCRIPTOR_HANDLE *before,
                       const D3D12_CPU_DESCRIPTOR_HANDLE *body, const D3D12_CPU_DESCRIPTOR_HANDLE *across,
                       const D3D12_CPU_DESCRIPTOR_HANDLE *rings) {
+    // The sampler and the upload room first: a full sampler heap or upload ring ends the list, and what was bound goes with it.
+    // (So the callers set their targets after this.)
+    D3D12_SAMPLER_DESC sd{};
+    sd.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
+    sd.AddressU = sd.AddressV = sd.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+    sd.MaxLOD = D3D12_FLOAT32_MAX;
+    const D3D12_GPU_DESCRIPTOR_HANDLE sampler = r_->gpu_sampler_table(&sd, 1);
     // (b1 always set: the moved names, or zeros nothing reads)
     const UploadAlloc names = r_->upload(moved ? sizeof(MovedNames) : 256, 256);
     if (names.cpu) {
@@ -697,11 +708,7 @@ void LookPasses::bind(UINT width, UINT height, D3D12_CPU_DESCRIPTOR_HANDLE first
                                                across ? *across : r_->null_srv_2d, rings ? rings[0] : r_->null_srv_2d,
                                                rings ? rings[1] : r_->null_srv_2d};
     l->SetGraphicsRootDescriptorTable(1, r_->gpu_srv_table(table, 13));
-    D3D12_SAMPLER_DESC sd{};
-    sd.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
-    sd.AddressU = sd.AddressV = sd.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
-    sd.MaxLOD = D3D12_FLOAT32_MAX;
-    l->SetGraphicsRootDescriptorTable(2, r_->gpu_sampler_table(&sd, 1));
+    l->SetGraphicsRootDescriptorTable(2, sampler);
     const D3D12_VIEWPORT viewport{0, 0, float(width), float(height), 0, 1};
     const D3D12_RECT scissor{0, 0, LONG(width), LONG(height)};
     l->RSSetViewports(1, &viewport);
@@ -715,8 +722,8 @@ bool LookPasses::mask(D3D12_CPU_DESCRIPTOR_HANDLE target, UINT width, UINT heigh
     if (!mask_pso_) return false;
     const float c[kConstants]{float(width), float(height), float(width), float(height), gain, 0, 0, 0, 1, 1, 1, 0, 0, 0,
                               depth ? float(depth_width) : 0.f, depth ? float(depth_height) : 0.f};   // (depth_size)
-    r_->list->OMSetRenderTargets(1, &target, FALSE, nullptr);
     bind(width, height, after, before, c, nullptr, nullptr, depth);
+    r_->list->OMSetRenderTargets(1, &target, FALSE, nullptr);
     r_->list->SetPipelineState(mask_pso_.Get());
     r_->list->DrawInstanced(3, 1, 0, 0);
     return true;
@@ -726,8 +733,8 @@ bool LookPasses::tint(D3D12_CPU_DESCRIPTOR_HANDLE target, D3D12_CPU_DESCRIPTOR_H
                       UINT width, UINT height, const MovedNames &circles) {
     if (!tint_pso_) return false;
     const float c[kConstants]{float(width), float(height), 64, 1, 0, 0, 0, 0, 1, 1, 1};
-    r_->list->OMSetRenderTargets(1, &target, FALSE, nullptr);
     bind(64, 1, after, before, c, nullptr, &circles);
+    r_->list->OMSetRenderTargets(1, &target, FALSE, nullptr);
     r_->list->SetPipelineState(tint_pso_.Get());
     r_->list->DrawInstanced(3, 1, 0, 0);
     return true;
@@ -737,8 +744,8 @@ bool LookPasses::lay_interface(D3D12_CPU_DESCRIPTOR_HANDLE target, UINT width, U
                            D3D12_CPU_DESCRIPTOR_HANDLE copied, float step) {
     if (!interface_pso_) return false;
     const float c[kConstants]{float(width), float(height), float(width), float(height), step, 0, 0, 0, 1, 1, 1};
-    r_->list->OMSetRenderTargets(1, &target, FALSE, nullptr);
     bind(width, height, finished, copied, c);
+    r_->list->OMSetRenderTargets(1, &target, FALSE, nullptr);
     r_->list->SetPipelineState(interface_pso_.Get());
     r_->list->DrawInstanced(3, 1, 0, 0);
     return true;
@@ -781,8 +788,8 @@ void LookPasses::window(D3D12_CPU_DESCRIPTOR_HANDLE target, UINT width, UINT hei
             make(across_, width, world_height, DXGI_FORMAT_R16G16B16A16_FLOAT, false)) {
             r_->transition(across_.res.Get(), across_.state, D3D12_RESOURCE_STATE_RENDER_TARGET);
             const D3D12_CPU_DESCRIPTOR_HANDLE rows = r_->rtv_cpu.at(across_.view);
-            r_->list->OMSetRenderTargets(1, &rows, FALSE, nullptr);
             bind(width, world_height, world, r_->null_srv_2d, c);
+            r_->list->OMSetRenderTargets(1, &rows, FALSE, nullptr);
             r_->list->SetPipelineState(across_pso_.Get());
             r_->list->DrawInstanced(3, 1, 0, 0);
             across = read(across_);
@@ -792,11 +799,11 @@ void LookPasses::window(D3D12_CPU_DESCRIPTOR_HANDLE target, UINT width, UINT hei
     if (hdr && !(window_hdr_pso_ && make(*hdr, width, height, DXGI_FORMAT_R16G16B16A16_FLOAT, false))) hdr = nullptr;
     if (hdr) r_->transition(hdr->res.Get(), hdr->state, D3D12_RESOURCE_STATE_RENDER_TARGET);
     const D3D12_CPU_DESCRIPTOR_HANDLE targets[2]{target, hdr ? r_->rtv_cpu.at(hdr->view) : target};
-    r_->list->OMSetRenderTargets(hdr ? 2 : 1, targets, FALSE, nullptr);
     const D3D12_CPU_DESCRIPTOR_HANDLE rings[2]{ring ? ring->mask : D3D12_CPU_DESCRIPTOR_HANDLE{}, ring ? ring->body : D3D12_CPU_DESCRIPTOR_HANDLE{}};
     bind(width, height, world, names ? *names : r_->null_srv_2d, c, layers, move ? moved : nullptr,
          outline ? &outline->depth : ring ? &ring->depth : nullptr, outline && outline->has_kind ? &outline->kind : nullptr, nullptr,
          ink.ptr ? &ink : nullptr, nullptr, body, across.ptr ? &across : nullptr, ring ? rings : nullptr);
+    r_->list->OMSetRenderTargets(hdr ? 2 : 1, targets, FALSE, nullptr);
     const bool same = width == world_width && height == world_height && !pq && !outline && !body && !ring && same_pso_;
     r_->list->SetPipelineState(hdr ? window_hdr_pso_.Get() : same ? same_pso_.Get() : window_pso_.Get());
     r_->list->DrawInstanced(3, 1, 0, 0);
@@ -849,7 +856,7 @@ bool LookPasses::lines(const Outline &o, UINT w, UINT h, const float *constants,
         !make(steady_[1], w, h, DXGI_FORMAT_R8_UNORM, false)) return false;
     const bool made = o.share > 0;
     // The history: the last real frame's (this frame's, for a made one), unless the motion starts afresh (a cut, a zone)
-    const bool history = !resized && o.has_motion && !o.fresh && steady_frame_ + (made ? 0 : 1) == r_->frame;
+    const bool history = !resized && o.has_motion && !o.fresh && steady_frame_ == (made ? r_->frame : o.previous_picture);
     if (!made) steady_frame_ = r_->frame;
     float c[kConstants];
     std::memcpy(c, constants, sizeof c);
@@ -859,17 +866,17 @@ bool LookPasses::lines(const Outline &o, UINT w, UINT h, const float *constants,
     if (!made) steady_now_ ^= 1;
     r_->transition(ink_.res.Get(), ink_.state, D3D12_RESOURCE_STATE_RENDER_TARGET);
     D3D12_CPU_DESCRIPTOR_HANDLE target = r_->rtv_cpu.at(ink_.view);
-    r_->list->OMSetRenderTargets(1, &target, FALSE, nullptr);
     bind(w, h, r_->null_srv_2d, r_->null_srv_2d, c, nullptr, nullptr, &o.depth, o.has_kind ? &o.kind : nullptr);
+    r_->list->OMSetRenderTargets(1, &target, FALSE, nullptr);
     r_->list->SetPipelineState(ink_pso_.Get());
     r_->list->DrawInstanced(3, 1, 0, 0);
     r_->transition(ink_.res.Get(), ink_.state, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
     r_->transition(before.res.Get(), before.state, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
     r_->transition(after.res.Get(), after.state, D3D12_RESOURCE_STATE_RENDER_TARGET);
     target = r_->rtv_cpu.at(after.view);
-    r_->list->OMSetRenderTargets(1, &target, FALSE, nullptr);
     const D3D12_CPU_DESCRIPTOR_HANDLE ink = r_->srv_cpu.at(ink_.srv), last = r_->srv_cpu.at(before.srv);
     bind(w, h, r_->null_srv_2d, r_->null_srv_2d, c, nullptr, nullptr, &o.depth, nullptr, o.has_motion ? &o.motion : nullptr, &ink, &last);
+    r_->list->OMSetRenderTargets(1, &target, FALSE, nullptr);
     r_->list->SetPipelineState(steady_pso_.Get());
     r_->list->DrawInstanced(3, 1, 0, 0);
     r_->transition(after.res.Get(), after.state, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
@@ -908,8 +915,8 @@ bool LookPasses::move_shapes(Outline &o) {
 void LookPasses::depth(D3D12_CPU_DESCRIPTOR_HANDLE target, UINT width, UINT height, D3D12_CPU_DESCRIPTOR_HANDLE world_depth,
                        UINT world_width, UINT world_height, const D3D12_RECT *part) {
     const float c[kConstants]{float(world_width), float(world_height), float(width), float(height), 0, 0, 0, 0, 1, 1, 1};
-    r_->list->OMSetRenderTargets(0, nullptr, FALSE, &target);
     bind(width, height, world_depth, r_->null_srv_2d, c);
+    r_->list->OMSetRenderTargets(0, nullptr, FALSE, &target);
     if (part) r_->list->RSSetScissorRects(1, part);
     r_->list->SetPipelineState(depth_pso_.Get());
     r_->list->DrawInstanced(3, 1, 0, 0);

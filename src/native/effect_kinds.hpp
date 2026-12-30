@@ -75,15 +75,26 @@ constexpr EffectGroup effect_group(uint32_t action, const uint32_t *chain, size_
     return pet ? EffectPets : EffectNone;
 }
 
+// Whether a piece of a weapon's glow gives light: only a living glow's own. The game ends a glow when its wearer leaves
+// the view, and its last pieces fade where they were for about a second: lit, they left a bright pool on the ground with
+// nobody in it. It then gives the ended glow's memory to the next one that starts, so an old piece can name another
+// character's script as its own: lit with that one's pieces, the two made one light, somewhere between the two characters.
+// Such a piece still rides its own wearer. `ended`: its script has finished; `rides`: the actor it is fixed to; `caster`:
+// its script's.
+constexpr bool effect_glow_lights(bool ended, uintptr_t rides, uintptr_t caster) { return !ended && rides == caster; }
+
 // Whether an effect is a glow that a creature or a thing always wears (EffectBodies: an elemental's fire, a portal's swirl),
 // by the actor it rides: no script runs it (`script`, or one that has `ended`), or one without an action runs it from
 // the body's own data file (a cluster's fuses, an effigy's glow; so no cure's sparkles). Never a player's: `index` the
 // actor's entity index, `players`..`players_end` the client's players. `file` the effect's data file, `model` the body's
 // (a creature's or an NPC's: files 1300 up for models under 1500, 51795 up from there).
+// (local zonecull wx56) A Ghrah's body is one model for all (1160) and its core's glow a file of its own, one an element (2461 to
+// 2468; 2469 a white one): without this they alone of the glowing creatures gave no light.
+constexpr bool effect_ghrah_core(uint32_t file, uint32_t model) { return model == 1160 && file >= 2461 && file <= 2469; }
 constexpr bool effect_body_glow(bool script, bool status, bool ended, uint32_t index, uint32_t players, uint32_t players_end,
                                 uint32_t file, uint32_t model) {
     if (index == UINT32_MAX || !players_end || (index >= players && index < players_end)) return false;
-    return (!script && !ended) || (!status && model && model < 3000 && file == (model < 1500 ? 1300 + model : 51795 + model - 1500));
+    return (!script && !ended) || (!status && model && model < 3000 && (file == (model < 1500 ? 1300 + model : 51795 + model - 1500) || effect_ghrah_core(file, model)));
 }
 
 // Which light of its body a glow's piece (its generator's name) belongs to: 0, all of them, but the Odyssean Passage's

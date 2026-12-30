@@ -266,9 +266,9 @@ void volumetric_switch(Saved &s, double shafts) {
     else if (shafts == 0) s["shaft_strength"] = "0";
     else s.emplace("shaft_strength", "0.5");
 }
-constexpr int SAVED_FORMAT = 5;   // what a file or a settings code of this XIris means (read_text: what an older one meant)
+constexpr int SAVED_FORMAT = 6;   // what a file or a settings code of this XIris means (read_text: what an older one meant)
 // Settings as key=value lines (a file's, or a settings code's), into `into`: only remembered keys with numbers.
-void read_text(const std::string &lines, Saved &into) {
+void read_text(const std::string &lines, Saved &into, bool zone = false) {
     int format = 1;
     bool lamps_gi_off = false;   // the switch Lamps & Torches in GI, now Lamp GI Intensity's 0 %
     double traced_dlss = 0;      // path tracing's own upscaling mode, before format 3
@@ -297,6 +297,15 @@ void read_text(const std::string &lines, Saved &into) {
     if (format < 3) one_upscaling_mode(into, traced_dlss);
     if (format < 4) effect_groups(into);
     if (format < 5) volumetric_switch(into, shafts);
+    // Older profiles omitted an untouched +10%. Zones inherit any missing settings from the character.
+    if (format < 6 && !zone) into.emplace("sharpen", "0.1");
+    // DLSS 5's preset is kept as the values it sets (keep_dlss5_preset). Where a file has the preset itself, a dial saved
+    // beside it was sent after it, so that one stands.
+    if (const auto it = into.find("dlss5_preset"); it != into.end()) {
+        const auto sets = dlss5_preset_keys(std::atoi(it->second.c_str()));
+        into.erase(it);
+        for (const auto &[k, v] : sets) into.emplace(k, v);
+    }
 }
 bool read_into(const std::wstring &path, Saved &into) {
     FILE *f = _wfopen(path.c_str(), L"r");
@@ -351,7 +360,7 @@ void load_zones() {
     fclose(f);
     for (const auto &[z, lines] : zones_parts(body, head)) {
         Saved read;
-        read_text(head + lines, read);
+        read_text(head + lines, read, true);
         ZoneSettings &own = zones[z];
         for (const auto &[k, v] : read) if (zoned(k) && k != "dlss5_preset") own[k] = v;
         if (const size_t at = ("\n" + lines).find("\nlighting="); at != std::string::npos)
@@ -493,6 +502,13 @@ struct Normally {
     ~Normally() { if (on) --depth, lay(); }
 };
 
+// DLSS 5's preset remembered as the values it sets, as a zone keeps it: a dial saved before the pick does not come back over
+// it at the next login, nor the preset over a dial put back later. Two presets leave Keep XIris's Lighting as it was saved.
+void keep_dlss5_preset(const std::string &v) {
+    saved.erase("dlss5_preset");
+    for (const auto &[k, x] : dlss5_preset_keys(std::atoi(v.c_str()))) saved[k] = x;
+    write_saved();
+}
 // A change: sent at once; remembered unless it is a check or a slider still being dragged (remembered when let go).
 bool change_ini(const std::vector<std::pair<std::string, std::string>> &lines);
 void set(const std::string &key, const std::string &v, bool keep = true) {
@@ -520,7 +536,11 @@ void set(const std::string &key, const std::string &v, bool keep = true) {
     const Normally over(key);
     // The Lighting choice: the sun's, shadow maps' and path tracing's switches, each saved as itself.
     if (key == "lighting") {
-        for (const auto &[k, x] : lighting_keys(int(std::strtod(v.c_str(), nullptr)))) set(k, x, keep);
+        for (const auto &[k, x] : lighting_keys(int(std::strtod(v.c_str(), nullptr)))) {
+            set(k, x, false);
+            if (keep && remembered(k)) saved[k] = x;
+        }
+        if (keep) write_saved();   // (once for them all)
         live[key] = values[key] = text(lighting(values));
         values_at = 0;
         return;
@@ -529,11 +549,17 @@ void set(const std::string &key, const std::string &v, bool keep = true) {
     if (key == "preset" && std::strtod(v.c_str(), nullptr) == native::LookPresetOff) { set("lighting", "0", keep); return; }
     if (send(command(key, v))) live[key] = values[key] = v;
     if (key == "preset") after_preset(saved, values), values_at = 0;
+    if (key == "dlss5_preset") {
+        values_at = 0;   // (it moves the dials: read again at once)
+        if (keep) keep_dlss5_preset(v);
+        return;
+    }
     if (keep && remembered(key)) { saved[key] = v; write_saved(); }
 }
 void remember(const std::string &key) {
     if (headset(key)) { send("headset save"); return; }
     if (const int z = owner(key); z >= 0) { if (key != "dlss5_preset") set_zone(z, { { key, value(key) } }, true); return; }
+    if (key == "dlss5_preset") { keep_dlss5_preset(value(key)); return; }
     if (remembered(key) && values.count(key)) { saved[key] = values[key]; write_saved(); }
 }
 // A pick in a list or of a mode: sent when it changes the value; the value in use is only remembered (sending a DLSS mode
@@ -555,11 +581,22 @@ void reset(const std::vector<std::string> &keys);
 void to_default(const std::string &key) {
     if (const int z = owner(key); z >= 0) { forget_in_zone(z, { key }); return; }
     if (key == "fps_background") { reset({ key, "render_background" }); return; }
+    if (key == "dlss5_preset") {   // (the values the start preset sets, none saved; all it covers where xiris.ini starts them as no preset)
+        std::vector<std::string> keys;
+        const auto start = values.find("default_" + key);
+        if (start != values.end()) for (const auto &line : dlss5_preset_keys(std::atoi(start->second.c_str()))) keys.push_back(line.first);
+        reset(keys.empty() ? covers(key) : keys);
+        return;
+    }
     if (key == "panel_lang") { set("panel_lang", "0"); return; }
     if (headset(key) || headset_actions(key)) return;
     auto d = values.find("default_" + key);
     const std::string start = local(key) ? local_start(key) : d == values.end() ? std::string() : d->second;
-    if (!start.empty() && start != value(key)) set(key, start);
+    // (Written once, below, where the key is saved no longer; the lighting and the preset have only set's own write.)
+    if (!start.empty() && start != value(key)) {
+        if (local(key)) live[key] = values[key] = start, stale = true;
+        else set(key, start, key == "lighting" || key == "preset");
+    }
     if (key != "preset" && saved.erase(key)) write_saved();   // (the saved preset stays under Off, as when Off is picked)
 }
 // Several settings back (a section's, a page's), the file written once.
@@ -673,7 +710,9 @@ void apply_saved(ULONGLONG now) {
     for (const auto &k : order()) {
         auto it = saved.find(k);
         if (it == saved.end() || local(k)) continue;
-        if (auto v = live.find(k); v != live.end() && same(v->second, it->second)) continue;
+        // The quality preset is sent even where its values are the start's (Medium): it also switches the lighting on, which
+        // the start values leave off. A saved Off comes after it.
+        if (auto v = live.find(k); k != "preset" && v != live.end() && same(v->second, it->second)) continue;
         if (send(command(k, it->second))) read_values();   // (a preset moves others)
     }
     applied = true;
@@ -760,7 +799,7 @@ bool chat_setting(const std::string &words) {
     const int n = std::sscanf(words.c_str(), "%15s %15s %1s", a, b, extra);
     const std::string name = n == 2 ? a : n == 1 ? "graphics" : "", word = n == 2 ? b : a;
     static const std::unordered_map<std::string, std::string> switches = { { "graphics", "look" }, { "cel", "cel" }, { "pt", "traced" }, { "hdr", "hdr" },
-        { "ambient", "ambient" } };
+        { "ambient", "ambient" }, { "antijitter", "camera_antijitter" } };
     if (const auto s = switches.find(name); s != switches.end() && (word == "on" || word == "off")) {
         if (name == "pt" && word == "on") set("lighting", "3");
         else if (name == "pt" && owned("lighting")) { if (lighting(values) == 3) set("lighting", "2"); }   // (the zone's: one choice)
@@ -930,6 +969,7 @@ void unfollow_game_mouse() {
 }
 
 std::wstring windows_fonts_dir() {
+    if (!fonts_folder.empty()) return fonts_folder;
     wchar_t fonts[MAX_PATH]{};
     const UINT n = GetWindowsDirectoryW(fonts, MAX_PATH);
     return std::wstring(fonts, n < MAX_PATH ? n : 0) + L"\\Fonts\\";
@@ -942,28 +982,35 @@ ImFont *load_base_font() {
                     : nullptr;
     return f ? f : io.Fonts->AddFontDefault();
 }
-ImFont *load_cjk_font(std::initializer_list<const wchar_t *> cjk_fonts) {
+ImFont *load_cjk_font(std::initializer_list<const wchar_t *> cjk_fonts) {   // (null: none of them is here)
     ImGuiIO &io = ImGui::GetIO();
-    ImFont *f = load_base_font();
+    ImFont *f = nullptr;
     const std::wstring dir = windows_fonts_dir();
     ImFontConfig merge{};
     merge.MergeMode = true;
     for (const wchar_t *name : cjk_fonts) {
         const std::wstring path = dir + name;
-        if (GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES &&
-            io.Fonts->AddFontFromFileTTF(narrow(path).c_str(), 16.0f, &merge) != nullptr)
-            break;
+        if (GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES) continue;
+        if (!f) f = load_base_font();
+        if (io.Fonts->AddFontFromFileTTF(narrow(path).c_str(), 16.0f, &merge) != nullptr) return f;
     }
-    return f;
+    return nullptr;
+}
+// A language no font here can draw would be a panel of empty boxes, its Language row too: English instead.
+void no_font_for(const char *name, Lang lang) {
+    xi12::log("native: panel: none of Windows' fonts for %s is on this PC: the panel is in English", name);
+    lang_unreadable(lang);
 }
 void select_locale_font() {
     ImGuiIO &io = ImGui::GetIO();
     const Lang lang = active_lang();
     if (lang == Lang::ZhCN) {
-        if (!font_zh) font_zh = load_cjk_font({L"msyh.ttc", L"simhei.ttf", L"Deng.ttf"});
+        if (!font_zh) font_zh = load_cjk_font({L"msyh.ttc", L"simhei.ttf", L"Deng.ttf", L"msyh.ttf", L"simsun.ttc"});
+        if (!font_zh) no_font_for("Chinese", lang);
         io.FontDefault = font_zh ? font_zh : font_en;
     } else if (lang == Lang::Ja) {
-        if (!font_ja) font_ja = load_cjk_font({L"YuGothM.ttc", L"YuGothR.ttc", L"meiryo.ttc", L"msgothic.ttc", L"msyh.ttc"});
+        if (!font_ja) font_ja = load_cjk_font({L"YuGothM.ttc", L"YuGothR.ttc", L"meiryo.ttc", L"msgothic.ttc", L"msyh.ttc", L"msyh.ttf", L"simsun.ttc"});
+        if (!font_ja) no_font_for("Japanese", lang);
         io.FontDefault = font_ja ? font_ja : font_en;
     } else {
         io.FontDefault = font_en;
@@ -1039,9 +1086,13 @@ void mouse_in(unsigned width, unsigned height) {
     ImGuiIO &io = ImGui::GetIO();
     POINT at{};
     RECT client{};
+    // A drag that began on the panel goes on outside the game's window, at the pointer's real place: with none, a slider
+    // went to its lowest value and a dragged corner shrank the panel to its smallest.
+    bool dragging = false;
+    for (int b = 0; b < 3; ++b) dragging |= io.MouseDown[b] && io.MouseDownOwned[b];
     // (over the game's window even while it is behind another: the click that brings it forward is the panel's too)
-    if (GetCursorPos(&at) && WindowFromPoint(at) == window && ScreenToClient(window, &at) && GetClientRect(window, &client) &&
-        client.right > 0 && client.bottom > 0 && PtInRect(&client, at))
+    if (GetCursorPos(&at) && (dragging || WindowFromPoint(at) == window) && ScreenToClient(window, &at) && GetClientRect(window, &client) &&
+        client.right > 0 && client.bottom > 0 && (dragging || PtInRect(&client, at)))
         io.AddMousePosEvent(at.x * float(width) / client.right, at.y * float(height) / client.bottom);   // (the interface's pixels)
     else
         io.AddMousePosEvent(-FLT_MAX, -FLT_MAX);
@@ -1050,13 +1101,18 @@ void mouse_in(unsigned width, unsigned height) {
     // Under Windower its add-on keeps clicks on the panel from the game, and so from the game's message loop here too
     // (Windower sees them first): the buttons are read as they are instead, a press and release between two frames included.
     const bool read_buttons = !mouse_file.empty();
+    bool told[3] = {};
     for (const Event &e : now) {
         if (e.button < 0) io.AddMouseWheelEvent(0, e.wheel);
-        else if (!read_buttons) io.AddMouseButtonEvent(e.button, e.down);
+        else if (!read_buttons) io.AddMouseButtonEvent(e.button, e.down), told[e.button] = true;
     }
+    const bool swapped = GetSystemMetrics(SM_SWAPBUTTON) != 0;   // (the keys are the physical buttons)
+    const int keys[3] = {swapped ? VK_RBUTTON : VK_LBUTTON, swapped ? VK_LBUTTON : VK_RBUTTON, VK_MBUTTON};
+    // A button let go over another window: its release went there, and the panel would go on dragging until the next click.
+    if (!read_buttons)
+        for (int b = 0; b < 3; ++b)
+            if (io.MouseDown[b] && !told[b] && !(GetAsyncKeyState(keys[b]) & 0x8000)) io.AddMouseButtonEvent(b, false);
     if (read_buttons) {
-        const bool swapped = GetSystemMetrics(SM_SWAPBUTTON) != 0;   // (the keys are the physical buttons)
-        const int keys[3] = {swapped ? VK_RBUTTON : VK_LBUTTON, swapped ? VK_LBUTTON : VK_RBUTTON, VK_MBUTTON};
         for (int b = 0; b < 3; ++b) {
             const SHORT state = GetAsyncKeyState(keys[b]);
             if ((state & 1) && !(state & 0x8000)) io.AddMouseButtonEvent(b, true);
@@ -1181,6 +1237,8 @@ const Shown &pages_now() {   // (once a frame, before any row is drawn: a row dr
         if (editing >= 0) rows = zone_rows(rows, here_in(editing));
         for (Row &r : rows) {
             r.zone = !r.key.empty() && owned(r.key);
+            // (a zone's own upscaling mode goes back to the normal one, and under a zone's path tracing the normal one can still be Off)
+            if (r.key == "dlss" && (r.zone || std::strtod(normal("traced").c_str(), nullptr) == 0)) r.reset = changed(values, r.key);
             if (editing < 0)   // (a reset of several is the normal settings')
                 r.resets.erase(std::remove_if(r.resets.begin(), r.resets.end(), [](const std::string &k) { return owned(k); }), r.resets.end());
         }
@@ -2176,13 +2234,30 @@ void panel_window(ULONGLONG now) {
     const ImVec2 screen = ImGui::GetIO().DisplaySize;
     const auto at_most = [&](float w, float h, float share) { return ImVec2((std::min)(w * scale_now, screen.x * share), (std::min)(h * scale_now, screen.y * share)); };
     static float drawn_scale = 0;   // (another Panel Scale or screen: the window's own size goes with it)
-    const ImGuiWindow *was = ImGui::FindWindowByName("###xiris_panel");
-    if (was && drawn_scale && drawn_scale != scale_now)
-        ImGui::SetNextWindowSize(ImVec2(was->SizeFull.x * scale_now / drawn_scale, was->SizeFull.y * scale_now / drawn_scale));
-    else ImGui::SetNextWindowSize(at_most(1100, 730, 0.9f), ImGuiCond_FirstUseEver);
+    const ImVec2 least = at_most(520, 360, 1);
+    ImVec2 most = screen;
+    if (ImGuiWindow *was = ImGui::FindWindowByName("###xiris_panel")) {
+        // The whole panel stays in the game's window, its close button and corner too: also one saved partly outside, or in
+        // a game window that is smaller now.
+        const float grown = drawn_scale ? scale_now / drawn_scale : 1;
+        const ImVec2 size(std::clamp(was->SizeFull.x * grown, least.x, screen.x), std::clamp(was->SizeFull.y * grown, least.y, screen.y));
+        const ImVec2 at(std::clamp(was->Pos.x, 0.0f, screen.x - size.x), std::clamp(was->Pos.y, 0.0f, screen.y - size.y));
+        if (grown != 1) ImGui::SetNextWindowSize(size);
+        if (at.x != was->Pos.x || at.y != was->Pos.y) ImGui::SetNextWindowPos(at);
+        // An edge or corner being dragged goes to the window's own edge and no further (the pointer may be outside it).
+        const ImGuiID held = ImGui::GetActiveID();
+        const auto edge = [&](ImGuiDir side) { return held == ImGui::GetWindowResizeBorderID(was, side); };
+        const bool right_corner = held == ImGui::GetWindowResizeCornerID(was, 0), left_corner = held == ImGui::GetWindowResizeCornerID(was, 1);
+        if (right_corner || edge(ImGuiDir_Right)) most.x = screen.x - at.x;
+        if (left_corner || edge(ImGuiDir_Left)) most.x = at.x + size.x;
+        if (right_corner || left_corner || edge(ImGuiDir_Down)) most.y = screen.y - at.y;
+        if (edge(ImGuiDir_Up)) most.y = at.y + size.y;
+    } else {
+        ImGui::SetNextWindowSize(at_most(1100, 730, 0.9f), ImGuiCond_FirstUseEver);
+        ImGui::SetNextWindowPos(ImVec2(40 * scale_now, 40 * scale_now), ImGuiCond_FirstUseEver);
+    }
     drawn_scale = scale_now;
-    ImGui::SetNextWindowPos(ImVec2(40 * scale_now, 40 * scale_now), ImGuiCond_FirstUseEver);
-    ImGui::SetNextWindowSizeConstraints(at_most(520, 360, 1), screen);
+    ImGui::SetNextWindowSizeConstraints(least, most);
     if (ImGui::Begin("XIris###xiris_panel", &open, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse)) {
         if (value("ready") != "1") {
             ImGui::TextUnformatted(tr("Starting XIris…"));

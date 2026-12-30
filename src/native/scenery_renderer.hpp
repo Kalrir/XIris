@@ -109,6 +109,8 @@ public:
     // Ambient Light (look_settings.hpp's ambient): the least flat light a piece gets, 0 none (set with aniso each frame).
     // Not where the game's light is made ours: bounce light's least light carries it there (look_helper.inl).
     void ambient_floor(float level) { ambient_floor_=level; }
+    // (local zonecull wx56) Under the ceilings' light strips (glow_strips.hpp): kStripGlare and kStripPearl, 0 elsewhere.
+    void strip_paint(float glare,float pearl) { strip_glare_=glare; strip_pearl_=pearl; }
     // `fixed`: the zone's light is not the sun or moon and is kept as the game draws it (sun_fixed_kept_): no piece takes it
     // as our sun (none receives it: nothing to trace), while the pieces still write the lamp surface.
     // `areas`: the zone's light is a fixed one under the game's own sky (Al'Taieu): every piece's own directional light is
@@ -259,7 +261,7 @@ private:
     struct PsoMemo { uint64_t key[32]{}; ID3D12PipelineState *pso[32]{}; };
     static DWORD WINAPI job_main2(void *self);
     void run_part(unsigned part);
-    volatile LONG job_seq_=0,job_done_=0,job_quit_=0;
+    volatile LONG job_seq_=0,job_done_=0,job_quit_=0,job_left_out_=0,job_left_out2_=0;   // (left_out: that thread has ended, thread_end.hpp)
     bool job_out_=false,job_last_ok_=true;
     bool end_pending_=false;   // (local zonecull w2d: end_main's reset waits for the join)
     void end_now() { sun_targets(nullptr); sun_shape(1.f,nullptr); bounce(nullptr); }
@@ -289,7 +291,8 @@ private:
     std::vector<Water> water_;
     // The zone's water map as a texture (SceneRegistry::water_map, by its generation), with our own light and water_on.
     // A map of the zone's as a texture (our own water's, the game's sea sheets'), made anew when its generation changes.
-    struct MapTexture { Microsoft::WRL::ComPtr<ID3D12Resource> res; UINT srv=UINT_MAX; uint64_t generation=UINT64_MAX; };
+    // `retry`: it could not be made for want of memory, and is tried again from this frame (UINT64_MAX: never).
+    struct MapTexture { Microsoft::WRL::ComPtr<ID3D12Resource> res; UINT srv=UINT_MAX; uint64_t generation=UINT64_MAX,retry=UINT64_MAX; };
     bool water_on_=false,water_past_marks_=false; MapTexture water_tex_,sheets_tex_,inside_tex_;
     bool map_upload(MapTexture &t,uint64_t generation,int width,int height,DXGI_FORMAT format,const std::function<void(uint32_t *row,UINT y)> &fill);
     void map_release(MapTexture &t);
@@ -300,6 +303,7 @@ private:
     float sun_darkness_=0;                                  // ... with the tuning tab's shadow darkness
     float sun_fade_=1,sun_ray_[3]{}; bool sun_ray_set_=false;   // ... its colour's fade and its direction (sun_shape)
     bool game_light_off_=false;                             // ... and its check
+    float strip_glare_=0.f,strip_pearl_=0.f;                 // (strip_paint)
     float paint_out_=0.f;                                   // ... the painted colours' shade taken out (0 none to 1 all)
     bool sun_all_=false;                                    // ... on everything: pieces lit by another light add ours
     bool bounce_on_=false;                                  // the next render reads the light meters (bounce)

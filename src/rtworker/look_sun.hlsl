@@ -104,6 +104,7 @@ cbuffer job : register(b0) {
     float halos;             // halos round lamps and torches (`shafts`): their strength, 0 none
     float reach;             // Distant Lighting off: the shadows' reach in units (Slot::sun_reach; 0: no limit)
     float walk_rays;         // the walk's sun rays (`shafts`): 1 wanted, 0 skipped (halos or streaks alone read none)
+    float2 real;             // the way toward the real sun or moon while land can hide it (land_way); 0: not asked
 };
 // How much of a shadow at view distance `w` fades out by `reach`: none to all over its last 15 % (1: not traced at all).
 float far_fade(float w) { return reach > 0 ? saturate((w - 0.85 * reach) / (0.15 * reach)) : 0; }
@@ -524,6 +525,15 @@ float2 sun_pixel(uint2 xy) {
                 shaded = float2(hit, distance);
             } else
                 hit = blocked(ray, footprint, id.xy, candidates, body_rays, gap);
+#ifndef SHADOW_MAPS
+            if (hit == 0 && any(real) && casters.x) {   // lit by the raised light: is the real one behind the land?
+                float distance;
+                if (land_hides(scene, marked ? world_point(px) : ray.Origin, land_way(real), distance)) {
+                    hit = land_share(real);
+                    if (soft) shaded = float2(hit, kLandWide * distance);
+                }
+            }
+#endif
             hit *= 1 - far;
             if (soft && shaded.x > 0) shaded.x *= 1 - far;
             }
@@ -752,7 +762,7 @@ bool lamp_light(uint2 px, bool softly, bool trace, out float3 light, out float s
     ray.Origin = p + face * (0.02 + 1e-5 * w);
     ray.TMin = 0;
     const float footprint = 2 * w * size.w / projection.y;
-    float3 sum = 0;
+    float3 sum = 0, lit = 0;   // the lamps' light, and the same at each one's dial (lamp_dial)
     float taken = 0, wide = 0;   // the blocked lamps' light (red + green + blue), and the same times each one's penumbra width
     uint candidates = 0, body_rays = 0;
     // The lamps that can reach this point: the wide ones and those listed for its world column (look_lamps.hlsli).
@@ -761,7 +771,8 @@ bool lamp_light(uint2 px, bool softly, bool trace, out float3 light, out float s
         const uint i = lamp_of(walk, k);
         const float3 to = lamp_at[i].xyz - p;
         const float d2 = dot(to, to), reach = lamp_at[i].w;
-        if (d2 >= reach * reach)
+        const float dial = lamp_dial(i);
+        if (d2 >= reach * reach || dial == 0)
             continue;
         const float gap = sqrt(d2);
         const float3 way = to / max(gap, 1e-4);
@@ -786,7 +797,7 @@ bool lamp_light(uint2 px, bool softly, bool trace, out float3 light, out float s
             if (softly) {
                 float t;
                 if (nearest(ray, footprint, px, candidates, body_rays, t, marked ? 0.25 : 0, true, lamp_own_body(i))) {
-                    const float amount = (gives.r + gives.g + gives.b) * (1 - ball), from = t + lift;
+                    const float amount = (gives.r + gives.g + gives.b) * (1 - ball) * dial, from = t + lift;
                     taken += amount;
                     wide += amount * lamp_width(i) * from / max(gap - from, 0.05);
                 }
@@ -794,17 +805,18 @@ bool lamp_light(uint2 px, bool softly, bool trace, out float3 light, out float s
                 gives *= ball;   // (a spell's ball keeps its share; any other light: none)
         }
         sum += gives;
+        lit += gives * dial;
     }
     if (!any(sum > 0))
         return false;
     if (softly && taken > 0) {
-        shadow = saturate(taken / (sum.r + sum.g + sum.b));
+        shadow = saturate(taken / (lit.r + lit.g + lit.b));
         width = wide / taken;
     }
     // (a character's top byte is a mark, its fog already in its colour: look_bounce.hlsl's truth_pixel)
     const float fog = marked && !carded ? 1 : float(l.x >> 24) / 255;
-    sum /= max(1, max(sum.r, max(sum.g, sum.b)) / 1.5);   // several lamps together: 1.5 at most, their colour kept
-    light = 2 * own_colour * (fog * asfloat(lamp_set.y)) * sum;
+    lit /= max(1, max(sum.r, max(sum.g, sum.b)) / 1.5);   // several lamps together: 1.5 at most, their colour kept
+    light = 2 * own_colour * fog * lit;
     return true;
 }
 // Lens-edge lighting's rule for the lamps (edge_block): pixel `px` takes its block's `first` pixel's shadow (its own light
@@ -888,10 +900,11 @@ void lamps(uint3 id : SV_DispatchThreadID) {
 // Solid scenery and bodies block (the sun pass's own nearest-blocker test); trees, grass and fences do not (nearest()'s
 // `cutouts`).
 // The way for a pixel: its place in the 8 x 8 block, shuffled (times 37 in 64, a full turn through all of them), as one
-// of 8 rings by 8 steps around, each ring turned against the last.
+// of 8 rings by 8 steps around, each ring turned by a part of a step against the last (0.618 of a whole turn is nearly
+// five steps: every ring on the same 8 ways, a star of streaks round a character under a grey sky).
 float3 way_of(uint2 px) {
     const uint i = (((px.x & 7) + 8 * (px.y & 7)) * 37) & 63;
-    const float u = ((i & 7) + 0.5) / 8, turn = 6.2831853 * (((i >> 3) + 0.5) / 8 + 0.618034 * (i & 7));
+    const float u = ((i & 7) + 0.5) / 8, turn = 6.2831853 * ((i >> 3) + 0.5 + 0.618034 * (i & 7)) / 8;
     const float r = sqrt(u);
     return float3(r * cos(turn), r * sin(turn), sqrt(1 - u));
 }
@@ -1025,7 +1038,11 @@ void shafts(uint3 id : SV_DispatchThreadID) {
         ray.Origin = eye + way * t;
         const float thick = exp(-0.05 * clamp(3 + eye.y - ray.Origin.y, -40, 400));
         mist += thick;
-        const float visible = 1 - blocked(ray, 8 * (t / stretch) * size.w / projection.y, uint2(px), candidates, body_rays);
+        float visible = 1 - blocked(ray, 8 * (t / stretch) * size.w / projection.y, uint2(px), candidates, body_rays);
+#ifndef SHADOW_MAPS
+        float ridge;
+        if (visible > 0 && any(real) && casters.x && land_hides(scene, ray.Origin, land_way(real), ridge)) visible = 1 - land_share(real);
+#endif
         reached += visible;
         mist_lit += thick * visible;
     }

@@ -1,7 +1,6 @@
 #include "rt_assets.hpp"
 #include "rt_pack.hpp"
 #include "../rtworker/mirror.hpp"
-#include "sun_casters.hpp"
 #include "xi.hpp"
 #include "zc_crew.hpp"
 #include <algorithm>
@@ -184,20 +183,18 @@ bool RtAssets::send(const std::shared_ptr<SceneryAsset> &asset, uint32_t pose_co
     shared.serial = serial;
     slot.serial = serial;
     slot.geometry_count = uint32_t(shape.geometry.size());
-    slot.pose = 0;
     slot.pose_count = uint16_t(pose_count);
     slot.texture_count = uint16_t(images.size());
     slot.alpha_test = alpha ? 1u : 0u;
     slot.epoch = epoch;
-    slot.source = asset->source;
-    slot.revision = asset->revision;
     memcpy(slot.bounds, shape.bounds, sizeof slot.bounds);
     memcpy(slot.geometry, shape.geometry.data(), shape.geometry.size() * sizeof(rt::Geometry));
     assets_.emplace(key, std::move(shared));
     InterlockedExchange(&slot.state, rt::SlotReady);
     return true;
 }
-RtAssets::Model &RtAssets::model(const std::shared_ptr<SceneryAsset> &asset, bool alpha, SunStats &stats) {
+RtAssets::Model &RtAssets::model(const ScenePiece &piece, unsigned lod, bool alpha, SunStats &stats) {
+    const SceneryAsset *const asset = piece.lods[lod];
     const auto at = [](const SceneryAsset *a, bool alpha) {
         const uint32_t h = uint32_t(uintptr_t(a) >> 3) * 2654435761u;
         return size_t(h ^ (h >> 15) ^ uint32_t(alpha));
@@ -213,13 +210,13 @@ RtAssets::Model &RtAssets::model(const std::shared_ptr<SceneryAsset> &asset, boo
                 models_[i] = m;
             }
     }
-    size_t i = at(asset.get(), alpha) & (models_.size() - 1);
+    size_t i = at(asset, alpha) & (models_.size() - 1);
     for (; models_[i].pass == sun_pass_; i = (i + 1) & (models_.size() - 1))
-        if (models_[i].asset == asset.get() && models_[i].alpha == alpha)
+        if (models_[i].asset == asset && models_[i].alpha == alpha)
             return models_[i];
     ++models_used_;
     Model &m = models_[i];
-    m = {sun_pass_, asset.get(), alpha};
+    m = {sun_pass_, asset, alpha};
     if (std::none_of(asset->surfaces.begin(), asset->surfaces.end(), [](const auto &surface) {
             return !surface.blend && !surface.water_sheet && !surface.vertices.empty() && !surface.indices.empty();
         }))
@@ -236,7 +233,7 @@ RtAssets::Model &RtAssets::model(const std::shared_ptr<SceneryAsset> &asset, boo
         return m;
     } else {
         m.missing = uint32_t(missing_.size());
-        missing_.push_back({key, asset, alpha, FLT_MAX, nullptr});
+        missing_.push_back({key, piece.object->lods[lod], alpha, FLT_MAX, nullptr});
     }
     m.cast = true;
     return m;
@@ -261,9 +258,9 @@ RtAssets::SunStats RtAssets::publish_sun(const SceneRegistry &scene, RtService &
             QueryPerformanceFrequency(&f);
             const double us = 1e6 / double(f.QuadPart);
             const auto mean = [&](int m) { return a.zc_calls_[m] ? double(a.zc_ticks_[m]) * us / double(a.zc_calls_[m]) : 0.0; };
-            log("zonecull: p2 sun publish flat list %.1f us (%llu calls), map walk %.1f us (%llu calls); list builds %llu, objects %zu, casters %zu; verified %llu, differ %llu",
-                mean(1), (unsigned long long)a.zc_calls_[1], mean(0), (unsigned long long)a.zc_calls_[0], (unsigned long long)a.zc_builds_,
-                a.walk_.size(), a.casters_.size(), (unsigned long long)a.zc_verified_, (unsigned long long)a.zc_bad_);
+            log("zonecull: p2 sun publish with help %.1f us (%llu calls), one thread %.1f us (%llu calls); casters %zu, records written %zu; verified %llu, differ %llu",
+                mean(1), (unsigned long long)a.zc_calls_[1], mean(0), (unsigned long long)a.zc_calls_[0],
+                a.casters_.size(), a.rewrite_.size(), (unsigned long long)a.zc_verified_, (unsigned long long)a.zc_bad_);
             a.zc_calls_[0] = a.zc_calls_[1] = a.zc_ticks_[0] = a.zc_ticks_[1] = 0;
         }
     } zc_time{*this, zc_fast};
@@ -279,6 +276,11 @@ RtAssets::SunStats RtAssets::publish_sun(const SceneRegistry &scene, RtService &
         clear_assets();
         epoch_ = scene.epoch;
         worker_ = service.pid();
+        records_.forget();
+    }
+    if (records_ring_ != control) {
+        records_ring_ = control;
+        records_.forget();
     }
     ++sun_pass_;
     models_used_ = 0;
@@ -286,13 +288,16 @@ RtAssets::SunStats RtAssets::publish_sun(const SceneRegistry &scene, RtService &
     missing_.clear();
     // The stand-ins for the camera's list (SceneRegistry::stand_ins): left out of every ray.
     const bool lists = scene.view_requested && scene.view_ready && scene.view_has_lists && !scene.view_grid.lists.empty();
-    const uint32_t list = lists ? scene.camera_list(eye) : 0;
+    // Where the picture has no list the rays take the last one found, for its stand-ins alone.
+    const uint32_t drawn = lists ? scene.picture_list(eye, 0) : 0;
+    const uint32_t list = lists && !drawn ? scene.camera_list(eye) : drawn;
     const auto &stand_in = scene.stand_ins(list);
-    // (local zonecull p2: one object's tests, the same for the map walk and the flat list)
-    // (wx48: its tests only read, so that several threads can share the walk; its model is looked up after, in order)
-    const auto test = [&](const SceneObject &o, Seen &out) {
-        out.asset = nullptr;
-        if (!owned_scenery_geometry(o) || switched_off(o))
+    // (local zonecull wx48: the tests only read, so that several threads can share the walk of the registry's list; a piece's
+    // model is looked up after, in order)
+    const auto &pieces = scene.scenery_pieces();
+    const auto test = [&](const ScenePiece &o, Seen &out) {
+        out.lod = 3;
+        if (!o.owned || switched_off(o))
             return;
         if (o.view_pool == 0 && o.view_index < stand_in.size() && stand_in[o.view_index])
             return;
@@ -311,7 +316,7 @@ RtAssets::SunStats RtAssets::publish_sun(const SceneRegistry &scene, RtService &
         const auto lod = scene.lod(o, eye);
         if (lod >= 3)
             return;
-        const auto &asset = o.lods[lod];
+        const SceneryAsset *const asset = o.lods[lod];
         if (!asset || !asset->covered || asset->empty || asset->surfaces.empty())
             return;
         const auto poses = asset->surfaces.front().poses.size();
@@ -319,86 +324,52 @@ RtAssets::SunStats RtAssets::publish_sun(const SceneRegistry &scene, RtService &
         if (pose == UINT_MAX)
             return;
         const float dx = o.origin.x - eye.x, dy = o.origin.y - eye.y, dz = o.origin.z - eye.z;
-        out = {dx * dx + dy * dy + dz * dz, pose, &asset, cutout, o.lean[0] != 0.f || o.lean[1] != 0.f};
+        // (the lean is the object's own, set each frame after the list was made: SceneWind::sway, cut-outs alone)
+        out = {dx * dx + dy * dy + dz * dz, pose, uint8_t(lod), cutout, cutout && (o.object->lean[0] != 0.f || o.object->lean[1] != 0.f)};
     };
-    const auto take = [&](const SceneObject &o, const Seen &s, std::vector<Caster> &into, SunStats &st) {
-        if (!s.asset)
+    const auto take = [&](const ScenePiece &o, const Seen &s, std::vector<Caster> &into, SunStats &st) {
+        if (s.lod >= 3)
             return;
-        const Model &m = model(*s.asset, s.cutout, st);
+        const Model &m = model(o, s.lod, s.cutout, st);
         if (!m.cast)
             return;
         into.push_back({s.distance, s.cutout, s.pose, m.shared, m.missing, &o, s.bent});
         ++(s.cutout ? st.cutouts : st.opaque);
     };
-    const auto visit = [&](const SceneObject &o, std::vector<Caster> &into, SunStats &st) {
-        Seen s;
-        test(o, s);
-        take(o, s, into, st);
+    const auto walk = [&](std::vector<Caster> &into, SunStats &st) {
+        for (const ScenePiece &o : pieces) {
+            Seen s;
+            test(o, s);
+            take(o, s, into, st);
+        }
     };
     const bool crew = zc_fast && !(zc_p2_off & 4194304);
-    const auto pf = [](const void *p) { _mm_prefetch(static_cast<const char *>(p), _MM_HINT_T0); };
-    if (zc_fast) {
-        const uint64_t key[6]{uint64_t(uintptr_t(&scene)), scene.epoch, scene.next_generation, scene.retirements, scene.resets,
-                              uint64_t(scene.objects.size())};
-        if (memcmp(key, walk_key_, sizeof key)) {
-            walk_.clear();
-            walk_.reserve(scene.objects.size());
-            for (const auto &[identity, o] : scene.objects)
-                walk_.push_back(&o);
-            memcpy(walk_key_, key, sizeof key);
-            ++zc_builds_;
-        }
-        const size_t n = walk_.size();
-        const SceneObject *const *w = walk_.data();
-        const auto ahead = [&](size_t i, size_t end) {
-            if (i + 16 < end)
-                pf(&w[i + 16]->owned);
-            if (i + 8 < end && w[i + 8]->owned) {   // (its owned line came with the prefetch above)
-                const SceneObject *p = w[i + 8];
-                pf(&p->family); pf(&p->origin); pf(&p->lods); pf(&p->alpha_mode); pf(&p->admission); pf(&p->view_origin);
-            }
-        };
-        if (crew) {
-            if (seen_.size() < n)
-                seen_.resize(n);
-            Seen *const seen = seen_.data();
-            zc_crew.run(n, 256, true, [&](size_t from, size_t to) {
-                for (size_t i = from; i < to; ++i) {
-                    ahead(i, to);
-                    test(*w[i], seen[i]);
-                }
-            });
-            for (size_t i = 0; i < n; ++i)
-                take(*w[i], seen[i], casters_, stats);
-        } else
-            for (size_t i = 0; i < n; ++i) {
-                ahead(i, n);
-                visit(*w[i], casters_, stats);
-            }
-        if (zc_sun_verify) {   // the flat list against the map, and its casters against the map walk's
-            size_t k = 0;
-            bool same = true;
-            for (const auto &[identity, o] : scene.objects) {
-                if (k >= n || w[k] != &o) { same = false; break; }
-                ++k;
-            }
-            same = same && k == n;
+    if (crew) {
+        const size_t n = pieces.size();
+        if (seen_.size() < n)
+            seen_.resize(n);
+        Seen *const seen = seen_.data();
+        zc_crew.run(n, 256, true, [&](size_t from, size_t to) {
+            for (size_t i = from; i < to; ++i)
+                test(pieces[i], seen[i]);
+        });
+        for (size_t i = 0; i < n; ++i)
+            take(pieces[i], seen[i], casters_, stats);
+        if (zc_sun_verify) {
             verify_casters_.clear();
             SunStats vs{};
-            for (const auto &[identity, o] : scene.objects)
-                visit(o, verify_casters_, vs);
-            same = same && verify_casters_.size() == casters_.size() && vs.cutouts == stats.cutouts && vs.opaque == stats.opaque;
+            walk(verify_casters_, vs);
+            bool same = verify_casters_.size() == casters_.size() && vs.cutouts == stats.cutouts && vs.opaque == stats.opaque;
             for (size_t j = 0; same && j < casters_.size(); ++j) {
                 const Caster &a = casters_[j], &b = verify_casters_[j];
                 same = !memcmp(&a.distance, &b.distance, sizeof a.distance) && a.cutout == b.cutout && a.pose == b.pose &&
-                       a.shared == b.shared && a.missing == b.missing && a.object == b.object && a.bent == b.bent;
+                       a.shared == b.shared && a.missing == b.missing && a.piece == b.piece && a.bent == b.bent;
             }
             ++zc_verified_;
             zc_bad_ += !same;
         }
     } else
-        for (const auto &[identity, o] : scene.objects)
-            visit(o, casters_, stats);
+        walk(casters_, stats);
     stats.overflow = unsigned(keep_sun_casters(casters_, rt::max_placements, select_scratch_));
     // The shapes still missing, nearest first and opaque before cut-outs (so L1's fill after zoning is unchanged), one
     // per free slot, for about 2 ms of the render thread a frame (one at least: a shape's shared buffer, handles and
@@ -449,6 +420,13 @@ RtAssets::SunStats RtAssets::publish_sun(const SceneRegistry &scene, RtService &
                 break;
         }
     }
+    // (local zonecull: a plant in the wind takes two records; all the lists below get their room here, before the slot is taken)
+    const size_t cast_count = casters_.size();
+    records_.reserve((std::min)(2 * cast_count, size_t(rt::max_placements)), rt::frame_slots);
+    places_.resize(cast_count);
+    fed_.resize(cast_count);
+    rewrite_.clear();
+    rewrite_.reserve(cast_count);
     rt::FrameSlot *frame = nullptr;
     for (auto &candidate : control->frames)
         if (InterlockedCompareExchange(&candidate.state, rt::SlotWriting, rt::SlotFree) == rt::SlotFree) {
@@ -462,11 +440,12 @@ RtAssets::SunStats RtAssets::publish_sun(const SceneRegistry &scene, RtService &
     frame->frame = scene.frame;
     static_assert(sizeof sampler == sizeof frame->sampler);
     memcpy(frame->sampler, &sampler, sizeof sampler);
+    frame->maps = scene.sun_maps ? 1u : 0u;
     // In the walk's order (the registry's, the same every frame while it holds the same pieces), so a camera move alone
-    // changes nothing the helper builds from.
-    // (wx48: first each caster's place in the list, in order; then the placements, by several threads)
-    const size_t cast_count = casters_.size();
-    places_.resize(cast_count);
+    // changes nothing the helper builds from. Only the records whose inputs are not those the slot's were made from are
+    // written (SunRecords).
+    // (local zonecull wx48: first each caster's place in the list, in order; then what its record is made from, by several
+    // threads; then which records are others, in order; then those written, by several threads)
     uint32_t placed = 0;
     size_t used = 0;   // (the casters before the list was full)
     for (; used < cast_count; ++used) {
@@ -481,47 +460,63 @@ RtAssets::SunStats RtAssets::publish_sun(const SceneRegistry &scene, RtService &
         if (placed >= rt::max_placements)
             break;   // (plants in the wind take two)
         places_[used] = placed;
+        fed_[used].serial = shared->serial;
         placed += c.bent && placed + 1 < rt::max_placements ? 2 : 1;
         stats.sent_cutouts += c.cutout;
     }
     // (what view_admits keeps between calls, the stand-ins and the lamps' places, is brought up to date here, on this thread)
     if (scene.water_wanted && scene.lamp_pieces && used)
-        scene.lamp_piece_live(*casters_[0].object);
+        scene.lamp_piece_live(*casters_[0].piece->object);
+    const auto two = [&](size_t j) { return casters_[j].bent && places_[j] + 1 < rt::max_placements; };   // (local zonecull weather)
     zc_crew.run(used, 256, crew, [&](size_t from, size_t to) {
-      for (size_t j = from; j < to; ++j) {
-        if (zc_fast) {   // (local zonecull p2: the object's lines, then its area's, ahead of their reads)
-            if (j + 8 < to) {
-                const SceneObject *p = casters_[j + 8].object;
-                pf(&p->world); pf(reinterpret_cast<const char *>(&p->world) + 63); pf(&p->reverse_cull); pf(&p->area_input);
-            }
-            if (j + 4 < to)
-                if (const SceneryInputs *in = casters_[j + 4].object->area_input)
-                    pf(&in->fill);
+        for (size_t j = from; j < to; ++j) {
+            if (places_[j] == UINT32_MAX)
+                continue;
+            const ScenePiece &o = *casters_[j].piece;
+            SunRecords::Fed &fed = fed_[j];
+            fed.piece = o.object;
+            // (bit 1: water does not mirror what the view leaves out; asked only while our water reads it)
+            fed.flags = (o.reverse_cull ? 1u : 0u) | (scene.water_wanted && !scene.view_admits(o, drawn, eye) ? 2u : 0u) | (two(j) ? 4u : 0u);
+            fed.pose = casters_[j].pose;
+            fed.fill = o.area_input ? o.area_input->fill : 0;   // its area's light, packed when the area was read (scenery_assets.cpp pack_fill)
+            fed.fill_light = o.area_input ? o.area_input->fill_light : 0;
         }
-        const uint32_t place = places_[j];
-        if (place == UINT32_MAX)
+    });
+    records_.begin(size_t(frame - control->frames), scene.scenery_pieces_version());
+    for (size_t j = 0; j < used; ++j) {
+        if (places_[j] == UINT32_MAX)
             continue;
-        const Caster &c = casters_[j];
-        const Shared *const shared = c.shared ? c.shared : missing_[c.missing].shared;
-        const SceneObject &o = *c.object;
-        auto &record = frame->placements[place];
-        record = {};
-        // (bit 1: water does not mirror what the view leaves out; asked only while our water reads it)
-        record.flags = (o.reverse_cull ? 1u : 0u) | (scene.water_wanted && !scene.view_admits(o, list, eye) ? 2u : 0u);
-        record.asset_serial = shared->serial;
-        record.pose = c.pose;
-        record.fade = 255;   // a cut-out's shadow strength: full
-        if (o.area_input)   // its area's light, packed when the area was read (scenery_assets.cpp pack_fill)
-            record.fill = o.area_input->fill, record.fill_light = o.area_input->fill_light;
-        memcpy(record.world, &o.world, sizeof record.world);
-        if (c.bent && place + 1 < rt::max_placements) {   // (local zonecull weather)
-            const DirectX::XMFLOAT4X4 bent = blown_world(o);
-            auto &second = frame->placements[place + 1];
-            second = record;
-            record.flags |= 4u, second.flags |= 8u;
-            memcpy(second.world, &bent, sizeof second.world);
+        bool again = records_.write(places_[j], fed_[j], casters_[j].piece->dynamic);
+        if (two(j)) {   // (its leaning copy: another every frame)
+            SunRecords::Fed second = fed_[j];
+            second.flags = (second.flags & ~4u) | 8u;
+            again |= records_.write(places_[j] + 1, second, true);
         }
-      }
+        if (again)
+            rewrite_.push_back(uint32_t(j));
+    }
+    records_.end(placed);
+    zc_crew.run(rewrite_.size(), 256, crew, [&](size_t from, size_t to) {
+        for (size_t k = from; k < to; ++k) {
+            const size_t j = rewrite_[k];
+            const SceneObject &o = *casters_[j].piece->object;
+            const SunRecords::Fed &fed = fed_[j];
+            auto &record = frame->placements[places_[j]];
+            record = {};
+            record.flags = fed.flags;
+            record.asset_serial = fed.serial;
+            record.pose = fed.pose;
+            record.fade = 255;   // a cut-out's shadow strength: full
+            record.fill = fed.fill, record.fill_light = fed.fill_light;
+            memcpy(record.world, &o.world, sizeof record.world);
+            if (two(j)) {
+                const DirectX::XMFLOAT4X4 bent = blown_world(o);
+                auto &second = frame->placements[places_[j] + 1];
+                second = record;
+                second.flags = (record.flags & ~4u) | 8u;
+                memcpy(second.world, &bent, sizeof second.world);
+            }
+        }
     });
     frame->count = placed;
     stats.sent = frame->count;

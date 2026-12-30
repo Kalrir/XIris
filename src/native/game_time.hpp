@@ -30,7 +30,7 @@ public:
     // the local player's entity index (-1 not known) and `entity` its entity (0 not known); `cutscene`: how much faster
     // cutscenes play (1 normal, to 6). Smooth motion is always on (its routines whole 60ths only while another tool holds the
     // rate).
-    void frame(FrameLimit limit, HWND window, long player, uintptr_t entity, uint32_t cutscene);
+    void frame(FrameLimit limit, HWND window, long player, uintptr_t entity, uint32_t cutscene, bool wall_snap = false);
     // Why the game's own timing holds (for the panel), or nullptr while XIris's does.
     const char *why() const;
     // The interval the limit held the last frame to, seconds (0: no limit of ours): frame generation spaces its frames by it.
@@ -43,7 +43,7 @@ public:
     static unsigned routines_on();
     static unsigned routines_present() { return routines_; }
     // The game's own event flag is set now (a talk, a cutscene: the game hands its control handle to the event's NPC).
-    static bool in_event() { return cutscene_.event_flag && *reinterpret_cast<const uint8_t *>(cutscene_.event_flag); }
+    static bool in_event();
     // The tick as the game's own call returning to `ret` reads it now: XIris's answer for that call site while its tick
     // functions are in (smooth_tick), else the game's tick function at `stock`. For XIris's copies of the game's routines.
     static float tick_at(uintptr_t ret, uintptr_t stock);
@@ -52,9 +52,14 @@ public:
         return !ranges_.players_end || (index >= ranges_.players && index < ranges_.players_end);
     }
     static const EntityRanges &entity_ranges() { return ranges_; }   // (all 0: not found)
+#ifdef XI12_SCENE_DEBUG
+    // The device test, where no game is loaded: a clock that patches nothing, so the frame limits hold, always in the world.
+    static void stand_in();
+#endif
 private:
     void install();
     void wait_for_tool(bool in_world);
+    static void forget();   // nothing of the copy of the game found last is read any more
     void wait(double per_second, bool precise);
     double cutscene_speed(uintptr_t entity, uint32_t setting, bool in_world);
     GameStep step_{};
@@ -73,6 +78,10 @@ private:
     std::string paused_menu_;
     GameWaits waits_{};
     static bool installed_, other_tool_, waiting_;
+#ifdef XI12_SCENE_DEBUG
+    static bool stand_in_;
+#endif
+    static HMODULE module_;   // the copy of the game the rest was found in (null: none)
     static const char *why_;
     static unsigned routines_;
     static GameClockSites sites_;

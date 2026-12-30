@@ -16,7 +16,6 @@ struct Result {
     uint32_t textures = 0;   // ps: bit N = texture stage N sampled (tex/texbem...); vs: unused
     int max_const = -1;      // highest constant register read (vs c#, ps c#); relative addressing => 95 for vs
     bool uses_a0 = false;    // vs relative addressing
-    uint32_t version = 0;    // the version token
 };
 Result translate_vs(const DWORD *tokens);                       // emits `struct VSIn {...}; VSOut vs_body(VSIn v) {...}`
 Result translate_ps(const DWORD *tokens, uint32_t cube_mask);   // emits `float4 ps_body(VSOut i) {...}`; bit N of cube_mask = stage N is a cube texture

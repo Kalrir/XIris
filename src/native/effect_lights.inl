@@ -104,7 +104,7 @@ struct EffectSeen {
     uint32_t chain[8]{}; uint32_t links=0, file=0, action=0;
     uintptr_t script=0; bool status=false, ended=false;
     uintptr_t actors[2]{};
-    uintptr_t rides=0;   // without a running script: the actor its generator copy is fixed to (+0x3c; effect_body_glow), 0: none
+    uintptr_t rides=0;   // the actor its generator copy is fixed to (+0x3c; effect_glow_lights, effect_body_glow), 0: none, or another owner's
 };
 static bool effect_seen(uintptr_t element,EffectSeen &s) {
     if(!effect_light_tables.clone) return false;
@@ -135,7 +135,7 @@ static bool effect_seen(uintptr_t element,EffectSeen &s) {
             }
             s.ended=owner_class==effect_light_tables.ended;
         }
-        if(!owner || s.ended) s.rides=rides;
+        if(!owner || s.script || s.ended) s.rides=rides;
         return true;
     } __except(EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
@@ -214,6 +214,10 @@ void effect_screen_measure() {
     if(!before) return;
     const D3D12_RESOURCE_DESC d=world_picture_->res->GetDesc();
     const float w=float(d.Width),h=float(d.Height);
+    // (the nearest the camera first: the pass has room for 64)
+    std::sort(effect_lights_.begin(),effect_lights_.end(),[this](const EffectLight &a,const EffectLight &b) {
+        return effect_light_distance2(a,effect_lights_eye_)<effect_light_distance2(b,effect_lights_eye_);
+    });
     LookPasses::MovedNames circles{};
     std::vector<EffectScreenColour> at;
     const auto &m=motion_now_.vp;
@@ -328,7 +332,7 @@ void effect_light_corners_stream(UINT first,UINT count) {
 // Each group's strength (Effect Lighting's sliders), 0 for none.
 float effect_group_dial(uint32_t group) const {
     const auto &o=look_used_;
-    if(group==EffectBodies) return o.lamps_own ? 1.f : 0.f;   // (Ray-Traced Lamps' own, not Effect Lighting's)
+    if(group==EffectBodies) return o.lights_own ? 1.f : 0.f;   // (not Effect Lighting's)
     if(!o.effect_light) return 0.f;
     switch(group) {
     case EffectSpells: return o.spell_light;   case EffectAbilities: return o.ability_light; case EffectSkills: return o.skill_light;
@@ -338,7 +342,7 @@ float effect_group_dial(uint32_t group) const {
     }
 }
 bool effect_lights_wanted() const {
-    if(!look_used_.lamps_own || !effect_light_tables.clone) return false;
+    if(!look_used_.lights_own || !effect_light_tables.clone) return false;
     for(uint32_t g=EffectSpells; g<EffectGroups; ++g) if(effect_group_dial(g)>0.f) return true;
     return false;
 }
@@ -400,7 +404,7 @@ EffectLightNow effect_light_enter(uintptr_t element) {
         }
     }
     if(!group || !(effect_group_dial(group)>0.f) || !effect_who_lights(who,look_used_.effect_mine,look_used_.effect_players,look_used_.effect_others)
-       || (group!=EffectGlows && effect_ground_painted(element))) { effect_light_source_=0; return prior; }
+       || (group==EffectGlows ? !effect_glow_lights(s.ended,s.rides,s.actors[0]) : effect_ground_painted(element))) { effect_light_source_=0; return prior; }
     effect_light_kind_=group;
     return prior;
 }
@@ -473,7 +477,7 @@ uintptr_t effect_sea_enter(uintptr_t element) {
     const uintptr_t g=effect_generator(element);
     if(!g) return prior;
     const auto found=effect_sea_seen_.find(g);
-    effect_sea_hidden_=found!=effect_sea_seen_.end() && found->second.peek+1>=r_.frame && found->second.peek<=r_.frame;
+    effect_sea_hidden_=found!=effect_sea_seen_.end() && found->second.peek+1>=r_.frame && found->second.peek<=r_.frame;   // allow(frame-number): the peek is made as the game runs its effects, in every update
     if(found!=effect_sea_seen_.end() && found->second.frames>=3 && found->second.frame!=r_.frame) return prior;
     if(found!=effect_sea_seen_.end() && r_.frame<found->second.again) return prior;
     if(LampRegistry::zone_picture(g)) effect_sea_=g;
@@ -484,7 +488,7 @@ uintptr_t effect_sea_enter(uintptr_t element) {
 // one height), at least 32 units each way, within a unit of a level the zone's water gives, is the sea there. One of any
 // size over water the zone's file gives no height gives it its own (SceneRegistry::note_water_body), level to half a unit:
 // the steam and rings on a spring lie over it.
-void effect_sea_note(D3DPRIMITIVETYPE type,UINT primitives) {
+void effect_sea_note(D3DPRIMITIVETYPE type,UINT primitives) try {
     SeaSeen &seen=effect_sea_seen_[effect_sea_];
     if(seen.frame!=r_.frame) { seen.frame=r_.frame; ++seen.frames; }
     if(glow_view_frame_!=r_.frame || !effect_light_vertices_ || effect_light_vertex_count_<3 || (vs_&0x80000000) ||
@@ -551,6 +555,10 @@ void effect_sea_note(D3DPRIMITIVETYPE type,UINT primitives) {
     if(!scene.note_water_sheet(s)) return;
     if(effect_sea_said_<16) log("native: water: the game's sea sheet at %.2f over %.0f %.0f to %.0f %.0f taken as water (%zu sheets, the map %d x %d squares of %.0f units)%s",
         s.height,s.x0,s.z0,s.x1,s.z1,scene.water_sheet_list.size(),scene.water_sheets.width,scene.water_sheets.height,WaterSheets::kCell,++effect_sea_said_==16 ? "; no more said this zone" : "");
+} catch(const std::exception &) {
+    // No memory left, inside the game's draw: this sheet is not taken, and as the water map may be half changed by it the
+    // scene is read anew (SceneRegistry::begin_guarded).
+    scenery_->registry.memory_short=true;
 }
 struct FlameDrawn { uint64_t frame=0; float colour[3]{},now=0,size=0,seen_from=0,missed=0,off[3]{}; bool placed=false; uint32_t elsewhere=0; };
 std::unordered_map<uint32_t,FlameDrawn> flame_drawn_;
@@ -773,7 +781,7 @@ void effect_lights_slot(look::Slot &slot) {
         glows+=l.source!=0;
         const uint32_t i=slot.lamp_count++;
         slot.lamp[i]={{l.at[0],l.at[1],l.at[2]},look_used_.spell_reach,{l.colour[0]*power,l.colour[1]*power,l.colour[2]*power},0.3f};
-        if(l.kind==EffectEmotes) slot.lamp_peak[i]=128;   // (half)
+        slot.lamp_peak[i]=l.kind==EffectEmotes ? 128 : 255;   // (half; never 0: an effect's, at its own dial: look_lamps.hlsli's lamp_dial)
         slot.lamp_kinds[i/16]|=(l.source ? 2u : 3u)<<(2*(i%16));
         static constexpr const char *kGroupNames[EffectGroups]{"effect","spell","ability","weapon skill","monster","pet","item","crafting","weapon glow","job emote","creature"};
         snprintf(slot_lamp_names_[i],sizeof slot_lamp_names_[i],"%s",l.kind<EffectGroups ? kGroupNames[l.kind] : "effect");

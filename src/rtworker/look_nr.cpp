@@ -20,7 +20,6 @@ bool Nr::fail(const char *what, unsigned result) {
 bool Nr::start(Ngx &ngx) {
     if (!ngx.started())
         return fail("NGX not started", ngx.result());
-    ngx_ = &ngx;
     NVSDK_NGX_Parameter *caps = P(ngx.caps());
     int available = 0, needs_driver = 0, init_result = 0;
     NVSDK_NGX_Parameter_GetI(caps, "DLSSNR.Available", &available);
@@ -50,6 +49,7 @@ bool Nr::create(ID3D12GraphicsCommandList *list, unsigned width, unsigned height
     NVSDK_NGX_Parameter_SetUI(p, "DLSSNR.Width", width);
     NVSDK_NGX_Parameter_SetUI(p, "DLSSNR.Height", height);
     NVSDK_NGX_Parameter_SetI(p, "DLSSNR.Hint.Render.Preset", int(preset));
+    NVSDK_NGX_Parameter_SetI(p, NVSDK_NGX_Parameter_FreeMemOnReleaseFeature, 1);   // (else NGX keeps a released one's memory)
     passes = passes < 1 ? 1 : passes > kPasses ? kPasses : passes;
     for (unsigned i = 0; i < passes; ++i) {
         NVSDK_NGX_Handle *handle = nullptr;
@@ -118,7 +118,6 @@ void Nr::release() {
 void Nr::shutdown() {
     release();
     ngx_params_free(params_);
-    ngx_ = nullptr;
     why_ = "not started";
 }
 }

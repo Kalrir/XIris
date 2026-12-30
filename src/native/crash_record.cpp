@@ -9,8 +9,10 @@
 // and the names of the files loaded in the game.
 #include "crash_record.hpp"
 #include "game_fpu.hpp"
+#include <intrin.h>
 #include <psapi.h>
 #include <algorithm>
+#include <csignal>
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
@@ -25,6 +27,16 @@ namespace {
 LPTOP_LEVEL_EXCEPTION_FILTER previous = nullptr;
 volatile LONG entered = 0;
 DWORD game_thread = 0;   // the thread that installed the record: the game's own, which makes the device
+using Query = LONG(NTAPI *)(HANDLE, int, void *, ULONG, ULONG *);
+Query query_thread = nullptr;   // NtQueryInformationThread, looked up by install(): a crash may hold the loader's lock
+constexpr DWORD kCppException = 0xE06D7363, kAbort = 0x40000015;   // (the second: STATUS_FATAL_APP_EXIT, the C library's own for abort)
+
+// The PC's time awake, in ms: GetTickCount64 counts a sleep, so waking looked like a freeze as long as the sleep.
+ULONGLONG awake_ms() {
+    ULONGLONG t = 0;   // (100 ns steps, without sleep or hibernation)
+    QueryUnbiasedInterruptTime(&t);
+    return t / 10000;
+}
 
 void append(char *out, size_t size, size_t &used, const char *fmt, ...) {
     if (used + 1 >= size) return;
@@ -45,6 +57,18 @@ void place(char *out, size_t size, uintptr_t address) {
         const wchar_t *name = wcsrchr(path, L'\\');
         snprintf(out, size, "%ls+0x%llx", name ? name + 1 : path, static_cast<unsigned long long>(address - uintptr_t(module)));
     } else snprintf(out, size, "%p", reinterpret_cast<void *>(address));
+}
+// Two letters or more and nothing else: perhaps a piece of something typed, and reports are public.
+bool could_be_text(uintptr_t value) {
+    unsigned letters = 0, others = 0;
+    for (; value; value >>= 8)
+        if (const unsigned b = unsigned(value & 255)) ++(b >= 0x20 && b < 0x7f ? letters : others);
+    return letters > 1 && !others;
+}
+// The place, but "text" for a bare address that could be some.
+void place_or_text(char *out, size_t size, uintptr_t address) {
+    place(out, size, address);
+    if (could_be_text(address) && !std::strchr(out, '+')) snprintf(out, size, "text");
 }
 bool in_code(uintptr_t address) {
     MEMORY_BASIC_INFORMATION m{};
@@ -72,9 +96,36 @@ const char *name_of(DWORD code) {
     case EXCEPTION_IN_PAGE_ERROR: return "page read error";
     case EXCEPTION_BREAKPOINT: return "breakpoint";
     case 0xC0000374: return "heap damage";
-    case 0xE06D7363: return "C++ exception";
+    case kCppException: return "C++ exception";
+    case kAbort: return "abort";
     default: return "exception";
     }
+}
+
+// The type a C++ exception was thrown as, by the compiler's own name for it (".?AVbad_alloc@std@@"), from the record's
+// throw information (ehdata.h: four-byte words, on 64 bits counted from the module's start). False when the record is not
+// the usual one or damaged: only a name inside a loaded file is taken, never other memory's words.
+bool thrown_type(const EXCEPTION_RECORD &r, char *out, size_t size) {
+    constexpr bool wide = sizeof(void *) == 8;
+    if (r.NumberParameters < (wide ? 4u : 3u) || r.ExceptionInformation[0] < 0x19930520 || r.ExceptionInformation[0] > 0x19930522) return false;
+    __try {
+        const uintptr_t base = wide ? r.ExceptionInformation[3] : 0;
+        const uintptr_t types = base + reinterpret_cast<const uint32_t *>(r.ExceptionInformation[2])[3];
+        const uintptr_t type = base + reinterpret_cast<const uint32_t *>(types)[1];
+        const uintptr_t name = base + reinterpret_cast<const uint32_t *>(type)[1] + 2 * sizeof(void *);
+        MEMORY_BASIC_INFORMATION m{};
+        if (!VirtualQuery(reinterpret_cast<const void *>(name), &m, sizeof m) || m.Type != MEM_IMAGE) return false;
+        const char *p = reinterpret_cast<const char *>(name);
+        if (*p != '.') return false;
+        size_t n = 0;
+        for (; n + 1 < size && p[n]; ++n) {
+            const char c = p[n];
+            if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || std::strchr("._@?$", c))) return false;
+            out[n] = c;
+        }
+        out[n] = 0;
+        return n > 1;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
 
 // XIris's own code in memory against its file on disk: an overlay or another hook that wrote over it shows here. The
@@ -190,40 +241,58 @@ void loaded_files(bool windows, char *out, size_t size) {
     }
 }
 
+// The crash's lines, once a process. `processor`: null when there is none to show (an abort).
+void write_lines(const EXCEPTION_RECORD &r, uintptr_t stack, [[maybe_unused]] const CONTEXT *processor) {
+    static char line[2048];   // (static: after a stack overflow little stack is left)
+    const auto *tib = reinterpret_cast<const NT_TIB *>(NtCurrentTeb());
+    describe(r, stack, uintptr_t(tib->StackBase), line, sizeof line);
+    // Which thread: the game's, or where another one started (a driver's or an add-on's own thread, say).
+    static char thread[MAX_PATH + 64];
+    uintptr_t start = 0;
+    if (GetCurrentThreadId() == game_thread)
+        strcpy_s(thread, "the game's thread");
+    else if (query_thread && query_thread(GetCurrentThread(), 9 /* ThreadQuerySetWin32StartAddress */, &start, sizeof start, nullptr) >= 0 && start) {
+        strcpy_s(thread, "a thread that started in ");
+        place(thread + strlen(thread), sizeof thread - strlen(thread), start);
+    } else
+        strcpy_s(thread, "a thread of unknown start");
+    log_unless_busy("native: CRASH on thread %lu (%s): %s", GetCurrentThreadId(), thread, line);
+    // (each after the line before it is written: a second fault in here must not cost the first line)
+    static char more[8192];
+#if defined(_M_IX86)
+    if (processor) {
+        describe_processor(*processor, more, sizeof more);
+        log_unless_busy("native: at the crash: %s", more);
+    }
+#endif
+    describe_code(more, sizeof more);
+    log_unless_busy("native: XIris's own code is %s", more);
+    log_loaded_files();
+}
+// A second fault while writing them (a damaged heap, say) ends the lines there. Let through, it would take the first
+// one's place: the crash handlers after ours would be told of a crash in here.
+void write_fenced(const EXCEPTION_RECORD &r, uintptr_t stack, const CONTEXT *processor) {
+    __try { write_lines(r, stack, processor); } __except (EXCEPTION_EXECUTE_HANDLER) {}
+}
+
 LONG WINAPI filter(EXCEPTION_POINTERS *e) {
     if (e && e->ExceptionRecord && e->ContextRecord && !InterlockedExchange(&entered, 1)) {
-        static char line[2048];   // (static: after a stack overflow little stack is left)
 #if defined(_M_IX86)
-        const uintptr_t stack = e->ContextRecord->Esp;
+        write_fenced(*e->ExceptionRecord, e->ContextRecord->Esp, e->ContextRecord);
 #else
-        const uintptr_t stack = e->ContextRecord->Rsp;
+        write_fenced(*e->ExceptionRecord, e->ContextRecord->Rsp, e->ContextRecord);
 #endif
-        const auto *tib = reinterpret_cast<const NT_TIB *>(NtCurrentTeb());
-        describe(*e->ExceptionRecord, stack, uintptr_t(tib->StackBase), line, sizeof line);
-        // Which thread: the game's, or where another one started (a driver's or an add-on's own thread, say).
-        static char thread[MAX_PATH + 64];
-        uintptr_t start = 0;
-        using Query = LONG(NTAPI *)(HANDLE, int, void *, ULONG, ULONG *);
-        const auto query = reinterpret_cast<Query>(GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtQueryInformationThread"));
-        if (GetCurrentThreadId() == game_thread)
-            strcpy_s(thread, "the game's thread");
-        else if (query && query(GetCurrentThread(), 9 /* ThreadQuerySetWin32StartAddress */, &start, sizeof start, nullptr) >= 0 && start) {
-            strcpy_s(thread, "a thread that started in ");
-            place(thread + strlen(thread), sizeof thread - strlen(thread), start);
-        } else
-            strcpy_s(thread, "a thread of unknown start");
-        log_unless_busy("native: CRASH on thread %lu (%s): %s", GetCurrentThreadId(), thread, line);
-        // (each after the line before it is written: a second fault in here must not cost the first line)
-        static char more[8192];
-#if defined(_M_IX86)
-        describe_processor(*e->ContextRecord, more, sizeof more);
-        log_unless_busy("native: at the crash: %s", more);
-#endif
-        describe_code(more, sizeof more);
-        log_unless_busy("native: XIris's own code is %s", more);
-        log_loaded_files();
     }
     return previous ? previous(e) : EXCEPTION_CONTINUE_SEARCH;   // the game's own crash handling goes on as before
+}
+// XIris's own abort (an exception that left one of its threads, say) ends the game without asking the filter above. Once
+// this returns, abort ends it as it would have. The stack from here on up names who called it.
+void __cdecl aborted(int) {
+    if (InterlockedExchange(&entered, 1)) return;
+    EXCEPTION_RECORD r{};
+    r.ExceptionCode = kAbort;
+    r.ExceptionAddress = _ReturnAddress();
+    write_fenced(r, uintptr_t(_AddressOfReturnAddress()), nullptr);
 }
 
 // The first 8 KB of a stack, at most 32 addresses: enough to see which program called into the fault, past another
@@ -243,7 +312,7 @@ void scan(char *out, size_t size, size_t &used, uintptr_t stack, uintptr_t stack
     if (!found) append(out, size, used, " none found");
 }
 
-// The freeze record's state: when the game last showed a frame (GetTickCount64, 0 before the first), and its watcher.
+// The freeze record's state: when the game last showed a frame (awake_ms, 0 before the first), and its watcher.
 volatile LONG64 last_frame_ms = 0;
 unsigned freeze_seconds = 0;
 HANDLE game_handle = nullptr;
@@ -253,7 +322,7 @@ uintptr_t frozen_words[scan_bytes / sizeof(uintptr_t)];   // (the watcher's own:
 // never ends, nearly none a wait for something that never comes.
 struct Clock { ULONGLONG at = 0, cpu = 0; };
 Clock clock_now() {
-    Clock now{GetTickCount64(), 0};
+    Clock now{awake_ms(), 0};
     FILETIME made, ended, kernel, user;
     if (GetThreadTimes(game_handle, &made, &ended, &kernel, &user))
         now.cpu = ((ULONGLONG(kernel.dwHighDateTime) << 32 | kernel.dwLowDateTime) + (ULONGLONG(user.dwHighDateTime) << 32 | user.dwLowDateTime)) / 10000;
@@ -266,10 +335,8 @@ Clock clock_now() {
 // (0: not read).
 uintptr_t freeze_line(char *line, size_t size, unsigned &x87) {
     x87 = 0;
-    using Query = LONG(NTAPI *)(HANDLE, int, void *, ULONG, ULONG *);
     struct Basic { LONG status; void *teb; uintptr_t process, thread; uintptr_t affinity; LONG priority, base; } basic{};
-    const auto query = reinterpret_cast<Query>(GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtQueryInformationThread"));
-    if (!query || query(game_handle, 0 /* ThreadBasicInformation */, &basic, sizeof basic, nullptr) < 0 || !basic.teb) {
+    if (!query_thread || query_thread(game_handle, 0 /* ThreadBasicInformation */, &basic, sizeof basic, nullptr) < 0 || !basic.teb) {
         snprintf(line, size, "its stack could not be found");
         return 0;
     }
@@ -353,11 +420,16 @@ void describe(const EXCEPTION_RECORD &r, uintptr_t stack, uintptr_t stack_end, c
     size_t used = 0;
     out[0] = 0;
     char where[MAX_PATH + 32];
-    place(where, sizeof where, uintptr_t(r.ExceptionAddress));
     append(out, size, used, "%s (%08lx)", name_of(r.ExceptionCode), r.ExceptionCode);
-    if (r.ExceptionCode == EXCEPTION_ACCESS_VIOLATION && r.NumberParameters >= 2)
-        append(out, size, used, " %s %p", r.ExceptionInformation[0] == 0 ? "reading" : r.ExceptionInformation[0] == 8 ? "running" : "writing",
-            reinterpret_cast<void *>(r.ExceptionInformation[1]));
+    if (r.ExceptionCode == kCppException && thrown_type(r, where, sizeof where))
+        append(out, size, used, " %s%s", where, !std::strcmp(where, ".?AVbad_alloc@std@@") ? " (the game had no memory left)" : "");
+    if (r.ExceptionCode == EXCEPTION_ACCESS_VIOLATION && r.NumberParameters >= 2) {
+        append(out, size, used, " %s ", r.ExceptionInformation[0] == 0 ? "reading" : r.ExceptionInformation[0] == 8 ? "running" : "writing");
+        place_or_text(where, sizeof where, r.ExceptionInformation[1]);
+        if (!std::strcmp(where, "text")) append(out, size, used, "text");
+        else append(out, size, used, "%p", reinterpret_cast<void *>(r.ExceptionInformation[1]));
+    }
+    place_or_text(where, sizeof where, uintptr_t(r.ExceptionAddress));
     append(out, size, used, " in %s; return addresses on its stack (a scan: some may be left over from earlier calls), nearest first:", where);
     scan(out, size, used, stack, stack_end);
 }
@@ -384,12 +456,7 @@ void describe_processor(const CONTEXT &c, char *out, size_t size) {
     const struct { const char *name; DWORD value; } registers[] = {{"eax", c.Eax}, {"ebx", c.Ebx}, {"ecx", c.Ecx}, {"edx", c.Edx},
         {"esi", c.Esi}, {"edi", c.Edi}, {"ebp", c.Ebp}, {"esp", c.Esp}};
     for (const auto &r : registers) {
-        // (two letters or more and nothing else: perhaps a piece of something typed, and reports are public)
-        unsigned letters = 0, others = 0;
-        for (unsigned n = 0; n < 4; ++n)
-            if (const unsigned b = r.value >> n * 8 & 255) ++(b >= 0x20 && b < 0x7f ? letters : others);
-        place(where, sizeof where, r.value);
-        if (letters > 1 && !others && !std::strchr(where, '+')) strcpy_s(where, "text");
+        place_or_text(where, sizeof where, r.value);
         append(out, size, used, "%s %s %s", &r == registers ? ";" : ",", r.name, where);
     }
 }
@@ -444,7 +511,7 @@ void watch_frames(unsigned seconds) {
                : "native: freeze record NOT started (%u s)", seconds);
 }
 
-void frame_shown() { InterlockedExchange64(&last_frame_ms, LONG64(GetTickCount64())); }
+void frame_shown() { InterlockedExchange64(&last_frame_ms, LONG64(awake_ms())); }
 void frames_stop() { InterlockedExchange64(&last_frame_ms, 0); }
 
 void install() {
@@ -455,7 +522,9 @@ void install() {
     // The handler must outlive the device: this file stays loaded until the process ends.
     HMODULE self = nullptr;
     GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN, reinterpret_cast<LPCWSTR>(&filter), &self);
+    query_thread = reinterpret_cast<Query>(GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtQueryInformationThread"));
     previous = SetUnhandledExceptionFilter(filter);
+    signal(SIGABRT, aborted);   // (XIris's own copy of the C library: the game's and the add-ons' are not touched)
     // A second call returns ours unless something (an add-on loader, say) keeps the slot for itself.
     const bool taken = SetUnhandledExceptionFilter(filter) == filter;
     char before[MAX_PATH + 32] = "none";

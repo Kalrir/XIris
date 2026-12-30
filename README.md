@@ -16,9 +16,10 @@ XIris works with Ashita and Windower, with no separate launcher or custom game c
 
 ## About this fork
 
-This is a modified version of [KraturLabs/XIris](https://github.com/KraturLabs/XIris), based on its 1.0.20 (December 2026). It is not made or supported by KraturLabs, so please do not report problems with it to them. Its version number has a fourth part: 1.0.20.1 is the first version on top of XIris 1.0.20. The Download link above is this version's, and its Check for Updates looks here. The rest of this README is the original's. What is different:
+This is a modified version of [KraturLabs/XIris](https://github.com/KraturLabs/XIris), based on its 1.0.21 (December 2026). It is not made or supported by KraturLabs, so please do not report problems with it to them. Its version number has a fourth part: 1.0.21.1 is the first version on top of XIris 1.0.21. The Download link above is this version's, and its Check for Updates looks here. The rest of this README is the original's. What is different:
 
-- **Weather effects:** rain, snow, lightning, blown leaves and dust, trees and grass that bend in the wind, and wet ground with Path Tracing, all following the game's weather.
+- **Weather effects:** rain, snow, lightning, blown leaves and dust, trees and grass that bend in the wind, and wet ground with Path Tracing, all following the game's weather. Rain, frost and sand can gather on characters.
+- **New lighting in the Grand Palace of Hu'Xzoi and the Garden of Ru'Hmet:** the light strips in their ceilings light the halls, and the Ghrah there glow.
 - **Less work for the processor:** Direct3D commands are recorded on a thread of their own, shadow and visibility checks are shared between cores, and the game's text and window pictures skip add-ons that do not use them.
 - **Faster ray tracing through leaves and fences** (opacity micromaps) and faster making of the game's smaller texture copies.
 - **A noise filter of its own for Path Tracing with DLSS:** a trial, not clean enough yet, so it is only offered in builds made with `-DXIRIS_OWN_REMOVER=ON`.
@@ -69,7 +70,7 @@ Open the settings panel with `/xiris` in Ashita or `//xiris` in Windower. Switch
 
 The panel also has picture adjustment, cel shading, foreground and background FPS limits, faster cutscenes and a frame time breakdown. The panel is searchable, lets you pin your favorite settings to a Home page, and can share your look with a code. Settings are saved for each character. See [Settings](docs/SETTINGS.md) for all of them.
 
-Running several characters? In **Display → Frame Rate → Background FPS**, choose **Multibox** to keep the game updating up to 15 times a second while drawing one frame a second. **Multibox (Faster Response)** raises that to 30 updates. Both pause XIris Graphics in the background and resume it when you switch back. See [frame rate settings](docs/FRAME-RATE.md) for details.
+Running several characters? In **Display → Frame Rate → Background FPS**, choose **15 FPS** or **30 FPS** to ease the load on your graphics card and keep your lighting on. For many characters at once, **1 FPS** draws one frame a second while the game keeps updating up to 15 times a second, and **1 FPS (Faster Response)** raises that to 30 updates. Both 1 FPS choices pause XIris Graphics in the background and resume it when you switch back. See [frame rate settings](docs/FRAME-RATE.md) for details.
 
 ## Requirements
 

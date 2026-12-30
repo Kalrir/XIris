@@ -52,8 +52,8 @@ END
 //
 
 VS_VERSION_INFO VERSIONINFO
- FILEVERSION 1,0,20,1
- PRODUCTVERSION 1,0,20,1
+ FILEVERSION 1,0,21,1
+ PRODUCTVERSION 1,0,21,1
  FILEFLAGSMASK 0x3fL
 #ifdef _DEBUG
  FILEFLAGS 0x1L
@@ -70,11 +70,11 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "KraturLabs"
             VALUE "FileDescription", "XIris (modified: github.com/Kalrir/XIris)"
-            VALUE "FileVersion", "1.0.20.1"
+            VALUE "FileVersion", "1.0.21.1"
             VALUE "LegalCopyright", "Copyright (c) 2026 KraturLabs; parts Copyright (c) 2015 Patrick Mours (d3d8to9)"
             VALUE "OriginalFilename", "d3d8.dll"
             VALUE "ProductName", "XIris"
-            VALUE "ProductVersion", "1.0.20.1"
+            VALUE "ProductVersion", "1.0.21.1"
         END
     END
     BLOCK "VarFileInfo"

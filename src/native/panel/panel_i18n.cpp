@@ -5,11 +5,14 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <iterator>
 #include <unordered_map>
 
 namespace xi12 { void log(const char *fmt, ...); }   // the renderer's log (src/front/host.cpp)
 namespace xi12::panel {
+std::wstring fonts_folder;
 namespace {
+bool unreadable[3]{};      // by Lang: no font for it here (lang_unreadable)
 int current_setting = 0;   // 0 = Auto, 1 = En, 2 = ZhCN, 3 = Ja
 Lang current_lang = Lang::En;
 unsigned generation = 1;
@@ -151,7 +154,8 @@ void write_saved_setting(int setting) {
 
 void apply_setting(int setting, bool force_reload, bool save) {
     const int clamped = setting >= 0 && setting <= 3 ? setting : 0;
-    const Lang resolved = resolve_lang(clamped);
+    Lang resolved = resolve_lang(clamped);
+    if (unreadable[int(resolved)]) resolved = Lang::En;
     const bool changed = clamped != current_setting || resolved != current_lang;
     current_setting = clamped;
     current_lang = resolved;
@@ -167,6 +171,7 @@ void init_i18n(const std::wstring &dll_folder) {
     shipped_dir = dll_folder + L"\\xiris\\lang";
     override_dir = dll_folder + L"\\xiris\\settings\\lang";
     setting_file = dll_folder + L"\\xiris\\settings\\language.txt";
+    std::fill(std::begin(unreadable), std::end(unreadable), false);
     apply_setting(read_saved_setting(), true, false);
 }
 
@@ -174,6 +179,11 @@ int panel_lang_setting() { return current_setting; }
 void set_panel_lang(int setting, bool save) { apply_setting(setting, false, save); }
 Lang active_lang() { return current_lang; }
 unsigned lang_generation() { return generation; }
+void lang_unreadable(Lang lang) {
+    if (lang == Lang::En) return;
+    unreadable[int(lang)] = true;
+    apply_setting(current_setting, false, false);
+}
 
 int parse_lang_word(const std::string &word) {
     std::string w = word;

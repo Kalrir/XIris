@@ -73,7 +73,8 @@ uint32_t __fastcall ActorScheduler::scene(uintptr_t state, void *) {
     const bool admitted = self && self->registry_ && state == *reinterpret_cast<const uintptr_t *>(self->clock_.state);
     if (admitted) self->registry_->actor_scene_begin(reinterpret_cast<float(__cdecl *)()>(self->clock_.delta)(), smooth_pair_step());
     const auto result = reinterpret_cast<uint32_t(__thiscall *)(uintptr_t)>(scene_original_)(state);
-    if (admitted) self->registry_->within_game([&] { self->registry_->actor_scene_end(); });
+    // Asked again, as in update and ready: the game may have let its device go inside that call, and the scheduler with it.
+    if (admitted && active_ == self && self->registry_) self->registry_->within_game([&] { self->registry_->actor_scene_end(); });
     return result;
 }
 void __fastcall ActorScheduler::retire(uintptr_t actor, void *) {

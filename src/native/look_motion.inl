@@ -17,6 +17,7 @@ D3D12_CPU_DESCRIPTOR_HANDLE motion_view_srv_{};   // this frame's check view, at
 uint64_t motion_kind_frame_=UINT64_MAX;
 uint64_t rings_frame_=UINT64_MAX;              // other programs' outlines: the frame the rings' mask was drawn in
 float ring_pixels_=0; uint32_t ring_samples_=0;   // and the largest ring asked for in it
+IdlePictures idle_rings_;                      // how long the outlines' pictures have gone unused
 uint64_t motion_frames_=0, motion_fresh_frames_=0, motion_replayed_[MotionKinds]{};
 uint64_t motion_bodies_=0, motion_bodies_moved_=0, motion_bodies_unseen_=0, motion_bodies_cpu_=0;
 // "motion stats N": the next N frames measured; with them the camera's largest steps and the fresh frames.
@@ -34,12 +35,19 @@ MotionFrame motion_stats_constants_{};
 
 bool zc_flat() const { return !stereo_.mode; }   // (local zonecull p9)
 bool motion_on() const { return look_used_.look && look_used_.motion; }
+// Whether anything reads this frame's motion picture. With XIris Graphics on, Lighting Off and no upscaling, mostly nothing
+// does: then it is not drawn, and what moved is not recorded (the camera still is: spell lights and names use it). Beside
+// the look's own readers: a statistics run, the headset's eyes, and other programs' outlines (their rings are recorded and
+// drawn with it; asked again at each draw, since a list can come in the middle of a frame).
+bool motion_read() const {
+    return look_reads_motion(look_used_) || motion_stats_open_ || look_in_eyes() || !motion_sink_.rings.empty() || actor_outlines().any();
+}
 MotionSink *motion_sink_now() { return motion_recording_ ? &motion_sink_ : nullptr; }
 // Recording happens only for our main view's draws into the world picture and its depth, in a frame whose camera was
 // captured.
 bool motion_records() const {
     return motion_on() && motion_now_.frame==r_.frame && world_picture_ && world_depth_ && rt_ && rt_->img==world_picture_ &&
-        ds_ && ds_->img==world_depth_;
+        ds_ && ds_->img==world_depth_ && motion_read();
 }
 
 // At the zone-light frame entry (after the sky, before any scenery): xf_[0]/xf_[1] are this frame's main camera, the
@@ -82,7 +90,11 @@ static bool motion_projection(const D3DMATRIX &m) {
 void motion_frame() {
     replay_flush();   // (spells' haze steps held: distort_replay.inl)
     motion_view_srv_={}; motion_fresh_now_=false;
-    if (!motion_on()) return;
+    // What a check view, a statistics run or an outline left behind goes once nothing uses it (the outlines' after a while:
+    // an outline comes and goes in play). The run's last finished picture is measured after this, in its own last frame.
+    motion_.drop_unused(look_used_.view && !look_helper_view(look_used_.view),look_used_.view==ViewError || motion_stats_left_,motion_stats_left_!=0,
+        !idle_rings_.due(motion_.has_rings(),!motion_sink_.rings.empty(),GetTickCount64()));
+    if (!motion_on() || !motion_read()) return;   // (read again later, it starts fresh: there was none last frame)
     if (!scenery_) return;   // (our scenery is off: native.m1_scenery)
     if (!motion_tried_) {
         motion_tried_=true; motion_broken_=!motion_.init(r_);
@@ -154,7 +166,7 @@ void motion_frame() {
     f.jitter[2]=motion_.kept() ? motion_.kept_jitter()[0] : 0.f; f.jitter[3]=motion_.kept() ? motion_.kept_jitter()[1] : 0.f;
     if (fresh) motion_sink_.draws.clear();
     flush_ui();
-    if (!motion_.prepare(f,motion_sink_.draws,motion_now_.vp,motion_before_.vp,motion_sink_.cut_samplers)) {   // uploads first: one may submit the list
+    if (!motion_.prepare(f,motion_sink_.draws,motion_now_.vp,motion_before_.vp,motion_sink_.cut_sampler)) {   // uploads first: one may submit the list
         motion_sink_.draws.clear(); return;
     }
     r_.ensure_open();
@@ -298,6 +310,9 @@ void motion_frame_end(const LookOptions &want) {
     if (!(want.look && want.motion) && motion_now_.frame!=UINT64_MAX) {   // switched off: its pictures go
         motion_.release(); motion_now_=motion_before_={}; motion_sink_.shown.clear();
     }
+    // Read by nothing for a while (Lighting Off chosen in play): its pictures go too, not at once, so an outline list that
+    // comes and goes does not have them made anew each time.
+    if (motion_made_frame_!=UINT64_MAX && r_.frame>motion_made_frame_+600 && !motion_read()) { motion_.release(); motion_made_frame_=UINT64_MAX; }
     if (motion_stats_open_ && motion_stats_left_ && !(want.look && want.motion)) {
         log("native: motion stats: %u frames not measured: motion was switched off",motion_stats_left_);
         motion_stats_left_=0;

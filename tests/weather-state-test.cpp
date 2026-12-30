@@ -181,12 +181,12 @@ int main() {
     CHECK(comes.rain >= 0.275f && comes.rain < 0.325f && since > 0.5f && since < 1.5f);
     while (comes.rain > 0.f) { CHECK(comes.covers(1)); comes.step(1.f / 60.f, 1); }
     CHECK(!comes.covers(1) && !comes.covers(0) && !comes.covers(3));
-    // The game's own is dropped only while the weather runs (this frame or the last) and ours was drawn a moment ago.
-    CHECK(weather_hides(100, 100, 5000, 4990, true) && weather_hides(101, 100, 5000, 4990, true) && weather_hides(100, 100, 5000, 4751, true));
-    CHECK(!weather_hides(102, 100, 5000, 4990, true));       // (our light stopped: look or ray tracing off, helper gone)
-    CHECK(!weather_hides(100, 100, 5000, 4750, true));       // (the helper draws none any more)
-    CHECK(!weather_hides(100, 100, 5000, 0, true) && !weather_hides(0, UINT64_MAX, 5000, 4990, true));   // (never drawn, never run)
-    CHECK(!weather_hides(100, 100, 5000, 4990, false) && !weather_hides(99, 100, 5000, 4990, true));
+    // The game's own is dropped only while the weather runs (this picture or the last) and ours was drawn a moment ago.
+    CHECK(weather_hides(true, 5000, 4990, true) && weather_hides(true, 5000, 4751, true));
+    CHECK(!weather_hides(false, 5000, 4990, true));       // (our light stopped: look or ray tracing off, helper gone)
+    CHECK(!weather_hides(true, 5000, 4750, true));       // (the helper draws none any more)
+    CHECK(!weather_hides(true, 5000, 0, true));   // (never drawn)
+    CHECK(!weather_hides(true, 5000, 4990, false));
     // Lightning: only in a storm; never more than two of ours begun in any second, and with one of the game's own (asked:
     // at random, 1 to 40 s apart, each lasting a few frames) never more than three in all, ours none within a second after
     // it; strikes 4 s apart at least; a flash up fast and never past 1; bolts only with a seed, each its own.
@@ -266,6 +266,59 @@ int main() {
     for (const char *leaf : {"cld1", "~4cl", "~1cl", "sun0", "lf01", "moon", "kasa", "star", "pole", "sta1"}) CHECK(!weather_smoke(tag("bliz"), tag(leaf)));
     CHECK(weather_left(0.f) == 0.f && weather_left(0.1f) == 0.4f && weather_left(0.25f) == 1.f && weather_left(1.f) == 1.f);
     CHECK(weather_picture(tag("suny"), tag("rai1")) == 0 && weather_picture(tag("rain"), 0) == 0);
+    // (step 4) What the weather leaves on a body: a squall soaks it in 150 s, rain not wholly; dry in 240 s; frost needs
+    // 200 s, melts in 200 and leaves it damp; sand comes off in 240 s, or in 45 in the rain; nothing gathers under a roof.
+    {
+        const auto body = [](WeatherState &s, int id, float seconds, float open) { for (float t = 0.f; t < seconds; t += 0.1f) s.step(0.1f, id, open); };
+        WeatherState a, b, c, d;
+        body(a, 7, 75.f, 1.f);
+        CHECK(a.body.wet > 0.45f && a.body.wet < 0.55f);   // (halfway there after half the time)
+        body(a, 7, 80.f, 1.f), body(b, 6, 300.f, 1.f), body(c, 7, 200.f, 0.f);
+        CHECK(a.body.wet == 1.f && b.body.wet > 0.8f && b.body.wet < 0.9f && c.body.wet == 0.f && c.others.wet == 1.f);
+        body(a, 0, 120.f, 1.f);
+        CHECK(std::fabs(a.body.wet - 0.5f) < 0.02f);
+        body(a, 0, 122.f, 1.f);
+        CHECK(a.body.wet == 0.f);
+        body(d, 12, 300.f, 1.f);
+        const float dusting = d.body.frost;
+        CHECK(dusting > 0.65f && dusting < 0.75f && d.body.wet == 0.f && d.body.sand == 0.f);
+        body(d, 13, 200.f, 1.f);
+        CHECK(d.body.frost == 1.f);
+        body(d, 13, 75.f, 0.f);
+        CHECK(std::fabs(d.body.frost - 0.75f) < 0.02f);
+        body(d, 1, 155.f, 1.f);
+        CHECK(d.body.frost == 0.f && d.body.wet > 0.05f && d.body.wet <= 0.6f);
+        WeatherState w;
+        body(w, 7, 160.f, 1.f), body(w, 13, 210.f, 1.f);   // (soaked, then out in the snow: the water freezes dry)
+        CHECK(w.body.frost == 1.f && w.body.wet < 0.4f);
+        WeatherState e;
+        body(e, 9, 210.f, 1.f);
+        CHECK(e.body.sand == 1.f && e.body.wet == 0.f && e.body.frost == 0.f);
+        WeatherState f = e;
+        body(e, 0, 120.f, 1.f), body(f, 7, 50.f, 1.f);
+        CHECK(std::fabs(e.body.sand - 0.5f) < 0.02f && f.body.sand == 0.f && f.body.wet > 0.25f);
+        for (int id : {0, 1, 3, 10, 11, 16, 19}) { WeatherState g; body(g, id, 60.f, 1.f); CHECK(g.body.wet == 0.f && g.body.frost == 0.f && g.body.sand == 0.f); }
+        // Each time it begins on a clean body a new turn (another pattern), never while anything still lies on it.
+        WeatherState t;
+        CHECK(t.body.turn == 0);
+        body(t, 13, 60.f, 1.f), body(t, 0, 10.f, 1.f), body(t, 13, 60.f, 1.f), body(t, 7, 60.f, 1.f);
+        CHECK(t.body.turn == 1);
+        body(t, 0, 600.f, 1.f), body(t, 9, 10.f, 1.f);
+        CHECK(t.body.turn == 2);
+        const uint32_t before_zone = t.others.turn;
+        t.zone_in();
+        CHECK(t.others.turn == before_zone + 1 && t.body.turn == 2);
+        // A new zone: whoever stands there has been out in it already, the player comes as they were.
+        WeatherState h;
+        h.zone_in(), h.step(0.1f, 13);
+        CHECK(h.others.frost == 1.f && h.body.frost < 0.01f);
+        body(h, 13, 210.f, 1.f), h.zone_in();
+        CHECK(h.body.frost == 1.f && h.others.frost == 0.f);
+        // Three bytes in a float, whole.
+        WeatherCoat k;
+        k.wet = 1.f, k.frost = 0.5f, k.sand = 1.f;
+        CHECK(uint32_t(k.packed(1.f, 1.f, 1.f)) == (255u | 128u << 8 | 255u << 16) && uint32_t(k.packed(0.f, 0.f, 1.f)) == 255u << 16 && k.packed(0.f, 0.f, 0.f) == 0.f);
+    }
     std::printf("weather-state: %u checks passed\n", checks);
     return 0;
 }

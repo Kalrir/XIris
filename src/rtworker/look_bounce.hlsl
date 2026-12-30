@@ -110,6 +110,10 @@ cbuffer job : register(b0) {
     int4 rain_window;        // the rain map pass's window: its first cell's x, the first row's z, the step between rows;
                              // w: the rays' start height (a float's bits)
     float4 weather_more;     // (local zonecull weather) x: snow lying on open ground (0 to 1; zc-weather-dust.flag); y: how hard it rains (0 to 1); z: 1: open country (truth_shine_at)
+    float4 weather_body;     // (local zonecull weather, step 4: weather_coat) what lies on the player: x wet, y frost, z sand (0 to 1); w: 1 bounce_middle is the player
+    float4 weather_others;   // the same on every other character in the open; w: a clock (seconds)
+    float4 weather_wind;     // xz: the wind (units a second); y: the player's own chance (0 to 1)
+    float4 land;             // x, y: the way toward the real sun or moon while land can hide it (land_way); 0: not asked
 };
 #define LOOK_VIEW
 #include "look_common.hlsli"   // (view_w, point_at, card_shown, unoct, hash, effects; PICTURE_RAYS: the pose the picture shows)
@@ -343,6 +347,12 @@ bool shaded(float3 from, float3 way, float reach = 4000, uint mask = METER_RAYS,
             q.CommitNonOpaqueTriangleHit();
     return q.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
 }
+// The share of the sun's or moon's light at `p` that land leaves it (1: the real one is in the open, or not asked).
+float land_leaves(float3 p) {
+    const float2 real = land.xy;
+    float distance;
+    return any(real) && land_hides(scene, p, land_way(real), distance) ? 1 - land_share(real) : 1;
+}
 // The same for a face turned from the light that still carries a share (rounded rock's softened cut), as the sun pass's
 // beyond(): `from` is on the face's far side, inside its own rock, and the backs of solid faces met are passed (up to
 // four: the rock's own way out), so only what stands in the open between the rock and the light blocks it.
@@ -429,7 +439,7 @@ float3 spot_light(float3 at, float3 facing, float3 colour, float t, uint2 fill) 
     float3 light = 0, given = 0;
     const float toward = dot(facing, sun.xyz);
     if (sun.w > 0.5 && toward > 0 && !shaded(at + facing * (0.02 + 0.002 * t), sun.xyz))
-        light = sun_colour.rgb * toward;
+        light = sun_colour.rgb * (toward * land_leaves(at));
     // (not in the job that lights every meter anew: nothing sound to read yet)
     if (!(rows.w & 1) && (sun_colour.w > 0 || (tune.y > 0 && any(fill)))) {
         float open;
@@ -445,10 +455,11 @@ float3 spot_light(float3 at, float3 facing, float3 colour, float t, uint2 fill) 
     // pass and path tracing take them (a spot under several lamps sent on more light than the picture showed on it).
     // (Those that can reach the spot: the wide ones and its world column's, look_lamps.hlsli.)
     const LampWalk walk = lamp_walk(at);
-    const float lamp_dial = asfloat(lamp_more.y);
-    float3 lamps = 0;
-    for (uint k = 0; lamp_dial > 0 && k < walk.count; ++k) {
+    float3 lamps = 0, lamps_all = 0;   // at each one's dial (lamp_meter_dial), and at none
+    for (uint k = 0; k < walk.count; ++k) {
         const uint i = lamp_of(walk, k);
+        const float dial = lamp_meter_dial(i);
+        if (dial == 0) continue;
         const float3 to = lamp_at[i].xyz - at;
         const float d2 = dot(to, to), reach = lamp_at[i].w;
         if (d2 >= reach * reach) continue;
@@ -460,9 +471,11 @@ float3 spot_light(float3 at, float3 facing, float3 colour, float t, uint2 fill) 
         if (d > stop + 0.05 && shaded(at + facing * (0.02 + 0.002 * t), way, d - stop)) continue;
         const float edge = d / reach, window = saturate(1 - edge * edge * edge * edge);
         float3 gives = lamp_colour[i].rgb * (toward_lamp * window * window / max(d2, 1e-2));
-        lamps += gives / max(1, max(gives.r, max(gives.g, gives.b)) / lamp_most(i));   // (its own colour kept, to its ceiling)
+        gives /= max(1, max(gives.r, max(gives.g, gives.b)) / lamp_most(i));   // (its own colour kept, to its ceiling)
+        lamps_all += gives;
+        lamps += dial * gives;
     }
-    light += lamp_dial * lamps / max(1, max(lamps.r, max(lamps.g, lamps.b)) / 1.5);
+    light += lamps / max(1, max(lamps_all.r, max(lamps_all.g, lamps_all.b)) / 1.5);
     return max(colour * light + given, 0);
 }
 uint2 pack(Spot s) {
@@ -507,7 +520,7 @@ void meters(uint3 group : SV_GroupID, uint thread : SV_GroupIndex) {
     const int3 cell = first + ((place - first) & (count - 1));
     const float spacing = bounce_grid[0].w * float(1u << (2u * uint(g)));   // (bounce_step 4; bounce_grid[g].w is 0 until the grid may be read)
     const float3 at = bounce_meter(cell, spacing);
-    uint meter = uint(place.z * count.x * count.y) + group.x;   // after the finer grids' meters (bounce_meter_base)
+    uint meter = uint(place.z * count.x * count.y) + group.x;   // after the finer grids' meters (bounce_meters_before)
     for (int k = 0; k < g; ++k)
         meter += uint(kBounceCount[k].x * kBounceCount[k].y * kBounceCount[k].z);
     const bool fresh = (rows.w & 1) || any(cell < before[g].xyz) || any(cell >= before[g].xyz + count);
@@ -884,8 +897,14 @@ bool truth_lamp_blocked(uint i, float3 p, float3 face, float lift, bool along, f
     // (a light wider than its stop, a crystal's: the ray ends where it enters the light's ball, on its way to the
     // point picked within it)
     const float toward = dot(to, aim), enter = toward - sqrt(max(stop * stop - (dot(to, to) - toward * toward), 0));
-    return truth_blocked(p + truth_off(face, aim, along) * lift, aim, (stop > 1 ? enter : far - stop) - lift, body_gap, rng, false,
-                         lamp_own_body(i));
+    const float reach = (stop > 1 ? enter : far - stop) - lift;
+    // (the point picked can be nearer than the light's own, within the stop: nothing is left to ask, and a ray may not end
+    // before it starts. truth_blocked's random number is drawn all the same, so the ones after it stay as they were.)
+    if (!(reach > 0)) {
+        truth_random(rng);
+        return false;
+    }
+    return truth_blocked(p + truth_off(face, aim, along) * lift, aim, reach, body_gap, rng, false, lamp_own_body(i));
 }
 float3 truth_lamp(uint i, float3 p, float3 n, float3 face, float lift, bool along, float body_gap, inout uint rng) {
     const float3 gives = truth_lamp_gives(i, p, n, face, along);
@@ -916,9 +935,15 @@ float3 truth_lamps_picked(LampWalk walk, uint picks, float3 p, float3 n, float3 
     for (uint pick = 0; pick < picks; ++pick) {
         const float chosen_weight = pick ? weight_b : weight_a;
         if (chosen_weight > 0 && !truth_lamp_blocked(pick ? b : a, p, face, lift, along, body_gap, rng))
-            sum += (pick ? gives_b : gives_a) * (weight / chosen_weight);
+            sum += (pick ? gives_b : gives_a) * (lamp_dial(pick ? b : a) * weight / chosen_weight);
     }
     return sum / (picks * max(1, max(all.r, max(all.g, all.b)) / 1.5));
+}
+// land_leaves toward a random point of a wide light, so the edge of far land's shadow is soft.
+float land_leaves_soft(float3 p, inout uint rng) {
+    const float2 real = land.xy;
+    float distance;
+    return any(real) && land_hides(scene, p, truth_cone(land_way(real), kLandWide * asfloat(true_job.y), rng), distance) ? 1 - land_share(real) : 1;
 }
 // The direct light on point `p`: the sun or moon from a random point of it (not on the picture's own pixel, `every`:
 // truth_pixel takes the renderer's own share of it there), and the lamps and torches: on the picture's
@@ -933,17 +958,22 @@ float3 truth_direct(float3 p, float3 n, float3 face, float lift, bool along, flo
         const float3 l = truth_cone(sun.xyz, asfloat(true_job.y), rng);
         const float toward = dot(n, l);
         if (toward > 0 && (along || dot(face, l) > 0) && !truth_blocked(p + truth_off(face, l, along) * lift, l, 4000, body_gap, rng))
-            light = sun_colour.rgb * toward;
+            light = sun_colour.rgb * (toward * land_leaves_soft(p, rng));
     }
     const LampWalk walk = lamp_walk(p);
     float3 lamps = 0;
     if (every && !traced_job.w) {
-        for (uint k = 0; k < walk.count; ++k)
-            lamps += truth_lamp(lamp_of(walk, k), p, n, face, lift, along, body_gap, rng);
-        lamps /= max(1, max(lamps.r, max(lamps.g, lamps.b)) / 1.5);
+        float3 all = 0;
+        for (uint k = 0; k < walk.count; ++k) {
+            const uint i = lamp_of(walk, k);
+            const float3 gives = truth_lamp(i, p, n, face, lift, along, body_gap, rng);
+            all += gives;
+            lamps += gives * lamp_dial(i);
+        }
+        lamps /= max(1, max(all.r, max(all.g, all.b)) / 1.5);
     } else if (walk.count)
         lamps = truth_lamps_picked(walk, every ? traced_job.w : 1, p, n, face, lift, along, body_gap, rng);
-    by_lamps = asfloat(lamp_set.y) * lamps;
+    by_lamps = lamps;   // (each at its dial: lamp_dial)
     return light + by_lamps;
 }
 float3 truth_direct(float3 p, float3 n, float3 face, float lift, bool along, float body_gap, bool every, inout uint rng) {
@@ -1260,6 +1290,9 @@ struct Look {
     float shallow;           // how much of the water's mirror it takes (by its depth, kind 2: shallow water comes in from none; by how much of the sheet shows, kind 1)
     float rain_w, puddle;    // (local zonecull weather) how wet it is (its water film's weight) and how much of a puddle (weather_look)
     float darken, rain_seen; // (local zonecull weather) what the water takes off its light (the sun's share too); how open it is (the check view)
+    float coat;              // (local zonecull weather, step 4) a character's: how much of it lies under frost or sand (weather_coat), and
+    float3 coat_own;         // that coat's own colour (truth_term)
+    float beads, runs;       // ... wet: how much its water film sparkles there (drops), and the water that runs down it
 };
 // ---- (local zonecull weather, step 1) Wet surfaces ---------------------------------------------------------------
 // The rain map (look_role.cpp's rain_cells_, u0 space 6): 256 x 256 cells of RAIN_TEXEL units, world-fixed and wrapped (a
@@ -1451,6 +1484,121 @@ void weather_look(inout Look s) {
     s.puddle = pud;
     if (pud > 0) s.n = normalize(lerp(s.n, up, pud));
 }
+// ---- (local zonecull weather, step 4) What the weather leaves on characters ----------------------------------------
+// Wet, frost and sand on a character's pixel (weather_body on the player, weather_others on everyone else, where the rain
+// map has the open sky over them). Where each lies: by how the surface faces (up, into the wind), how high it is over the feet, and two noises
+// fixed to the body by its own picture (`grain`: 128 and 3 bits of patches, 4 of specks, as large on every piece of gear; pipeline.cpp), so nothing swims
+// as it moves. Frost and sand are a coat of their own colour, matte, over whatever the gear is (metal under it stops
+// mirroring); water darkens cloth, not metal, and lays a film over all of it that mirrors by a ray (truth_shine_at).
+// How much a character's colour looks like bare skin (0 to 1): pictures have no kind for it, and one picture holds the skin and
+// the gear on it. Warm mid browns to pale (the other races), and a Galka's faintly yellow grey. Tan leather and cloth pass
+// too, and stay as light as dry: the smaller fault.
+float skin_like(float3 own) {
+    const float r = max(own.r, 1e-3), g = own.g / r, b = own.b / r;
+    const float warm = smoothstep(0.5, 0.6, g) * smoothstep(1, 0.93, g) * smoothstep(0.2, 0.32, b) * smoothstep(0.9, 0.8, b);
+    const float grey = smoothstep(0.945, 0.975, g) * smoothstep(1.12, 1.06, g) * smoothstep(0.6, 0.72, b) * smoothstep(1.02, 0.96, b);
+    return max(warm, grey) * smoothstep(0.2, 0.32, dot(own, float3(0.2126, 0.7152, 0.0722)));
+}
+void weather_coat(inout Look s, uint grain) {
+    const float3 up = float3(0, -1, 0), at = s.p - bounce_middle.xyz;
+    const float mine = weather_body.w * (1 - smoothstep(1.0, 1.5, length(at.xz))) * (at.y > -5 && at.y < 1.5 ? 1 : 0);
+    float3 lies = weather_body.xyz * mine;
+    float tall = -at.y;   // (over the feet; +y is down)
+    if (mine < 1 && any(weather_others.xyz > 0)) {
+        float dip, slope;
+        bool known;
+        lies += weather_others.xyz * ((1 - mine) * rain_open(s.p, up, known, dip, slope));
+        const uint4 v = rain_cells[rain_index(int2(floor(s.p.xz / RAIN_TEXEL)))];
+        const float ground = asfloat(v.y) - s.p.y;
+        tall = lerp((v.w & 1) && ground > -0.5 && ground < 6 ? ground : 1, tall, mine);
+    }
+    if (!any(lies > 0.004)) return;
+    const float patches = grain & 128 ? ((grain >> 4) & 7) / 7.0 : 0.5, specks = grain & 128 ? (grain & 15) / 15.0 : 0.5;
+    const float3 toward = normalize(inverse_view[3].xyz - s.p);
+    const float faces = dot(s.n, up), rim = pow(1 - saturate(dot(s.n, toward)), 3);
+    const float blows = length(weather_wind.xz);
+    const float into = blows > 0.01 ? dot(s.n.xz, -weather_wind.xz / blows) * saturate(blows / 6) : 0;   // (1: straight into a strong wind)
+    const float mixed = 0.3 * patches + 0.7 * specks;
+    float r = s.map_rough > 0 ? s.map_rough : 0.6;
+    // Water first: it is under the frost that melts, and sand sticks to it.
+    if (lies.x > 0) {
+        float w = lies.x * lerp(0.55, 1, saturate(0.5 + 0.6 * faces + 0.3 * into));
+        w = saturate(w * 1.25 - 0.25 * (1 - lies.x) * (1 - patches));   // (a body half wet is wet in patches)
+        // Runs of water down the player, by the way round them and down (they move down, so the limbs' own swing is lost in it).
+        float runs = 0;
+        if (mine > 0.5 && faces < 0.75) {
+            const float round = atan2(at.z, at.x) * (96 / 6.2831853) + weather_wind.y + 1.2 * sin(tall * 6) + 0.5 * sin(tall * 17 + 2);   // (local zonecull wx54: 96 lanes and shorter drops; at 38 they were broad stripes)
+            const float lane = floor(round), pick = hash(uint(int(lane) + 64 + int(weather_wind.y * 65536)) * 73856093u) / 4294967295.0;
+            const float drop = frac(tall * lerp(1.3, 2.6, pick) + weather_others.w * lerp(0.4, 1.1, pick) + pick * 7);
+            runs = smoothstep(lerp(0.15, 0.4, pick), 0.05, abs(frac(round) - lerp(0.35, 0.65, frac(pick * 13)))) * smoothstep(0, 0.05, drop) * smoothstep(0.5, 0.08, drop) *
+                   step(0.6, pick) * smoothstep(0.35, 0.8, lies.x) * smoothstep(0.75, 0.4, faces);
+        }
+        // (pale plate shows water by its darker runs and drops, dark cloth by their shine)
+        const float pale = smoothstep(0.35, 1.1, dot(s.own, float3(0.2126, 0.7152, 0.0722)));
+        // (skin drinks no water: it keeps its colour, and shows the rain by its shine and faint runs)
+        const float skin = s.finish == 2 ? 0 : skin_like(s.own);
+        const float keep = (s.finish == 2 ? lerp(1, 0.84, w) : lerp(1, 0.6, w * saturate(0.35 + 0.75 * r) * (1 - skin))) *
+                           lerp(1, lerp(lerp(0.85, 0.66, pale), 0.93, skin), runs) * (1 - 0.26 * pale * w * smoothstep(0.5, 0.75, mixed) * (1 - skin));
+        s.own *= keep;
+        s.darken = 1 - keep;
+        r = lerp(lerp(r, max(0.12, 0.3 * r), w), 0.06, runs * w);
+        s.map_rough = r;
+        s.rain_w = saturate(w * (0.7 + 0.3 * specks) + 0.5 * runs);
+        s.rain_seen = 1;
+        s.beads = w * lerp(0.2, 1.6, smoothstep(0.5, 0.85, specks)) * lerp(0.6, 1.1, patches);
+        s.runs = runs * w;
+    }
+    // Sand: a thin dust everywhere, thick where it is blown at, on what faces up and round the feet.
+    float coat = 0;
+    float3 colour = 0;
+    if (lies.z > 0) {
+        const float gathers = saturate(0.3 + 0.3 * faces + 0.4 * into + 0.55 * smoothstep(0.9, 0.05, tall));
+        const float edge = 1.02 - lies.z * (0.3 + 0.65 * gathers);
+        coat = saturate(1 - (1 - lies.z * (0.2 + 0.36 * gathers)) * (1 - 0.42 * smoothstep(edge - 0.1, edge + 0.6, mixed)) * (1 - 0.3 * lies.z * rim));
+        colour = float3(0.55, 0.435, 0.305) * lerp(0.8, 1.12, specks);
+    }
+    // Frost: thick on what faces up (head, shoulders) or into the wind, patches elsewhere, a pale rim on the outline.
+    if (lies.y > 0) {
+        // (a soft dusting that follows the shape, and over it crystals in patches; never a whole white side: at 1 a blizzard
+        // painted the back white)
+        const float gathers = saturate(0.18 + 0.72 * faces + 0.28 * into);
+        const float dusting = lies.y * (0.06 + 0.5 * smoothstep(0.2, 1, gathers) * lerp(0.6, 1, mixed));
+        const float edge = 1.02 - lies.y * (0.28 + 0.62 * gathers);
+        const float crystals = 0.66 * smoothstep(edge - 0.1, edge + 0.4, mixed);
+        const float frost = saturate(1 - (1 - dusting) * (1 - crystals) * (1 - 0.35 * lies.y * rim));
+        colour = lerp(colour, float3(0.72, 0.77, 0.84) * lerp(0.8, 1.08, specks), frost);
+        coat = max(coat, frost);
+        colour = coat > 0 ? colour : 0;
+    }
+    if (!(coat > 0)) return;
+    s.coat = coat;
+    s.coat_own = colour;
+    s.own = lerp(s.own, colour, coat);
+    s.darken *= 1 - coat;
+    s.gear *= saturate(1 - 1.5 * coat);
+    if (coat > 0.5) s.finish = min(s.finish, 1);
+    s.map_rough = lerp(r, 0.85, coat);
+    const float bare = saturate(1 - 1.3 * coat);
+    s.rain_w *= bare, s.beads *= bare, s.runs *= bare;
+}
+// What a wet character's film shows without a ray (truth_pixel's sheen): `sky` where its mirror looks up, near nothing of it
+// where it looks at the ground (by a ray, black cloth in the rain took the meadow's green), and the brightest part of a rain
+// sky, overhead, as glints broken up by the drops. `share`: the film's own, which the picture takes it by.
+float3 weather_gloss(Look s, float3 toward, float3 n, float3 sky, float share) {
+    const float3 r = reflect(-toward, n);
+    const float white = dot(sky, float3(0.2126, 0.7152, 0.0722));
+    const float3 bright = normalize(float3(0, -1, 0) + 0.45 * toward + (sun.w > 0.5 ? 0.5 * sun.xyz : 0));
+    const float to = saturate(dot(r, bright));
+    const float glint = (0.55 * pow(to, 36) + 0.24 * pow(to, 7)) * s.beads * (s.finish == 2 || s.gear > 0 ? 1.7 : 1) + s.runs * (0.14 + 0.35 * pow(to, 3));
+    return sky * lerp(0.08, 1.1, smoothstep(-0.2, 0.7, -r.y)) + lerp(white, sky, 0.4) * glint / max(share, 0.02);
+}
+// The sun's or moon's whole share on a pixel: the renderer's own (its picture's colours in it), but on a character's coat of
+// frost or sand that light on the coat's colour (a dark robe's share holds too little to make white of).
+float3 truth_term(uint2 px, Look s) {
+    const float3 term = view_sun_term[uint3(px, 0)].rgb;
+    if (!(s.coat > 0) || !(sun.w > 0.5)) return term;
+    return lerp(term, min(1.3 * s.coat_own * sun_colour.rgb * saturate(dot(s.n, sun.xyz)), 1), s.coat);
+}
 void truth_look(uint2 px, out Look s) {
     s = (Look)0;
     s.shallow = 1;
@@ -1500,7 +1648,9 @@ void truth_look(uint2 px, out Look s) {
     s.glowing = character && top < 254 && top >= 128 ? (top - 128) / 125.0 : 0;
     // A newly selected target's flash (in the normal's bits 4 to 7 and 20 to 23: pipeline.cpp):
     // the picture has none, so a mirror never shows it; it is made that much brighter (0 to 8) at the end (truth_pixel).
-    s.flash = marked ? (((l.y >> 4) & 15) | (((l.y >> 20) & 15) << 4)) * (8 / 255.0) : 0;
+    // (1 to 127, half of it; 128 and more: no flash, the body's own noise for weather_coat)
+    const uint worn = marked ? ((l.y >> 4) & 15) | (((l.y >> 20) & 15) << 4) : 0;
+    s.flash = worn < 128 ? worn * (16 / 255.0) : 0;
     // (a character's, a tree's or a fence's pixel, marked: the lamp surface's, as they are never layered)
     s.own = 2 * (!marked && (traced_job.x & 256) ? view_paint[uint3(px, 0)].rgb : float3(l.x & 255, (l.x >> 8) & 255, (l.x >> 16) & 255) / 255);
     s.keep = character ? 1 : top / 255.0;   // (a character's: in its colour)
@@ -1567,7 +1717,8 @@ void truth_look(uint2 px, out Look s) {
         }
     }
     if ((l.x & 0xFFFFFF) || s.wet) s.kind = 2;
-    if (weather_here && weather.w > 0 && !(weather_test() & 16) && s.kind == 2 && !s.wet && !marked) weather_look(s);   // (local zonecull weather; test 16: weather-nolook.flag)
+    if (weather_here && weather.w > 0 && !(weather_test() & 16) && s.kind == 2 && !s.wet && !marked && (weather.x > 0 || weather.y > 0 || weather_more.x > 0)) weather_look(s);   // (local zonecull weather; test 16: weather-nolook.flag)
+    if (weather_here && character && s.kind == 2 && !s.wet && worn != 128 && (any(weather_body.xyz > 0) || any(weather_others.xyz > 0))) weather_coat(s, worn);   // (128: a face)
 }
 // The sun or moon on pixel `px` (truth_look's `s`, `pixel` its width there): the share the renderer wrote for it (today's
 // own: the game's rounded light and bump maps, each piece's rule for taking it, closed-in places' part of it, the
@@ -1576,7 +1727,7 @@ void truth_look(uint2 px, out Look s) {
 // Path tracing's light on the pixel, and ray tracing's mirrors' glint (truth_shine_seen).
 float3 truth_sunlit(uint2 px, Look s, float pixel, inout uint rng) {
     float3 sunlit = 0;
-    const float3 term = view_sun_term[uint3(px, 0)].rgb;
+    const float3 term = truth_term(px, s);
     truth_card = s.card;
     shadow_footprint = pixel;
     if (sun.w > 0.5 && any(term > 0)) {
@@ -1588,7 +1739,7 @@ float3 truth_sunlit(uint2 px, Look s, float pixel, inout uint rng) {
         const float reach = traced_more.x, far = reach > 0 ? saturate((view_w(s.d) - 0.85 * reach) / (0.15 * reach)) : 0;
         if ((far > 0 && truth_random(rng) < far) ||
             !truth_blocked(s.p + (turned ? -s.face : truth_off(s.face, l, s.marked)) * s.lift, l, 4000, s.marked ? 0.25 : 0, rng, turned))
-            sunlit = term;
+            sunlit = term * lerp(land_leaves_soft(s.p, rng), 1, far);
     }
     truth_card = 0;
     shadow_footprint = 0.25;
@@ -1662,7 +1813,7 @@ Shine truth_shine_at(Look s, float3 toward) {
         const float3 wn = s.puddle > 0 ? normalize(lerp(h.n, float3(0, -1, 0), s.puddle)) : h.n;
         const float rough = clamp(wet_rough, 0.02, 1);
         const float rise = pow(1 - saturate(dot(wn, toward)), 5);
-        const float base = lerp(0.04, 0.2, s.puddle);   // (a puddle over a dark bed: its mirror carries it, as seen)
+        const float base = s.character ? 0.12 : lerp(0.04, 0.2, s.puddle);   // (a puddle over a dark bed: its mirror carries it, as seen)
         const float film = s.rain_w * min(base + (1 - base) * rise * max(1 - rough, 0.25), lerp(0.6, 0.9, s.puddle));
         // Wet ground's film (not a puddle) takes no ray: its mirror is the sky the way it looks, as open as the rain map
         // says, and the sun's or moon's glint (truth_pixel's sheen), at most 0.15 (a grazing street shows no walls in it:
@@ -1679,7 +1830,15 @@ Shine truth_shine_at(Look s, float3 toward) {
         const float by_ray = test & 4 ? 1 : test & 8 ? 0 : smoothstep(0, 0.3, s.puddle) *
                              (1 - smoothstep(0.6 * reach, reach, length(inverse_view[3].xyz - s.p)));
         const bool black = weather.z < 0.04;   // (by night the film's sky is black: no sheen at all)
-        if (film > 0.004 && film > h.share && (by_ray > 0 || !black)) {
+        // A wet character's film lies over its gear's own mirror too, which keeps its ray and gets sharper (metal's own share
+        // is mostly the larger: plate showed no rain at all).
+        if (s.character) {
+            if (film > 0.004 && !black) {
+                h.sheen = min(film, 0.4);
+                if (h.share <= 0) h.rough = rough, h.n = wn, h.tint = 1;
+                else h.rough = max(h.rough * lerp(1, 0.55, s.rain_w), 0.05);
+            }
+        } else if (film > 0.004 && film > h.share && (by_ray > 0 || !black)) {
             if (h.share <= 0) {
                 h.share = film * by_ray;
                 if (h.share < 0.004) h.share = 0;
@@ -1729,10 +1888,9 @@ bool truth_pixel(uint2 px, inout uint rng, uint bounces, bool cached, out float3
     const float d = s.d;
     const uint2 l = s.l;
     const bool marked = s.marked, character = s.character, wet = s.wet, own_water = s.own_water, sea = s.sea;
-    const float glowing = s.glowing, flash = s.flash, keep = s.keep, lift = s.lift, map_rough = s.map_rough, gear = s.gear;
+    const float glowing = s.glowing, flash = s.flash, keep = s.keep, lift = s.lift;
     const float shallow = s.shallow;
     const float3 own = s.own, n = s.n, p = s.p, face = s.face, card = s.card, water_at = s.at;
-    const uint finish = s.finish;
     // (a character's own limbs within a quarter unit of its pixel pass, as the sun pass's)
     float3 by_lamps;
     truth_glass = !marked && ((l.y >> 1) & 1) != 0;   // a lamp's glass (our scenery's mark), for this point's own lamps only
@@ -1968,7 +2126,8 @@ bool truth_pixel(uint2 px, inout uint rng, uint bounces, bool cached, out float3
         sheen = lerp(dot(sheen, float3(0.2126, 0.7152, 0.0722)), sheen, 0.5);
         // (and only as much of it as the meters here see open sky, `sky`: the whole sky's light over a plaza ringed by
         // roofs and trees washed the street out pale where a ray met the roofs)
-        sheen *= saturate(sky) * saturate(sky);
+        if (character) sheen = weather_gloss(s, toward, h.n, sheen * lerp(0.3, 1, saturate(2 * sky)), h.sheen);   // (step 4)
+        else sheen *= saturate(sky) * saturate(sky);
         film = sheen;
         if (any(term > 0)) film_sun = truth_glint(h.n, toward, h.rough) * wet_glint(s);
         if (sun_free) sheen += film_sun;
@@ -1998,7 +2157,7 @@ bool truth_pixel(uint2 px, inout uint rng, uint bounces, bool cached, out float3
         const float bent = q ? exp2((float(q) - 128) / 127) : 1;   // the relief, whole: the sun's share is no longer in this light
         part_body = character;
         part_light = light / bent;
-        part_sun = sea || traced_job.y > 1 ? 0 : term * bare * body * cave.y * (1 - s.darken);
+        part_sun = sea || traced_job.y > 1 ? 0 : truth_term(px, s) * bare * body * cave.y * (1 - s.darken);
         part_base = sea ? truth_base(px) * bare : fog * (1 - keep) * (own_water ? bare : 1);
         albedo = sea ? 0 : 0.5 * own * bent * keep * bare;
         part_white = keep * bare * max(cave.y, 1);

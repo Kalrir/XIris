@@ -67,9 +67,10 @@ namespace xi12::texture_memory
 
 	unsigned megabytes()
 	{
-		if (!g_bounds || !word(g_bounds))
+		uint32_t bounds[2]{};   // (not readable: that copy of the game has ended, as when it was left for the PlayOnline viewer)
+		if (!g_bounds || !native::read_guarded(g_bounds, bounds, sizeof bounds) || !bounds[0])
 			return 0;
-		return (word(g_bounds + 4) - word(g_bounds) + MB / 2) / MB;   // (the end it keeps is 144 bytes short)
+		return (bounds[1] - bounds[0] + MB / 2) / MB;   // (the end it keeps is 144 bytes short)
 	}
 	const char *state() { return g_state; }
 

@@ -71,6 +71,13 @@ public:
 
     // The zone's light through the day (zone_light_day): false where it cannot be read (not found, between zones).
     bool zone_day(ZoneLightDay &out) const { return sets_.day && sets_.zone && active_ == this && zone_light_day(*reinterpret_cast<const uint32_t *>(sets_.zone), out); }
+    // The weathers in use (zone_weather): false where they cannot be read.
+    bool weather(uint32_t &from, uint32_t &to, float &weight) const { return sets_.day && sets_.zone && active_ == this && zone_weather(*reinterpret_cast<const uint32_t *>(sets_.zone), from, to, weight); }
+    // The game's clock in seconds (server time), which its calendar and the moon go by; 0 where it was not found.
+    uint32_t world_seconds() const;
+    // A held moon, for staging and tests: the day of the week (0 to 7) and the phase's step (0 to 11) its picture is drawn
+    // by; -1 each: the game's own. The game's calendar is untouched. Patched when first wanted. False: it cannot be held.
+    bool set_staged_moon(int weekday, int phase);
     const ZoneLight *light() const { return fresh_ ? &light_ : nullptr; }
     // (local zonecull weather) The game's weather id now (weather_state.hpp's ids: the word's low byte, as the add-ons
     // read it; `raw`: the whole 16-bit word), -1 where its read was not found (discover_weather) or could not be read.
@@ -81,6 +88,7 @@ public:
     uintptr_t local_entity(uint32_t *index = nullptr);
     bool in_world(uintptr_t local) const;
     uint32_t local_index() const { return local_id_ ? local_index_ : UINT32_MAX; }
+    uint32_t local_id() const { return local_id_; }   // (the server id alone, as last found)
     // Your character's server id (0: not in the world) and name, for the panel's saved settings; never logged.
     uint32_t local_name(char (&name)[29]);
     bool enable_position();
@@ -91,12 +99,15 @@ private:
     static void __fastcall celestial_hook(uintptr_t self, void *, int clock);
     static void __fastcall clock_reader_hook(uintptr_t self, void *, int *out);
     static void producer_hook();
+    static int weekday_hook();
+    static int phase_hook();
 
     uint32_t celestial_relative() const;   // our hook as the arc call's rel32
     bool install_arc();                    // the arc call through ours (smoothing and staging both need it)
 
     static ZoneEnvironment *active_;
     static uintptr_t celestial_stock_;     // the stock arc routine, for a call that reaches the hook while no environment holds it
+    static uintptr_t projection_stock_;    // the game's routine behind projection_hook, for the same case
     IDirect3DDevice8 *device_ = nullptr;
     PublishLight publish_ = nullptr;
     EnvironmentHooks hooks_{};
@@ -109,6 +120,7 @@ private:
     uint32_t sun_way_ = 0;   // the zone object's sun way (discover_sun_way); 0: not found
     uintptr_t weather_ = 0;  // (local zonecull weather) the game's weather word (discover_weather); 0: not found
     int staged_want_ = -1, staged_ = -1;
+    int staged_weekday_ = -1, staged_phase_ = -1;
     CelestialFrame celestial_frame_{}, window_{}, recent_{};
     unsigned window_frames_ = 0;
     uint64_t celestial_calls_ = 0, celestial_smoothed_ = 0, celestial_passed_ = 0;

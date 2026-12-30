@@ -579,16 +579,12 @@ void new_place(const Camera &at) {
 
 // Debug labels only: the asker's name (characters keep the query object at actor + 0x8F0, doors and lamps at + 0x88C;
 // the actor's entity at + 0x70 holds its name at + 0x7C).
-bool copy_guarded(void *to, uintptr_t from, size_t n) {
-    __try { std::memcpy(to, reinterpret_cast<const void *>(from), n); return true; }
-    __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
-}
 void asker_name(uintptr_t self, Kind kind, char (&name)[32]) {
     std::memset(name, 0, sizeof name);
 #ifdef XI12_SCENE_DEBUG
     uint32_t entity = 0;
     const uintptr_t offset = kind == Character ? 0x8F0 : 0x88C;
-    if (kind > Door || !copy_guarded(&entity, self - offset + 0x70, 4) || !entity || !copy_guarded(name, entity + 0x7C, 28))
+    if (kind > Door || !read_guarded(self - offset + 0x70, &entity, 4) || !entity || !read_guarded(entity + 0x7C, name, 28))
         std::memset(name, 0, sizeof name);
     name[28] = 0;
     for (char &c : name)
@@ -618,7 +614,7 @@ void asker_line(const char *what, Kind kind, uintptr_t self, const float *rect, 
     float depth;
     std::memcpy(&depth, &z, 4);
     float r[4]{};
-    copy_guarded(r, reinterpret_cast<uintptr_t>(rect), sizeof r);
+    read_guarded(reinterpret_cast<uintptr_t>(rect), r, sizeof r);
     log("native: visibility audit asker %s place=%u frame=%llu caller=%s self=%08X name=%s rect=[%.1f %.1f %.1f %.1f]"
         " depth=%.6f age=%llu earlier=%u now=%u samples_apart=%u", what, places, frame, kind_names[kind], unsigned(self), name,
         r[0], r[1], r[2], r[3], depth, age, earlier, now, apart);
@@ -702,8 +698,8 @@ void begin_frame(Renderer &r) {
         // the frame, for the characters asked in the previous one.
         for (auto &[key, e] : entries) {
             uint8_t forced = 0;
-            if (uint32_t(key >> 32) == hooks.character_call + 5 && e.asked + 1 == frame &&
-                copy_guarded(&forced, uintptr_t(uint32_t(key)) + forced_offset, 1) && forced) {
+            if (uint32_t(key >> 32) == hooks.character_call + 5 && e.asked + 1 == frame &&   // allow(frame-number): counted in pictures while it answers (begin_frame)
+                read_guarded(uintptr_t(uint32_t(key)) + forced_offset, &forced, 1) && forced) {
                 e.forced = frame;
                 ++forced_seen;
             }
@@ -842,7 +838,7 @@ bool thin_test(const float *rect, uint32_t scratch_w, uint32_t scratch_h) {
     return (gx1 - gx0 == 1 && gx1 <= max_x) || (gy1 - gy0 == 1 && gy1 <= max_y);
 }
 
-uint32_t __fastcall test(void *self, void *, const float *rect, uint32_t z, uint32_t w, uint32_t h, uint32_t a,
+__declspec(noinline) uint32_t __fastcall test(void *self, void *, const float *rect, uint32_t z, uint32_t w, uint32_t h, uint32_t a,
     uint32_t b, uint32_t c, uint32_t d, uint32_t e) {
     const auto caller = reinterpret_cast<uintptr_t>(_ReturnAddress());
     const auto game = [&] { return stock(self, rect, z, w, h, a, b, c, d, e); };
@@ -875,8 +871,10 @@ uint32_t __fastcall test(void *self, void *, const float *rect, uint32_t z, uint
         log_stats("running");
     }
 
-    Entry &entry = entries[key];
-    const bool continuing = entry.asked != UINT64_MAX && entry.asked + 1 == frame;
+    Entry *asker = nullptr;
+    try { asker = &entries[key]; } catch (const std::bad_alloc &) { return game(); }   // (no memory left for a new asker: the game's own waited test)
+    Entry &entry = *asker;
+    const bool continuing = entry.asked != UINT64_MAX && entry.asked + 1 == frame;   // allow(frame-number): counted in pictures while it answers (begin_frame)
     // Characters (while tested every frame by us): the answer the unchanged game would show. In a frame where it tests
     // the character, the result of two frames before (the same phase of a camera that alternates between two places
     // every frame, as the game's own does at some spots); in the frames between, the result of its latest test frame.
@@ -1051,7 +1049,7 @@ uint32_t __fastcall test(void *self, void *, const float *rect, uint32_t z, uint
             if ((reveal || hide) && mode == 2) {
                 uint64_t &last = thin ? entry.thin_last : entry.late_last;
                 uint32_t &run = thin ? entry.thin_run : entry.late_run;
-                run = last + 1 == frame ? run + 1 : 1;
+                run = last + 1 == frame ? run + 1 : 1;   // allow(frame-number): the audit alone, whose frames are updates
                 last = frame;
                 if (thin && window_id)
                     thin_window.longest = (std::max)(thin_window.longest, run);
@@ -1111,12 +1109,12 @@ uint32_t __fastcall test(void *self, void *, const float *rect, uint32_t z, uint
         if (entry.watched > 0) {
             asker_name(reinterpret_cast<uintptr_t>(self), kind, name);
             float r4[4]{}, e8[8]{}, depth;
-            copy_guarded(r4, reinterpret_cast<uintptr_t>(rect), sizeof r4);
+            read_guarded(reinterpret_cast<uintptr_t>(rect), r4, sizeof r4);
             std::memcpy(&depth, &z, 4);
             uint32_t entity = 0;
             const uintptr_t actor = reinterpret_cast<uintptr_t>(self) - (kind == Character ? 0x8F0 : 0x88C);
-            if (copy_guarded(&entity, actor + 0x70, 4) && entity)
-                copy_guarded(e8, entity + 4, sizeof e8);
+            if (read_guarded(actor + 0x70, &entity, 4) && entity)
+                read_guarded(entity + 4, e8, sizeof e8);
             log("native: visibility watch frame=%llu dt_us=%.0f caller=%s name=%s rect=[%.2f %.2f %.2f %.2f] depth=%.6f now=%d"
                 " used=%u earlier=%d usable=%u served=%u gate=%u ours=%u original_tests=%u phase=%u age=%llu counter=%d"
                 " slot=%d camera=[%.4f %.4f %.4f] entity=[%.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f]", frame, frame_us,
@@ -1273,8 +1271,10 @@ bool install_screen_visibility(Device *device, unsigned next, bool every_frame) 
     }
     stock = reinterpret_cast<Query>(detour.trampoline);
     mode = next;
-    for (auto &s : slots)
+    for (auto &s : slots) {
         s = Slot{};
+        s.tests.reserve(slot_capacity);   // (all of them now: a test adds its own inside the game's readback)
+    }
     entries.clear();
     current = nullptr;
     active = nullptr;

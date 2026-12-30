@@ -399,8 +399,29 @@ const char *discover_pad_search(ClientText text, PadSearchCall &out) {
     const auto none = text.find("A0 ?? ?? ?? ?? 84 C0 74 ?? 8B 8B ?? ?? 00 00 41 8B C1 89 8B ?? ?? 00 00 83 F8 5A 7E ?? 8B CB C7 83 ?? ?? 00 00 00 00 00 00 E8");
     if (!none) return "its place in the input update";
     const auto counter = [&](size_t at) { uint32_t offset; std::memcpy(&offset, reinterpret_cast<const void *>(none + at), sizeof offset); return offset; };
-    const PadSearchCall found{none + 41, text.branch(none + 41), text.data_operand(none + 1, 1)};
+    PadSearchCall found{none + 41, text.branch(none + 41), text.data_operand(none + 1, 1)};
     if (!found.search || !found.enabled || counter(11) != counter(20) || counter(11) != counter(33)) return "its operands";
+    const auto offset = [](uintptr_t at) { uint32_t value; std::memcpy(&value, reinterpret_cast<const void *>(at), sizeof value); return value; };
+    if (!text.matches(found.search, "A0 ?? ?? ?? ?? 83 EC 7C 53 33 DB 55 56 3A C3 57 8B F1 74 1A E8 ?? ?? ?? ?? 3A C3 88 86 ?? ?? 00 00 0F 84 ?? ?? ?? ?? 8B CE E8 ?? ?? ?? ?? 89 1D ?? ?? ?? ?? 89 9E ?? ?? 00 00"))
+        return "the search's start";
+    found.xinput = text.data_operand(found.search + 1, 1);
+    found.helper = offset(found.search + 29);
+    found.device = offset(found.search + 54);
+    // The search's look at each controller: the one named, the input object, and the Xbox controller's number set to 0.
+    const auto each = text.find("53 55 56 57 B9 04 00 00 00 BF ?? ?? ?? ?? BE ?? ?? ?? ?? 33 C0 F3 A7 8B 74 24 14 75 ?? 8B 0D ?? ?? ?? ?? 89 81 ?? ?? 00 00");
+    if (!each) return "its look at a controller";
+    found.chosen = text.data_operand(each + 15, 16);
+    found.input = text.data_operand(each + 31);
+    found.user = offset(each + 37);
+    // The input update's test for an Xbox controller, which leads to the place above without one.
+    const auto test = text.find("8A 83 ?? ?? 00 00 84 C0 0F 84 ?? ?? ?? ?? 8B 0D ?? ?? ?? ?? 8A 41 1C 8A 0D");
+    if (!test || test + 14 + offset(test + 10) != none) return "its test for an Xbox controller";
+    found.connected = offset(test + 2);
+    const auto load = text.find("A0 ?? ?? ?? ?? 84 C0 74 53 81 C1 ?? ?? 00 00 51 FF 15 ?? ?? ?? ?? 85 C0 A3 ?? ?? ?? ?? 74 3D 56 8B 35 ?? ?? ?? ?? 68 ?? ?? ?? ?? 50 FF D6 A3");
+    if (!load || text.data_operand(load + 1, 1) != found.xinput) return "its load of the XInput helper";
+    found.read = text.data_operand(load + 47);
+    if (!found.xinput || !found.read || !found.chosen || !found.input || found.device > 0x4000 || found.helper > 0x4000 || found.connected > 0x4000 || found.user > 0x4000)
+        return "its places";
     out = found;
     return nullptr;
 }
@@ -589,6 +610,34 @@ ZoneLightKind zone_light_kind(uintptr_t object, uint32_t number) {
     k.weight = w >= 0.f ? (w <= 1.f ? w : 1.f) : 0.f;   // (also a NaN: the outgoing one whole)
     k.fixed = float(k.from) + (float(k.to) - float(k.from)) * k.weight;
     return k;
+}
+
+bool zone_weather(uintptr_t object, uint32_t &from, uint32_t &to, float &weight) {
+    uint32_t blender = 0, outgoing = 0, folder = 0;
+    if (!object || !read_guarded(object + 0x10, &blender, 4) || !blender || !read_guarded(blender + 0x0c, &folder, 4) || !folder ||
+        !read_guarded(folder + 0x20, &to, 4))
+        return false;
+    from = to, weight = 1;
+    if (read_guarded(blender + 0x08, &outgoing, 4) && outgoing && read_guarded(outgoing + 0x0c, &folder, 4) && folder && read_guarded(folder + 0x20, &from, 4))
+        read_guarded(blender + 0x1c, &weight, 4);
+    if (!(weight >= 0.f && weight <= 1.f)) weight = 1;
+    return true;
+}
+
+const char *discover_moon(ClientText text, MoonHooks &out) {
+    out = {};
+    // Both: the camera's cutscene flag and a byte, else the server's time through the calendar (a week of 0x6C00 seconds; the
+    // phase's twelve steps).
+    const auto weekday = text.find("51 A1 ?? ?? ?? ?? 8A 48 09 84 C9 74 19 A0 ?? ?? ?? ?? 84 C0 75 10 E8 ?? ?? ?? ?? 50 E8 ?? ?? ?? ?? 83 C4 04 59 C3");
+    const auto week = text.branch(weekday + 28);
+    if (!weekday || !week || !text.matches(week + 6, "B9 00 6C 00 00"))
+        return "the effects' day of the week";
+    const auto phase = text.find("A1 ?? ?? ?? ?? 83 EC 08 8A 48 09 84 C9 74 1B A0 ?? ?? ?? ?? 84 C0 75 12 E8 ?? ?? ?? ?? 50 E8 ?? ?? ?? ?? 83 C4 04 83 C4 08 C3");
+    const auto steps = text.branch(phase + 30);
+    if (!phase || !steps || !text.matches(steps + 0x1d, "B9 0C 00 00 00"))
+        return "the effects' moon phase";
+    out = {weekday, phase};
+    return nullptr;
 }
 
 bool zone_light_day(uintptr_t object, ZoneLightDay &out) {
@@ -810,7 +859,7 @@ const char *discover_transport_caster(ClientText text, const WorldCasterLayout &
         return "actor server hide flag";
 
     out = {draw, position, angles, identity, z, y, x, translate, list, word(draw + 0x20),
-        *reinterpret_cast<const uint8_t *>(draw + 0x4c), word(position + 2), word(angles + 2), matrix,
+        *reinterpret_cast<const uint8_t *>(draw + 0x4c), word(position + 2), word(angles + 2),
         *reinterpret_cast<const uint8_t *>(next + 3), hide.offset, hide.bit};
     return nullptr;
 }
@@ -855,13 +904,10 @@ const char *discover_world_caster_layout(ClientText text, const EnvironmentHooks
     if (count != byte(next + 17) || byte(groups + 2) != byte(step + 31))
         return "inconsistent scenery pool or group count";
 
-    const auto area = instance + 0xa3d;
-    const auto area_state = text.matches(area, "8B 85 ?? ?? ?? ?? 8B 8E ?? ?? ?? ?? 3B C1 0F 84 ?? ?? ?? ?? 85 C9 89 8D ?? ?? ?? ?? 0F 84") &&
-        word(area + 2) == word(area + 24) ? word(area + 2) : 0;
     out = {pool + int8_t(byte(pool_test + 13)), pool + int8_t(count), pool + int8_t(byte(walk + 13)),
         byte(next_pool + 10), word(next + 11), byte(walk + 24), byte(lod + 7), byte(transform + 2), word(alpha + 3),
         byte(groups + 2), byte(groups + 5), byte(step + 35), byte(draw + 36), byte(draw + 14),
-        word(step + 9), byte(blend + 3), byte(draw + 2), byte(draw + 33), area_state};
+        word(step + 9), byte(blend + 3), byte(draw + 2), byte(draw + 33)};
 
     const auto fixed_call = next_pool - 0x16;
     if (text.matches(fixed_call, "8B 44 24 18 39 58 ?? 74 ?? 8B C8 8D 41 ?? 8B CD 50 E8")) {
@@ -898,7 +944,7 @@ const char *discover_world_caster_layout(ClientText text, const EnvironmentHooks
                     part_bias + byte(fixed_blend + 3) == out.mesh_blend &&
                     list_offset < count_offset && count_offset < record_step) {
                     out.fixed = {byte(records + 13), byte(records + 10), record_step,
-                        list_offset, count_offset, byte(fixed_bind + 15)};
+                        list_offset, count_offset};
                     out.fixed.call = records + 0x2e; out.fixed.routine = fixed;
                 }
             }
@@ -923,7 +969,7 @@ const char *discover_world_caster_layout(ClientText text, const EnvironmentHooks
         text.matches(texture, "85 C0 74 ?? 8B 48 ?? 85 C9 74 ?? 8B C1 EB ?? 8B 40 ?? 8B 0D") &&
         text.matches(environment.projection_call - 0x770, "8B 15 ?? ?? ?? ?? 6A 05 6A 19 8B 42 0C 50 8B 08 FF 91 C8 00 00 00 8B 15 ?? ?? ?? ?? 6A 60 6A 18") &&
         text.matches(environment.projection_call - 0x5f4, "8B 15 ?? ?? ?? ?? 6A 06 6A 04 53 8B 42 0C 50 8B 08 FF 91 FC 00 00 00 8B 15 ?? ?? ?? ?? 6A 02 6A 05 53 8B 42 0C 50 8B 08 FF 91 FC 00 00 00 8B 15 ?? ?? ?? ?? 57 6A 06 53")) {
-        out.cutout = {byte(split + 2), byte(split + 0x13), word(split + 0x16), word(clip_box + 14), byte(split + 0x22),
+        out.cutout = {byte(split + 2), byte(split + 0x13), word(split + 0x16), byte(split + 0x22),
             word(split + 0x48), word(split + 0x64), byte(instance + 0x11f4), byte(texture + 6), byte(texture + 0x11)};
     }
 
@@ -982,7 +1028,6 @@ const char *discover_world_caster_layout(ClientText text, const EnvironmentHooks
     for (unsigned i = 0; i < pixel_lines; ++i)
         if (line(pixel_table, i) != pixel[i])
             return nullptr;
-    out.cutout.packed_mode = word(mode + 2);
     out.cutout.packed_vertices = word(packed + 13);
     out.cutout.packed_triangles = byte(packed + 31);
     out.cutout.packed_stride = byte(packed + 7);
@@ -1080,19 +1125,6 @@ const char *discover_actor_render(ClientText text, ActorRender &out) {
         !text.matches(x87 + 0x93, "8B 82 8E 00 00 00 8B 9A 96 00 00 00 89 44 24 18 8B 82 92 00 00 00 8B 54 24 2C 89 44 24 1C") ||
         !text.matches(x87 + 0xb7, "8B 82 9A 00 00 00"))
         return "deformation dispatcher or model resource fields";
-    render.cpu_feature[0] = text.branch(render.deform + 3);
-    render.cpu_feature[1] = text.branch(render.deform + 12);
-    constexpr uint8_t getter_a[]{0x8a, 0x40, 9, 0xc3};
-    constexpr uint8_t getter_b[]{0x8a, 0x40, 12, 0xc3};
-    const auto valid_getter = [&](uintptr_t entry, const uint8_t *tail) {
-        return text.contains(entry, 9) && *reinterpret_cast<const uint8_t *>(entry) == 0xa1 &&
-            std::memcmp(reinterpret_cast<const void *>(entry + 5), tail, 4) == 0;
-    };
-    if (!valid_getter(render.cpu_feature[0], getter_a) || !valid_getter(render.cpu_feature[1], getter_b) ||
-        !text.data_operand(render.cpu_feature[0] + 1) ||
-        word(render.cpu_feature[0] + 1) != word(render.cpu_feature[1] + 1)) {
-        render.cpu_feature[0] = render.cpu_feature[1] = 0;
-    }
     render.resources = data(text, "83 C4 04 8D 4C 24 1C 50 51 8B 0D ?? ?? ?? ?? E8 ?? ?? ?? ??", 11);
     render.textures = data(text, "8B 54 24 1C 8B 0D ?? ?? ?? ?? 8D 46 02 52 50 E8 ?? ?? ?? ??", 6);
     render.device = data(text, "8D 4C 24 3C 50 51 E8 ?? ?? ?? ?? 8B 0D ?? ?? ?? ?? 83 C4 08", 13);
@@ -1248,13 +1280,6 @@ const char *discover_actor_pose(ClientText text, ActorPose &out) {
     pose.primary_light = data(text, "FF 92 BC 01 00 00 50 A1 ?? ?? ?? ?? 83 C0 34 8D 4C 24 54 50", 8);
     if (!pose.constrain || !pose.constraint_value || !pose.blend || !pose.position || !pose.prepare_lights || !pose.primary_light)
         return "diagnostic pose constraints or provisional lighting";
-
-    const auto allocate = text.find("56 68 C8 00 00 00 8B F1 E8 ?? ?? ?? ?? 83 C4 04 85 C0 74 ?? 8B C8 E8");
-    const auto constructor = text.branch(allocate + 0x16);
-    if (allocate && constructor &&
-        text.matches(constructor, "53 56 8B F1 57 8D 4E 08 C7 06 ?? ?? ?? ?? E8") &&
-        text.matches(constructor + 0x5f, "C7 86 ?? ?? ?? ?? 00 00 80 BF C7 86 ?? ?? ?? ?? FF FF FF FF 8B C6 5F 5E 5B C3"))
-        pose.initial_skeleton_blend = word(constructor + 0x61);
 
     out = pose;
     return nullptr;

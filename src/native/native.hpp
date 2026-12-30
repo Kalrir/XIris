@@ -5,8 +5,10 @@
 #include "list_thread.hpp"   // (local zonecull p8)
 
 #include <d3d12.h>
+#include "thread_end.hpp"
 #include <dxgi1_5.h>
 #include <algorithm>
+#include <atomic>
 #include <cstdint>
 #include <deque>
 #include <map>
@@ -154,9 +156,9 @@ namespace xi12::native
 	// (step 2) More files beside d3d8.dll, each one part of the weather: zc-weather-<name>.off for rain, snow, flash (the
 	// lightning's light), bolt, curtain (the veil of far rain or snow), ripples (rings and spray where drops land), fog (the
 	// air by the weather) and hidegame (the game's own rain and snow then stay on under ours); zc-weather-dust.flag: snow
-	// lies on open ground after a while (a trial, off without it); zc-weather-wind.off: no blown leaves or dust, trees sway as the game has them. Read into bits, one file every 30 frames.
+	// lies on open ground after a while (a trial, off without it); zc-weather-wind.off: no blown leaves or dust, trees sway as the game has them; zc-weather-body.off: characters stay clean and dry. Read into bits, one file every 30 frames.
 	enum : unsigned { ZcRainOff = 1, ZcSnowOff = 2, ZcFlashOff = 4, ZcBoltOff = 8, ZcCurtainOff = 16, ZcRipplesOff = 32, ZcFogOff = 64,
-		ZcHideGameOff = 128, ZcDustOn = 256, ZcWindOff = 512 };
+		ZcHideGameOff = 128, ZcDustOn = 256, ZcWindOff = 512, ZcBodyOff = 1024 };
 	extern unsigned zc_weather_parts;
 	extern int zc_glowdepth_off, zc_glowlog_request;   // (local zonecull glowdepth: zc-glowdepth.off, zc-glowlog.flag; device.cpp)
 	extern unsigned long long zc_glowdepth_draws;   // added effect draws written without depth, since start
@@ -247,7 +249,15 @@ namespace xi12::native
 		std::vector<ZcSkinCopy> zc_skin_copies;
 		void zc_skin_flush();
 		void zc_fill_new(ID3D12Resource *res, const UploadAlloc &from, UINT64 bytes, D3D12_RESOURCE_STATES to);   // a new buffer's contents, on the pre list
-		void let_go_wait();   // teardown: every release thread done before the device goes
+		// The device's end, in this order. closing(): from here on what the card is past is released on the caller's thread, never
+		// on one of its own. let_go_wait(): every release thread done; `abandon`: not waited for (none can run now, see
+		// Device::teardown). shutdown(), last, the queue idle and everything else let go: every object the renderer holds; with
+		// `keep_device` all but the Direct3D device and its queue. After it a texture or buffer the game still has lets go of
+		// its own at once, and nothing new is made.
+		void closing() { closing_ = true; }
+		void let_go_wait(bool abandon = false);
+		void shutdown(bool keep_device);
+		bool closed() const { return closed_; }
 		uint64_t completed();
 		bool lost() const { return lost_; }   // the graphics card stopped this game's drawing (check_removed)
 		uint64_t pending_value() const { return fence_value + 1; }   // value the current (open) list will signal
@@ -282,9 +292,10 @@ namespace xi12::native
 
 		// upload ring (transient: valid until the submission that used it completes). Full, it waits for lists in
 		// flight (stats_upload_waits); when the open list alone has filled it, a piece up to 64 KB comes from the
-		// slices and the list stays (stats_upload_slices), a larger one submits the list and leaves none open
-		// (stats_upload_ends).
+		// slices and the list stays (stats_upload_slices), a larger one submits the list and opens the next, with
+		// nothing bound (stats_upload_ends): a pass takes its room before it binds, or looks at `epoch` after.
 		UploadAlloc upload(UINT64 size, UINT64 align);
+		UINT64 upload_most() const { return ring_size_; }   // no larger piece ever fits
 		uint64_t stats_upload_waits = 0, stats_upload_slices = 0, stats_upload_ends = 0;
 		// Room for `bytes` more uploads without a submission: submits and waits for older work only when the ring is
 		// fuller than that. For a caller that has just pushed a large burst, at a point where a submission is safe.
@@ -299,6 +310,7 @@ namespace xi12::native
 		D3D12_GPU_DESCRIPTOR_HANDLE gpu_srv_table_kept(const D3D12_CPU_DESCRIPTOR_HANDLE *src, UINT count, ZcRec *rec = nullptr);
 		UINT64 zc_ab_frames_ = 0;
 		UINT64 stats_kept_hits = 0, stats_kept_misses = 0;
+		// (a full sampler heap starts over on a new list: a pass asks for its samplers before it binds, or looks at `epoch`)
 		D3D12_GPU_DESCRIPTOR_HANDLE gpu_sampler_table(const D3D12_SAMPLER_DESC *descs, UINT count);
 		ID3D12DescriptorHeap *srv_gpu = nullptr, *sampler_gpu = nullptr;
 		D3D12_CPU_DESCRIPTOR_HANDLE null_srv_2d, null_srv_cube;
@@ -347,8 +359,8 @@ namespace xi12::native
 		               D3D12_GPU_DESCRIPTOR_HANDLE picture, D3D12_GPU_DESCRIPTOR_HANDLE world, const float *tint, float white, float peak);
 		// The swap chain made again on `onto` (a swap chain presents on the queue it was made on; frame generation's own),
 		// the same size, buffers and flags, once the game's queue is idle; nothing of the old one may be held. False: it
-		// could not be made there (then it is made again on our own queue; failing that there is none and Present reports
-		// the device lost).
+		// could not be made there (then it is made again on our own queue; failing that there is none, and present() tries
+		// again once a second).
 		bool swap_onto(ID3D12CommandQueue *onto);
 
 		// state transitions (immediate barrier on the open list)
@@ -362,6 +374,7 @@ namespace xi12::native
 		struct ProbeAnswer { uint64_t frame; uint32_t consumer, object, answer, use_depth; float rect[4], depth; char name[29]; };
 		std::vector<ProbeAnswer> probe_answers;
 		uint64_t probe_answers_until = 0;
+		unsigned test_fail_swaps = 0;   // the device test: this many swap chains cannot be made
 #endif
 		int64_t live_images = 0, live_buffers = 0;   // D3D12 resources behind D3D8 textures/surfaces and VB/IB
 		IDXGIAdapter3 *adapter = nullptr;
@@ -400,6 +413,7 @@ namespace xi12::native
 		// open list is closed and parked (it runs first in the next submission) and the next one opened; the job's own
 		// list (zc_attach) runs between them. Every submission and wait_idle joins a job that is out first (zc_join_fn_).
 		bool zc_rec_init(ZcRec &rec, UINT part = 0);   // (part 1: wx19's second worker)
+		void zc_rec_release(ZcRec &rec);   // teardown, after its worker's thread has ended
 		bool zc_rec_begin(ZcRec &rec);   // (worker) its list opened for the job
 		void zc_rec_end(ZcRec &rec);     // (worker) closed; its ring and views held until rec.fence
 		UploadAlloc zc_rec_upload(ZcRec &rec, UINT64 size, UINT64 align);
@@ -418,11 +432,16 @@ namespace xi12::native
 		struct PresentJob { IDXGISwapChain3 *swap = nullptr; UINT sync = 0, flags = 0; uint64_t frame = 0; uint32_t after = 0; HRESULT hr = S_OK; int64_t q_begin = 0, q_end = 0; };
 		PresentJob pjob_;
 		HANDLE pt_thread_ = nullptr;
-		volatile LONG pt_seq_ = 0, pt_done_ = 0, pt_quit_ = 0;
+		volatile LONG pt_seq_ = 0, pt_done_ = 0, pt_quit_ = 0, pt_left_ = 0;
 		bool pt_posted_ = false;
 		static DWORD WINAPI present_thread_main(void *self);
 		void present_finish(HRESULT hr);   // the failure log and lost-device check after a Present (either thread's)
 		HRESULT hdr_space();   // the swap chain's colour space for `hdr`
+		DXGI_SWAP_CHAIN_DESC1 swap_desc_{};   // the last swap chain let go (swap_onto): what the next is made as
+		HRESULT make_swap(ID3D12CommandQueue *onto);   // ... into `swap`, where there is none
+		void swap_again();     // present(): none could be made, tried again once a second
+		uint64_t swap_retry_ = 0;   // the time of the next try (GetTickCount64)
+		unsigned swap_tries_ = 0;   // tries since the last swap chain
 		ID3D12RootSignature *screen_root_ = nullptr;
 		ID3D12PipelineState *screen_pso_ = nullptr;
 		UINT screen_srv_ = UINT_MAX, screen_rtv_ = UINT_MAX;   // present()'s own view of the frame, and of the swap chain's buffer
@@ -459,6 +478,9 @@ namespace xi12::native
 		UINT64 ring_size_ = 0, ring_head_ = 0, ring_tail_ = 0;   // monotonic positions
 		std::deque<std::pair<uint64_t, UINT64>> ring_marks_;    // (fence, head at submit)
 		void retire();
+		bool closing_ = false;
+		std::atomic<bool> closed_{ false };   // (set under both lists' mutexes: textures and buffers can go on other threads)
+		void report_left();   // the debug layer on: what still lives of this device (shutdown)
 
 		// descriptor rings (shader visible)
 		UINT srv_inc_ = 0, smp_inc_ = 0, srv_cap_ = 0;
@@ -619,15 +641,17 @@ namespace xi12::native
 		std::vector<std::vector<uint8_t>> shadow;   // CPU copy per subresource (face * levels + level)
 		std::vector<uint8_t> dirty;                  // per subresource: CPU copy newer than the GPU
 		bool any_dirty = false;
+		bool card_newer = false;                     // a copy made on the card alone wrote it: its CPU copy is older
 		UINT srv = UINT(-1);                         // index in Renderer::srv_cpu
 		std::vector<UINT> rtv;                       // per subresource, lazily
 		UINT dsv = UINT(-1);
-		uint64_t last_gpu_write = 0;                 // fence value of the last submission that rendered/copied into it
 		ID3D12Resource *rb = nullptr;                // readback buffer for lockable render targets (lazily)
 		UINT64 rb_size = 0;
 		// Material maps (material_maps.hpp): 0 not looked up yet, 1 none, 2 `material_map` names them in the pack.
 		uint64_t material_map = 0;
 		uint8_t material_state = 0;
+		uint8_t material_keyed = 0;   // its top level's key (material_key): 0 not worked out yet, 1 in `material_content`, 2 it has none
+		uint64_t material_content = 0;
 		int material_grid = -1;   // one-based tile; -1 until this top mip has been identified
 		int material_picture = -1;   // a character's picture: material_character's answer; -1 until identified
 		// Its average colour, plain and by alpha (texture_colour, rt_pack.hpp), kept from first use; bit 1 plain, bit 2 by
@@ -649,7 +673,8 @@ namespace xi12::native
 		bool reback(Device *d, UINT w, UINT h, bool as_float = false);
 		bool wide() const { return res && res->GetDesc().Format == DXGI_FORMAT_R16G16B16A16_FLOAT; }
 		void upload_dirty(Device *d);                // CPU copy -> GPU for dirty subresources (on the open list)
-		void readback(Device *d, UINT subresource);  // GPU -> CPU copy (waits for the GPU)
+		// GPU -> CPU copy (waits for the GPU). False: not read (no memory for it), the CPU copy is as it was.
+		bool readback(Device *d, UINT subresource);
 		D3D12_CPU_DESCRIPTOR_HANDLE rtv_handle(Device *d, UINT subresource);
 		D3D12_CPU_DESCRIPTOR_HANDLE dsv_handle(Device *d);
 	};
@@ -847,6 +872,7 @@ namespace xi12::native
 		VertexDecl decl;            // vertex shaders
 		uint64_t hash = 0;
 		std::string hlsl;           // translated body (vs_body / ps_body), empty if not translated (yet)
+		uint32_t hlsl_mask = 0;     // pixel shaders: the cube-texture mask `hlsl` was translated for
 		std::unordered_map<uint32_t, std::string> ps_by_mask;   // pixel shaders: translation per cube-texture mask
 		bool translate_failed = false;
 	};

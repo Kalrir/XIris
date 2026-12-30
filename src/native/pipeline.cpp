@@ -42,6 +42,9 @@ cbuffer VSCommon : register(b3) {
 	// (local zonecull n2) ... and a names-layer glyph's (DrawKey::name_filter): its cell in the font picture (texels x0, y0,
 	// x1, y1 inclusive) in the sky's first place (Device::zc_glyph_cell).
 	static const char *kPSCommonName = "cbuffer PSCommon : register(b2) { float4 tfactor; float4 fogcolor; float4 aref; float4 zc_cell; };\n";
+	// (local zonecull wx54) ... and a lamp surface's: the drawn body's face (actor_face.hpp's two rows, in view space) in the
+	// sky's second and third places; 0 for anything else.
+	static const char *kPSCommonFace = "cbuffer PSCommon : register(b2) { float4 tfactor; float4 fogcolor; float4 aref; float4 zc_roll; float4 zc_face0; float4 zc_face1; };\n";
 	// ... and the sky's (FFVS_SKY): PSCommon's sky part after the three.
 	static const char *kPSCommonSky = "cbuffer PSCommon : register(b2) { float4 tfactor; float4 fogcolor; float4 aref; "
 	                                  "float4 sky_sun; float4 sky_glow; float4 sky_up; float4 sky_night; float4 sky_moon; "
@@ -82,8 +85,8 @@ cbuffer VSCommon : register(b3) {
 	// (local zonecull wx44) `pp_less`: what the least light raised the vertex by over the share of it the sun adds to
 	// (FFBounce's least.w; scenery_renderer.cpp's sun_less), taken off the sun's light on the body, at most three quarters of it:
 	// taken whole, a body's sunlit side was no brighter than its other side at 200 % (flat, and darker than the game's).
-	// `term` (FFVS_SUN_TERM): the colours without the sun copies' light (shade_diffuse, shade_specular). shadow_pos is
-	// read by nothing; it stays so these shaders' text, and with it their place in the shader cache, does not change.
+	// `term` (FFVS_SUN_TERM): the colours without the sun copies' light (shade_diffuse, shade_specular). shadow_pos: the
+	// view-space position with `lamps` (the weather's noise is measured by it: emit_sun_term_ps), else 0, read by nothing.
 	static void emit_shadow_contract(std::ostringstream &s, bool term, bool lamps = false, bool pixel = false)
 	{
 		if (!term)
@@ -220,6 +223,8 @@ cbuffer VSCommon : register(b3) {
 		r->shaders = this;
 		HMODULE m = LoadLibraryW(L"d3dcompiler_47.dll");
 		d3dcompile_ = m ? reinterpret_cast<pD3DCompile>(GetProcAddress(m, "D3DCompile")) : nullptr;
+		if (!d3dcompile_)
+			log("native: XIris cannot start: d3dcompiler_47.dll, Windows' shader compiler, could not be loaded (error %lu)", GetLastError());
 		create_blob_ = m ? reinterpret_cast<HRESULT(WINAPI *)(SIZE_T, ID3DBlob **)>(GetProcAddress(m, "D3DCreateBlob")) : nullptr;
 
 		// Shader cache pack (xiris\cache\shader-cache.bin; its layout: file_layout.hpp). The key hashes the full HLSL
@@ -245,6 +250,22 @@ cbuffer VSCommon : register(b3) {
 		pack_ = CreateFileW(path.c_str(), FILE_APPEND_DATA, share, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
 		log("native: shader cache %ls: %zu shaders loaded%s", path.substr(path.find_last_of(L"\\/") + 1).c_str(), disk_.size(), clean ? "" : " (damaged tail dropped, file rewritten)");
 		return d3dcompile_ != nullptr;
+	}
+
+	void Pipeline::shutdown()
+	{
+		for (auto &p : psos_)
+			if (p.second) p.second->Release();
+		psos_.clear();
+		for (auto &b : blobs_)
+			if (b.second) b.second->Release();
+		blobs_.clear();
+		disk_.clear();
+		dxc_.Reset();
+		stream_device_.Reset();
+		if (pack_ != INVALID_HANDLE_VALUE)
+			CloseHandle(pack_);
+		pack_ = INVALID_HANDLE_VALUE;
 	}
 
 	bool Pipeline::init_stereo()
@@ -313,7 +334,12 @@ cbuffer VSCommon : register(b3) {
 		auto it = blobs_.find(h);
 		if (it != blobs_.end())
 			return it->second;
-		// Compiled earlier (this run or a previous one): the shader cache pack.
+		if (retry_.waits(h, GetTickCount64()))
+		{
+			short_of_memory_ = true;
+			return nullptr;
+		}
+		// Compiled earlier (this run or a previous one): the shader cache pack. Its bytes are let go once the blob has them.
 		auto dk = disk_.find(h);
 		if (dk != disk_.end() && create_blob_)
 		{
@@ -322,6 +348,7 @@ cbuffer VSCommon : register(b3) {
 			{
 				memcpy(b->GetBufferPointer(), dk->second.data(), dk->second.size());
 				blobs_[h] = b;
+				disk_.erase(dk);
 				++from_disk;
 				return b;
 			}
@@ -342,6 +369,17 @@ cbuffer VSCommon : register(b3) {
 			layout::append_shader(entry, h, code->GetBufferPointer(), static_cast<uint32_t>(code->GetBufferSize()));
 			DWORD written = 0;
 			WriteFile(pack_, entry.data(), static_cast<DWORD>(entry.size()), &written, nullptr);
+		}
+		if (hr == E_OUTOFMEMORY)
+		{
+			static int logged = 0;
+			if (logged++ < 20)
+				log("native: no memory to compile %s: tried again later", entry);
+			if (err)
+				err->Release();
+			retry_.failed(h, GetTickCount64());
+			short_of_memory_ = true;
+			return nullptr;
 		}
 		if (FAILED(hr))
 		{
@@ -534,7 +572,7 @@ cbuffer VSCommon : register(b3) {
 				     " o.shade_specular = saturate(ms.rgb * (spe - sun_spe));\n";
 			}
 			if (term)
-				s << " o.shadow_pos = 0;\n";
+				s << (lamp_surface ? " o.shadow_pos = P;\n" : " o.shadow_pos = 0;\n");
 			// (a body's own brightness factor, body.x, as the game gives its lights; w: the share of its light path tracing
 			// keeps as drawn, a glowing body's own light, body.y; lamp_n.w: a target's flash under path tracing, an eighth of how
 			// much brighter the game's flash makes this light, as GI shows it)
@@ -542,17 +580,18 @@ cbuffer VSCommon : register(b3) {
 			// stars: their light times 13 to 20, cut off at 1, where a character's is times 1 to 1.6) has no such colour: taken
 			// whole it was past white, and any traced light on it glared. Its colour counts at twice the light at most, and from
 			// 2 to 6 times the light it goes over to a body that keeps its own light, as drawn.
+			// (mat_ambient.w: Character Brightness, which is in body.x and says nothing of an ornament)
 			// (local zonecull wx21: below 0 under path tracing on a body without light of its own, mat_emissive.w: its sun
 			// share keeps its hue, emit_sun_term_ps)
 			if (lamp_surface)
-				s << " o.lamp_unit = float4(0.25 * md.rgb * misc.z * min(body.x, 2), max(body.y, saturate((body.x - 2) / 4))); o.lamp_n = float4(N, flash_boost / 8);\n"
+				s << " float gain = body.x / max(mat_ambient.w, 0.01); o.lamp_unit = float4(0.25 * md.rgb * misc.z * min(gain, 2) * mat_ambient.w, max(body.y, saturate((gain - 2) / 4))); o.lamp_n = float4(N, flash_boost / 8);\n"
 				     " if (o.lamp_unit.w <= 0) o.lamp_unit.w = -mat_emissive.w;\n";
 		}
 		else
 		{
 			s << " o.d0 = vd; o.d1 = vsp;\n";
 			if (term)   // unlit: nothing to take off
-				s << " o.shade_diffuse = o.d0.rgb; o.shade_specular = o.d1.rgb; o.shadow_pos = 0;\n";
+				s << " o.shade_diffuse = o.d0.rgb; o.shade_specular = o.d1.rgb; o.shadow_pos = " << (lamp_surface ? "P" : "0") << ";\n";
 			if (lamp_surface)   // ... and no light to give
 				s << " o.lamp_unit = 0; o.lamp_n = 0;\n";
 		}
@@ -872,6 +911,9 @@ float4 zc_name_tex(float2 uv) {
 		// picture (look_bounce.hlsl's truth_pixel); in the second half's: the picture's material there (its kind, 0 to 12).
 		// In the next 4 bits of each half: a target's flash under path tracing, how much brighter it makes the body, 0 to 8
 		// in 255ths (look_bounce.hlsl; the top byte stays as it was, which a pixel taken for a card reads as its fog share).
+		// (local zonecull weather, step 4) Those 8 bits: with no flash (nearly always) 128 and two noises fixed to the body by
+		// its picture's place, 3 bits of patches and 4 of specks, where rain, frost and sand lie on it (look_bounce.hlsl's
+		// weather_coat); with a flash 1 to 127, half of it.
 		const bool lamp_surface = (k.stage_misc[0] & 128) != 0;
 		const bool over = k.blend && k.src == D3DBLEND_SRCALPHA && k.dst == D3DBLEND_INVSRCALPHA && k.op == D3DBLENDOP_ADD;
 		s << " return cur;\n}\n";
@@ -885,7 +927,19 @@ float4 zc_name_tex(float2 uv) {
 			s << " return cur.a;\n}\n";
 		}
 		if (lamp_surface)
-			s << XI12_HLSL_OCT16;
+			s << XI12_HLSL_OCT16
+				 "float zc_hash(float2 p) { return frac(sin(dot(p, float2(127.1, 311.7))) * 43758.5453); }\n"
+				 "float2 zc_turn(float2 p, float a) { return float2(p.x * cos(a) - p.y * sin(a), p.x * sin(a) + p.y * cos(a)); }\n"   // (each octave its own way: along the picture's own they showed as a lattice)
+				 "float zc_noise(float2 x) { const float2 i = floor(x), f = x - i, u = f * f * (3 - 2 * f);\n"
+				 " return lerp(lerp(zc_hash(i), zc_hash(i + float2(1, 0)), u.x), lerp(zc_hash(i + float2(0, 1)), zc_hash(i + 1), u.x), u.y); }\n"
+				 // (local zonecull wx54) That noise in cells `cell` units wide on the body, from -0.5 to 0.5: `span` the length of one unit
+				 // of u and of v there, `pix` a pixel's.
+				 "float zc_body(float2 uv, float2 span, float pix, float cell, float a) {\n"
+				 " const float seen = smoothstep(1.2, 2.6, cell / max(pix, 1e-6)); if (seen <= 0) return 0;\n"
+				 " const float2 want = log2(clamp(span / cell, 1, 4096)), k = floor(want), t = smoothstep(0.25, 0.75, want - k), f = exp2(k), g = 2 * f;\n"
+				 " const float n = lerp(lerp(zc_noise(zc_turn(uv * f, a) + a), zc_noise(zc_turn(uv * float2(g.x, f.y), a) + a), t.x),\n"
+				 "  lerp(zc_noise(zc_turn(uv * float2(f.x, g.y), a) + a), zc_noise(zc_turn(uv * g, a) + a), t.x), t.y) - 0.5;\n"
+				 " return seen * n / sqrt((1 - 2 * t.x * (1 - t.x)) * (1 - 2 * t.y * (1 - t.y))); }\n";
 		s << "struct SunOut { float4 colour : SV_Target0; float4 term : SV_Target1; float depth : SV_Target2;"
 		  << (lamp_surface ? " uint2 lamps : SV_Target3;" : "") << " };\n"
 			 "SunOut ps_main(VSOut i) {\n";
@@ -945,7 +999,27 @@ float4 zc_name_tex(float2 uv) {
 			 " o.depth = -saturate(i.pos.z);\n";
 		if (lamp_surface)
 			s << " const uint3 lq = uint3(unit * 255 + .5);\n"
-				 " const uint fq = uint(round(saturate(i.lamp_n.w) * 255)), flash_q = ((fq & 15) << 4) | ((fq >> 4) << 20);\n"
+				 " const float2 zu = i.t[0].xy;\n"
+				 " const uint fw = uint(round(saturate(i.lamp_n.w) * 255));\n"
+				 // (local zonecull wx54) The weather's noise as large on the body everywhere: one unit of the picture's u and of its
+				 // v is so long on the body (the place's and the picture's change over the pixel), and each noise takes as many
+				 // cells to it, to a power of two with the two nearest blended, so a neighbouring face's pattern meets it. By the picture
+				 // alone it was as coarse and as stretched as the gear's picture is. Too fine for the pixels: even.
+				 " const float3 zpx = ddx(i.shadow_pos), zpy = ddy(i.shadow_pos);\n"
+				 " const float2 zux = ddx(zu), zuy = ddy(zu); const float zdet = max(abs(zux.x * zuy.y - zuy.x * zux.y), 1e-12);\n"
+				 " const float2 zspan = float2(length(zpx * zuy.y - zpy * zux.y), length(zpy * zux.x - zpx * zuy.x)) / zdet; const float zpix = max(length(zpx), length(zpy));\n"
+				 // (from afar the fine two grow with the pixel, by the distance alone: faded to even they left too little of the frost and sand that lies on the body)
+				 " const float zfar = abs(ddx(i.shadow_pos.x / i.shadow_pos.z) * i.shadow_pos.z);\n"
+				 " const float zside = zux.x * zuy.y < zuy.x * zux.y ? 0 : 37.4, zroll = zside + zc_roll.x;\n"   // (a picture mirrored down the body's middle: the other half its own pattern)
+				 // (chance, by weather_roll.hpp: each body its own place in the noise, a little more or less of it, and more here than there)
+				 // (the widest alike on a mirrored picture's two halves: each its own, they met in a straight line down the back)
+				 " const float zmore = zc_roll.y + zc_roll.z * (zc_body(zu, zspan, zpix, 0.24, zc_roll.w) + 0.6 * zc_body(zu, zspan, zpix, 0.1, 1.7 + zroll));\n"
+				 " const float zfine = saturate(0.5 + zmore + 1.9 * (0.6 * zc_body(zu, zspan, zpix, max(0.009, 4 * zfar), 3.9 + zroll) + 0.5 * zc_body(zu, zspan, zpix, max(0.0038, 2 * zfar), 0.9 + zroll)));\n"
+				 " const float zpatch = saturate(0.5 + zmore + 1.5 * (0.6 * zc_body(zu, zspan, zpix, 0.075, 0.6 + zroll) + 0.5 * zc_body(zu, zspan, zpix, 0.026, 2.1 + zroll)));\n"
+				 // (128 alone: a face, where no weather lies; its edge frayed by the fine noise)
+				 " const float zface = smoothstep(0, 1, dot(zc_face0, float4(i.shadow_pos, 1))) * smoothstep(1.1, 0.9, abs(dot(zc_face1, float4(i.shadow_pos, 1))));\n"
+				 " const uint grain = zface > 0.15 + 0.6 * saturate(zfine - zmore) ? 128u : max(129u, 128u | (min(uint(zpatch * 7 + 0.15 + 0.7 * zfine), 7u) << 4) | uint(zfine * 15 + .5));\n"
+				 " const uint fq = fw ? max(fw >> 1, 1u) : grain, flash_q = ((fq & 15) << 4) | ((fq >> 4) << 20);\n"
 				 " const float3 ln = dot(i.lamp_n.xyz, i.lamp_n.xyz) > 0 ? normalize(i.lamp_n.xyz) : float3(0, 0, -1);\n"
 			  << (gear_shine ? " const uint gs = uint(round(saturate(ff_shine(i)) * 255));\n" : " const uint gs = 0;\n")
 			  // A character's picture's material (device.cpp's char_material_, in aref.z: its finish grid's one-based tile
@@ -970,7 +1044,7 @@ float4 zc_name_tex(float2 uv) {
 		std::ostringstream s;
 		const bool term = (k.ff_vs & FFVS_SUN_TERM) != 0;
 		emit_shadow_contract(s, term, term && (k.stage_misc[0] & 128), term && (k.ff_vs & FFVS_SUN_PIXEL) && (k.ff_vs & FFVS_LIGHTING) && !(k.ff_vs & FFVS_RHW));
-		s << ((k.ff_vs & FFVS_SKY) ? kPSCommonSky : k.name_filter ? kPSCommonName : kPSCommon);
+		s << ((k.ff_vs & FFVS_SKY) ? kPSCommonSky : k.name_filter ? kPSCommonName : term && (k.stage_misc[0] & 128) ? kPSCommonFace : kPSCommon);
 		if (term)
 		{
 			emit_sun_term_ps(s, k);
@@ -1105,14 +1179,21 @@ float4 zc_name_tex(float2 uv) {
 		auto it = psos_.find(k);
 		if (it != psos_.end())
 			return it->second;
+		const uint64_t retry_key = fnv1a(&k, sizeof k);
+		if (retry_.waits(retry_key, GetTickCount64()))
+			return nullptr;
 
+		short_of_memory_ = false;
 		ID3DBlob *vsb = compile(vs ? vs_wrapper(k, vs) : ff_vs_source(k, decl), "vs_main",
 			k.stereo ? "vs_6_1" : "vs_5_0", k.stereo ? L"vs_6_1" : nullptr);
 		ID3DBlob *psb = compile(ps ? ps_wrapper(k, ps) : ff_ps_source(k), "ps_main",
 			k.stereo ? "ps_6_1" : "ps_5_0", k.stereo ? L"ps_6_1" : nullptr);
 		if (!vsb || !psb)
 		{
-			psos_[k] = nullptr;
+			if (short_of_memory_)
+				retry_.failed(retry_key, GetTickCount64());
+			else
+				psos_[k] = nullptr;
 			return nullptr;
 		}
 		std::vector<D3D12_INPUT_ELEMENT_DESC> il;
@@ -1229,6 +1310,11 @@ float4 zc_name_tex(float2 uv) {
 			static int logged = 0;
 			if (logged++ < 20)
 				log("native: PSO failed 0x%08X (rtv %d dsv %d, %zu inputs, vs %s, ps %s, stereo %u)", hr, k.rtv, k.dsv, il.size(), vs ? "translated" : "ff", ps ? "translated" : "ff", k.stereo);
+			if (hr == E_OUTOFMEMORY)
+			{
+				retry_.failed(retry_key, GetTickCount64());
+				return nullptr;
+			}
 		}
 		psos_[k] = pso;
 		return pso;

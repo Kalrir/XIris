@@ -2,8 +2,19 @@
 // the second Present dropped, bad entries and bad calls refused, and a character found only with its server id.
 #include "actor_outlines.hpp"
 #include <cstdio>
+#include <cstdlib>
+#include <new>
 
 static int failed = 0;
+// `fail_at`: that many `new` from now, one is refused, as in a 32-bit game with no memory left.
+static unsigned fail_at = 0;
+void *operator new(size_t size) {
+    if (fail_at && !--fail_at) throw std::bad_alloc();
+    if (void *p = std::malloc(size ? size : 1)) return p;
+    throw std::bad_alloc();
+}
+void operator delete(void *p) noexcept { std::free(p); }
+void operator delete(void *p, size_t) noexcept { std::free(p); }
 #define CHECK(c) do { if (!(c)) { std::printf("FAILED line %d: %s\n", __LINE__, #c); ++failed; } } while (0)
 
 using xi12::native::ActorOutlines;
@@ -11,9 +22,10 @@ using Result = ActorOutlines::Result;
 
 int main() {
     ActorOutlines o;
+    CHECK(!o.any());   // (nobody asks: the motion picture need not be made for the rings)
     const XIrisActorOutline red{0x1000, 7, 0x99FF0000, 4, 4}, blue{0x2000, 8, 0x990000FF, 4, 8};
     CHECK(o.set("one", &red, 1) == Result::First);
-    CHECK(o.find(0x1000, 7).argb == red.argb);
+    CHECK(o.find(0x1000, 7).argb == red.argb && o.any());
     CHECK(o.find(0x1000, 9).actor == 0);   // another server id on the same actor: not outlined
     CHECK(o.find(0x3000, 7).actor == 0);
 
@@ -34,7 +46,7 @@ int main() {
     CHECK(o.find(0x1000, 7).argb == red.argb);   // "one" sent again; "two" did not and is gone
     CHECK(o.set("two", &blue, 1) == Result::First);
     o.present(); o.present();
-    CHECK(o.find(0x1000, 7).actor == 0 && o.find(0x2000, 8).actor == 0);
+    CHECK(o.find(0x1000, 7).actor == 0 && o.find(0x2000, 8).actor == 0 && !o.any());
 
     // Count 0 clears only the caller's own list.
     o.set("one", &red, 1); o.set("two", &blue, 1);
@@ -68,6 +80,25 @@ int main() {
     CHECK(o.set("ninth", &blue, 1) == Result::Refused);
     CHECK(o.set("caller0", nullptr, 0) == Result::Cleared);
     CHECK(o.set("ninth", &blue, 1) == Result::First);
+
+    // No memory left, at each allocation in turn: the list is refused whole, nothing is thrown out to the caller, and it is
+    // taken once there is memory again.
+    XIrisActorOutline many[40];
+    for (uint32_t i = 0; i < 40; ++i) many[i] = {0x1000 + i, 1 + i, 0x99FF0000, 4, 4};
+    const char *longer = "a caller whose name does not fit in the string itself";
+    unsigned refused = 0;
+    for (unsigned n = 1;; ++n) {
+        ActorOutlines low;
+        fail_at = n;
+        const Result r = low.set(longer, many, 40);
+        const bool all = fail_at != 0;
+        fail_at = 0;
+        if (all) { CHECK(r == Result::First); break; }
+        ++refused;
+        CHECK(r == Result::Refused && low.find(0x1000, 1).actor == 0);
+        CHECK(low.set(longer, many, 40) != Result::Refused && low.find(0x1027, 40).actor == 0x1027);
+    }
+    CHECK(refused > 0);
 
     std::printf(failed ? "actor outlines: %d FAILED\n" : "actor outlines: all passed\n", failed);
     return failed ? 1 : 0;

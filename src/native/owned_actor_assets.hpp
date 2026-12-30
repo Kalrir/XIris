@@ -2,6 +2,8 @@
 #include "native.hpp"
 #include "owned_actor_vertices.hpp"
 #include "client_discovery.hpp"
+#include "actor_face.hpp"
+#include "weather_roll.hpp"
 #include "../scene/skin_work.hpp"
 #include "../scene/cloth.hpp"
 #include <wrl/client.h>
@@ -31,6 +33,7 @@ struct OwnedActorAssets {
     bool counter_proxy_mesh = false; // Exact verified rig/recipe/vertices; logical model must also match.
     std::vector<OwnedActorPart> parts;
     unsigned cloth_parts = 0;
+    int face = -1;   // its skeleton's row in kFaceRigs (-1: no race's)
     std::vector<scene::ClothSphere> spheres; // skeleton collision spheres, for cloth
 };
 // Loaded-client cloth contract (zone wind, per-actor inputs), discovered once.

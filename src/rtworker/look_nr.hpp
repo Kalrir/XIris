@@ -55,7 +55,6 @@ class Nr {
 
   private:
     bool fail(const char *what, unsigned result);
-    Ngx *ngx_ = nullptr;
     void *params_ = nullptr, *handles_[kPasses]{};
     unsigned width_ = 0, height_ = 0, preset_ = 0, passes_ = 0, result_ = 0;
     const char *why_ = "not started";

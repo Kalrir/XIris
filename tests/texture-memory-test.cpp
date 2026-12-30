@@ -107,10 +107,15 @@ int main(int argc, char **argv) {
             xi12::texture_memory::start();
             const uintptr_t base = uintptr_t(m), had = g_bounds;
             CHECK(g_bounds > base && g_bounds < base + nt->OptionalHeader.SizeOfImage && g_limit > base && g_left == word(g_limit) && !megabytes());
+            // Its numbers changed in each copy (this program has 4 GB to work with, as the game has), and only once.
+            CHECK(!strcmp(state(), "on") && word(g_limit) == 384);
+            CHECK(xi12::game::text_section(m, start, size));
+            const std::vector<uint8_t> code(reinterpret_cast<const uint8_t *>(start), reinterpret_cast<const uint8_t *>(start) + size);
             xi12::texture_memory::start();
-            CHECK(g_bounds == had);
+            CHECK(g_bounds == had && !strcmp(state(), "on") && !memcmp(reinterpret_cast<const void *>(start), code.data(), size));
             FreeLibrary(m);
             CHECK(!GetModuleHandleW(L"FFXiMain.dll"));
+            CHECK(g_bounds == had && !megabytes());   // (asked by a device that outlives the game: nothing of the copy that is gone is read)
             if (!run) CHECK((taken = VirtualAlloc(m, 0x10000, MEM_RESERVE, PAGE_NOACCESS)) != nullptr);   // (its place taken: the next goes elsewhere)
         }
         VirtualFree(taken, 0, MEM_RELEASE);

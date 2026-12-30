@@ -95,12 +95,12 @@ inline bool weather_smoke(uint32_t folder, uint32_t leaf) {
 // How much of a weather's look on the ground and in the air stays with its dial at `share` (0 to 1): whole from a quarter up.
 inline float weather_left(float share) { return share >= 0.25f ? 1.f : share > 0.f ? 4.f * share : 0.f; }
 
-// Whether the game's own rain or snow is dropped this moment: only while ours is really seen in its place. `stepped` the
-// frame the weather last ran on (our light can stop at any time: the look or its light off, the helper gone, a zone without
-// a sun; the effects may draw before or after it in a frame, so the frame before counts), `drawn_tick` when the helper last
+// Whether the game's own rain or snow is dropped this moment: only while ours is really seen in its place. `lately`: the
+// weather ran for this picture or the last one (our light can stop at any time: the look or its light off, the helper gone, a zone without
+// a sun; the effects may draw before or after it in a frame, so the picture before counts), `drawn_tick` when the helper last
 // said it drew ours (0: never), `covered` whether enough of ours falls by now (WeatherState::covers).
-inline bool weather_hides(uint64_t frame, uint64_t stepped, uint64_t tick, uint64_t drawn_tick, bool covered) {
-    return covered && stepped != UINT64_MAX && frame - stepped <= 1 && drawn_tick && tick - drawn_tick < 250;
+inline bool weather_hides(bool lately, uint64_t tick, uint64_t drawn_tick, bool covered) {
+    return covered && lately && drawn_tick && tick - drawn_tick < 250;
 }
 
 // (step 2) Lightning: a strike is 1 to 3 flashes 0.36 to 0.7 s apart, each up within 0.03 s and gone over about 0.4 s with
@@ -186,6 +186,48 @@ private:
     }
 };
 
+// (step 4) What the weather leaves on a body, each 0 to 1, slowly both ways: `wet` rain (soaked in two and a half minutes,
+// dry again in four), `frost` snow and rime (over three minutes in the open; as long to melt once out of the snow, five under
+// a roof while it still snows, and it leaves the body damp), `sand` a dust or sand storm's (over three minutes; gone in
+// four, washed off by rain in under one). `open`: how
+// much of the sky is over it (0 to 1). A light rain or snow never covers it as a squall or a blizzard does.
+struct WeatherCoat {
+    float wet = 0.f, frost = 0.f, sand = 0.f;
+    uint32_t turn = 0;   // how often it began on a clean body (each time it gathers in another pattern: weather_roll.hpp)
+    bool clean() const { return !(wet > 0.f || frost > 0.f || sand > 0.f); }
+    static float most_wet(const WeatherProfile &p) { return p.rain > 0.f ? (p.rain < 0.88f ? 0.6f + 0.45f * p.rain : 1.f) : 0.f; }
+    static float most_frost(const WeatherProfile &p) { return p.snow > 0.f ? 0.25f + 0.75f * p.snow : 0.f; }
+    static float most_sand(const WeatherProfile &p) { return p.drift > 0.f ? 0.3f + 0.7f * p.drift : 0.f; }
+    // Out in this weather for a while already (whoever stands about in a zone as it is entered).
+    void settle(const WeatherProfile &p) { wet = most_wet(p), frost = most_frost(p), sand = most_sand(p); }
+    void step(float dt, const WeatherProfile &p, float open) {
+        open = open > 0.f ? (open < 1.f ? open : 1.f) : 0.f;
+        const bool was_clean = clean();
+        const auto rise = [&](float &v, float most, float rate) { if (v < most) v = v + dt * rate < most ? v + dt * rate : most; };
+        const auto fall = [&](float &v, float rate) { v = v > dt * rate ? v - dt * rate : 0.f; };
+        const float falls = p.rain * open;
+        if (falls > 0.02f) {
+            rise(wet, most_wet(p), open * (0.35f + p.rain) / 200.f);
+            fall(frost, falls / 45.f), fall(sand, falls / 45.f);
+        } else if (!(frost > 0.f) || p.snow * open > 0.02f)   // (melting frost keeps it wet; in the snow it freezes dry)
+            fall(wet, (p.dry < 200.f ? 1.6f : 1.f) / 240.f);
+        if (p.snow * open > 0.02f) rise(frost, most_frost(p), open * (0.4f + 0.6f * p.snow) / 200.f);
+        else if (frost > 0.f) {
+            const float before = frost;
+            fall(frost, p.snow > 0.f ? 1.f / 300.f : 1.f / 200.f);
+            rise(wet, 0.6f, 0.9f * (before - frost) / (dt > 1e-4f ? dt : 1e-4f));
+        }
+        if (p.drift * open > 0.02f) rise(sand, most_sand(p), open * (0.4f + 0.6f * p.drift) / 200.f);
+        else fall(sand, 1.f / 240.f);
+        if (was_clean && !clean()) ++turn;
+    }
+    // Three bytes in a float that holds them whole (look::Slot::weather's [28], [29]); each times its dial.
+    float packed(float wet_by, float frost_by, float sand_by) const {
+        const auto byte = [](float v) { return uint32_t((v > 0.f ? (v < 1.f ? v : 1.f) : 0.f) * 255.f + 0.5f); };
+        return float(byte(wet * wet_by) | byte(frost * frost_by) << 8 | byte(sand * sand_by) << 16);
+    }
+};
+
 // The ground's state: `wet` 0 dry to 1 soaked (surfaces darken and shine), `puddle` 0 to 1 how full the hollows are
 // (they fill once wet passes 0.6, at two thirds of the soak rate, and dry 2x slower than the surfaces), `rain`/`snow`
 // eased toward the profile's over 4 s. `zone_in`: a new zone (or the first frame): dry, and for the next 8 s a weather
@@ -206,7 +248,10 @@ struct WeatherState {
     float way = 0.7f, blow = 0.5f;   // the wind's own way (radians) and speed before its gusts
     int storm = 0;
     WeatherLightning lightning;
+    WeatherCoat body, others;   // (step 4) the player's, kept from zone to zone, and that of whoever stands in the open
     void zone_in() {
+        const uint32_t turn = others.turn + 1;
+        others = {}, others.turn = turn;
         wet = puddle = rain = snow = 0.f; fresh = 8.f;
         haze = cover = leaves = dust = drift = 0.f; mist = shafts = air = 1.f; storm = 0;
         rain_full = snow_full = false;
@@ -215,12 +260,16 @@ struct WeatherState {
     // Whether enough of ours falls to stand for the game's rain (kind 1) or snow (2), weather_picture's kinds: from half
     // of the weather's own amount until the last of it is gone, so neither its start nor its end is bare.
     bool covers(int kind) const { return kind == 1 ? rain_full : kind == 2 && snow_full; }
-    // `dt` seconds since the last step (clamped to 0..0.5: a long stall does not dry the ground at once), `id` the weather.
-    void step(float dt, int id) {
+    // `dt` seconds since the last step (clamped to 0..0.5: a long stall does not dry the ground at once), `id` the weather,
+    // `open` how much of the sky is over the player.
+    void step(float dt, int id, float open = 1.f) {
         dt = dt > 0.f ? (dt < 0.5f ? dt : 0.5f) : 0.f;
         const WeatherProfile p = weather_profile(id);
+        body.step(dt, p, open);
+        others.step(dt, p, 1.f);
         if (fresh > 0.f) {
             fresh -= dt;
+            if (p.rain > 0.f || p.snow > 0.f || p.drift > 0.f) others.settle(p);
             if (p.rain > 0.f) { wet = wet > 0.7f ? wet : 0.7f; puddle = puddle > 0.35f ? puddle : 0.35f; }
             if (p.leaves > 0.f || p.dust > 0.f) leaves = p.leaves, dust = p.dust, drift = p.drift, blow = p.wind;   // (a zone entered in the wind)
             if (p.rain > 0.f || p.snow > 0.f) {

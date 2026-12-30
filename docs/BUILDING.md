@@ -24,7 +24,7 @@ may run at the same time; two builds of one folder share its `build` folder and 
 ## Packaging
 
 ```powershell
-scripts\Package.ps1 -Version 1.0.20 -ShaderCache <folder>\shader-cache.bin
+scripts\Package.ps1 -Version 1.0.21 -ShaderCache <folder>\shader-cache.bin
 ```
 
 This makes the download in `build\package` from the last build and a clean checkout. It needs the DLSS SDK and AMD's SDK.
@@ -47,16 +47,26 @@ did not meet still compile once on a player's PC, as before.
 scripts\Test.ps1
 ```
 
-This builds and runs the offline tests. `-NoHelper` leaves out the only one that uses the graphics card. The tests that
+This builds and runs the offline tests. `-NoHelper` leaves out the two that use the graphics card: the helper's
+and the device test, a stand-in game that draws through the whole renderer (`tests\device-test.cpp`; `--warp` runs it on
+Windows' software card). The tests that
 search the game's code need unpacked images of `FFXiMain.dll`, which are not distributed: pass yours with `-ClientImages`,
 or name them in the environment variable `XIRIS_CLIENT_IMAGES` (separated by `;`) to have every run use them. The shader
 translator's test (`tests\sm1test`) runs where the old DirectX runtime's `d3dx9_43.dll` is installed, and the Windower
 add-on's test (`tests\xiris-windower-addon-test.lua`) where `luajit` is on the path.
 
+The first of them, `scripts\Check-Source.ps1`, needs no build and takes seconds. It refuses two mistakes that reached players
+before: a thread started where nothing catches the failure to start it, and a frame number compared with "the one before",
+which is not the last picture under a drawing limit. It says what to write instead. A line that is right as it stands says
+why at its end: `// allow(frame-number): counted in pictures`.
+
 GitHub runs `scripts\Test.ps1 -NoHelper` on every pull request (`.github\workflows\tests.yml`). Its machine has no
-graphics card and no game, so the helper's test and the tests that search the game's code run on a developer's PC only.
+graphics card and no game, so the helper's test, the device test and the tests that search the game's code run on a developer's PC
+only.
 The workflow installs the old DirectX runtime and LuaJIT first, and there a test left out for want of either counts as
-failed, so the shader translator's and the Windower add-on's tests run on every pull request.
+failed, so the shader translator's and the Windower add-on's tests run on every pull request. It fetches AMD's SDK and
+builds with FSR. It does not build with DLSS, so a change to `look_ngx`, `look_sr`, `look_rr`, `look_fg` or `look_nr` must be
+built on a developer's PC.
 
 ## Layout
 

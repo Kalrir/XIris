@@ -1,10 +1,19 @@
 #pragma once
 
+#include "guarded_read.hpp"
 #include "world_casters.hpp"
 #include "zone_environment.hpp"
 #include <vector>
 
 namespace xi12::native {
+
+// Whether the model at `asset` sways. The game can have freed the model of a piece it still lists (scene_registry.cpp,
+// begin_guarded): one that cannot be read does not.
+inline bool wind_sways(uintptr_t asset, const WorldCasterLayout &layout, const WindCasterLayout &wind) {
+    uint32_t kind = 0, sways = 0;
+    return asset && read_guarded(asset + layout.cutout.asset_kind, &kind, sizeof kind) && kind == 2 &&
+        read_guarded(asset + wind.asset_wind, &sways, sizeof sways) && sways;
+}
 
 // The ordinary scene's wind: the game's own sway update for swaying scenery pieces, run once per frame for every
 // loaded piece so a view that the game camera does not look at (the eyes) sees the same sway.
@@ -25,7 +34,11 @@ public:
     // Whether the game's draw of a piece has no sway left to advance: its model has none, or prepare_scene did it this frame.
     bool advanced(uintptr_t asset, uintptr_t placement) const;
     // The ordinary scene, once per frame: every loaded swaying piece of the current zone.
-    void prepare_scene(const ZoneLight &light);
+    // `previous_picture`: the frame the last picture was drawn in (game updates without one can lie between).
+    void prepare_scene(const ZoneLight &light, uint64_t previous_picture);
+    // The scene read met memory the game had freed: the pieces are listed and looked at anew the next time. (Those advanced
+    // this frame stay so: the game's own draw of one does not advance it twice.)
+    void forget() { scene_listed_ = false; groups_.clear(); members_.clear(); }
     void log_stats() const;
     // The true picture adds frames up: while it is held, no piece's sway advances (each keeps the pose it has).
     void hold(bool on) { hold_ = on; }
@@ -40,7 +53,7 @@ public:
     void log_sway() const;
 
 private:
-    void prepare(uintptr_t renderer, const std::vector<uintptr_t> &placements);
+    void prepare(uintptr_t renderer, const std::vector<uintptr_t> &placements, uint64_t previous_picture);
     void build_groups();
     void advance_groups(uintptr_t renderer);
     void blow();
@@ -65,7 +78,7 @@ private:
     float near_x_ = 0.f, near_z_ = 0.f, nearest_ = 0.f;   // (the weather log: where the last sway was taken from, the nearest plant)
     void find_plants(SceneRegistry &scene, bool list);
     WorldCasterPools scene_pools_{};
-    bool scene_listed_ = false, initialize_ = false, grouping_ = false, hold_ = false;
+    bool scene_listed_ = false, initialize_ = false, hold_ = false;
     uintptr_t renderer_object_ = 0;
     uint64_t frame_ = UINT64_MAX;
     uint64_t frames_ = 0, updates_ = 0, draw_skips_ = 0, initialized_ = 0, calls_ = 0;

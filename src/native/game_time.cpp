@@ -98,12 +98,26 @@ size_t tick_calls_move(ClientText text, const uintptr_t (&ticks)[2], uintptr_t a
 }
 
 bool GameTime::installed_ = false, GameTime::other_tool_ = false, GameTime::waiting_ = false;
+HMODULE GameTime::module_ = nullptr;
 const char *GameTime::why_ = "not initialized";
 unsigned GameTime::routines_ = 0;
 GameClockSites GameTime::sites_{};
 CutsceneSites GameTime::cutscene_{};
 GameWaitSites GameTime::wait_sites_{};
 EntityRanges GameTime::ranges_{};
+
+void GameTime::forget() {
+    smooth_forget();
+    installed_ = other_tool_ = waiting_ = false;
+    sites_ = {}; cutscene_ = {}; wait_sites_ = {}; ranges_ = {};
+    routines_ = 0;
+    module_ = nullptr;
+}
+
+bool GameTime::in_event() {
+    uint8_t on = 0;
+    return cutscene_.event_flag && read_guarded(cutscene_.event_flag, &on, 1) && on;
+}
 
 void GameTime::init() {
     QueryPerformanceFrequency(&frequency_);
@@ -113,22 +127,27 @@ void GameTime::init() {
     // Once for each copy of the game. The PlayOnline viewer stays open when a game ends, and the next one started from it loads
     // the game's code anew in the same process: at another address, or at the same one with none of our patches in it.
     static bool tried = false;
-    static HMODULE module = nullptr;
     const HMODULE now = GetModuleHandleW(L"FFXiMain.dll");
     uint8_t move_now = 0, pad_now = 0;   // (0xA1: the game's own `mov`; 0xE9: our jump after its tick function)
-    const bool anew = now != module || (installed_ && read_guarded(sites_.move, &move_now, 1) &&
+    const bool anew = now != module_ || (installed_ && read_guarded(sites_.move, &move_now, 1) &&
         read_guarded(sites_.tick[0] + kTickLength, &pad_now, 1) && move_now == 0xA1 && pad_now != 0xE9);
     if (tried && !anew) return;
     if (tried) {
         log("native: frame rate: the game was started again in the same process: its timing is found and patched anew");
-        smooth_forget();
-        installed_ = other_tool_ = waiting_ = false;
+        forget();
         world_ms_ = 0;
-        sites_ = {}; cutscene_ = {}; wait_sites_ = {}; ranges_ = {};
-        routines_ = 0;
     }
     tried = true;
-    module = now;
+    module_ = now;
+    const auto base = reinterpret_cast<uintptr_t>(now);
+    const auto text = ClientText::loaded(base);
+    // Your character is told from an event's NPC by these two (local_player), so they are looked for whoever keeps the time.
+    if (const char *missing = discover_cutscene(text, cutscene_))
+        log("native: talks and cutscenes are not told from play: cutscenes at their own speed only (%s not found)", missing);
+    if (const char *missing = discover_entity_ranges(text, ranges_)) {
+        ranges_ = {};   // (then any index counts as a player's)
+        log("native: players are told from NPCs by their server ids alone (%s not found)", missing);
+    }
     if (const char *tool = other_frame_tool()) {
         why_ = tool[0] == 'T' ? kTrueFpsHas : "FrameFix is loaded (XIris provides its own game timing)";
         log("native: frame rate: %s is loaded, so the game's timing stays as it has it (XIris's own is off)", tool); return;
@@ -165,7 +184,7 @@ void GameTime::wait_for_tool(bool in_world) {
 }
 
 void GameTime::install() {
-    const auto base = reinterpret_cast<uintptr_t>(GetModuleHandleW(L"FFXiMain.dll"));
+    const auto base = reinterpret_cast<uintptr_t>(module_);
     const auto text = ClientText::loaded(base);
     if (const char *missing = discover_game_clock(text, sites_)) {
         why_ = "the game's clock could not be located in this build";
@@ -187,9 +206,6 @@ void GameTime::install() {
     const auto block = uint32_t(reinterpret_cast<uintptr_t>(g_move_block));
     std::memcpy(move + 1, &block, 4);
     game::write_code(sites_.move, move, 5);
-    if (const char *missing = discover_cutscene(text, cutscene_))
-        log("native: frame rate: cutscenes play at their own speed only (%s not found)", missing);
-    if (discover_entity_ranges(text, ranges_)) ranges_ = {};   // (then any index counts as a player's)
     std::string waits_missing;
     discover_game_waits(text, sites_.app_slot, wait_sites_, waits_missing);
     log("native: frame rate: the game's waits counted in frames kept to the clock: %u of 8%s%s", game_waits_found(wait_sites_),
@@ -203,6 +219,19 @@ void GameTime::install() {
         left_out.empty() ? "" : "; left as the game has them: ", left_out.c_str());
     routines_ = present;
 }
+
+#ifdef XI12_SCENE_DEBUG
+bool GameTime::stand_in_ = false;
+void GameTime::stand_in() {
+    if (module_ || installed_) return;
+    static const uint8_t app[kAppDivisor + 4]{};   // (its own limit already off)
+    static const uintptr_t slot = reinterpret_cast<uintptr_t>(app);
+    sites_.app_slot = reinterpret_cast<uintptr_t>(&slot);
+    installed_ = stand_in_ = true;
+    why_ = nullptr;
+    log("native: frame rate: a stand-in for the game's clock (the device test)");
+}
+#endif
 
 void GameTime::shutdown() {
     // (the patches stay until the game ends: the next device carries on with them)
@@ -297,9 +326,21 @@ void GameTime::wait(double per_second, bool precise) {
     deadline_ = next;
 }
 
-void GameTime::frame(FrameLimit limit, HWND window, long player, uintptr_t entity, uint32_t cutscene) {
-    if (waiting_ && started_) { wait_for_tool(entity != 0 && limit.in_world); return; }
-    if (!installed_ || !started_) return;
+void GameTime::frame(FrameLimit limit, HWND window, long player, uintptr_t entity, uint32_t cutscene, bool wall_snap) {
+    if (!started_) return;
+    // The PlayOnline viewer's own device can draw on after the game has ended and its code is gone: asked every frame, as the
+    // reads below would end the viewer in the first one.
+    if (module_ && GetModuleHandleW(L"FFXiMain.dll") != module_) {
+        forget();
+        why_ = "the game has ended";
+        interval_ = 0; deadline_ = 0; draw_ = true;
+        log("native: frame rate: the game's code is no longer loaded: XIris's timing rests until a game starts again");
+    }
+    if (waiting_) { wait_for_tool(entity != 0 && limit.in_world); return; }
+    if (!installed_) return;
+#ifdef XI12_SCENE_DEBUG
+    if (stand_in_) limit.in_world = true;
+#endif
     const ULONGLONG ms = GetTickCount64();
     if (ms - tools_checked_ >= 1000) {
         tools_checked_ = ms;
@@ -336,7 +377,7 @@ void GameTime::frame(FrameLimit limit, HWND window, long player, uintptr_t entit
     last_ = now;
     draw_ = render_.due(other_tool_ ? 0 : limit.render_rate(), seconds, limit.in_front);
     const double whole = step_.next(seconds, other_tool_ ? 1 : cutscene_speed(entity, cutscene, limit.in_world));
-    smooth_frame(step_.smooth, whole, step_.carry_before, step_.real, !other_tool_, player);
+    smooth_frame(step_.smooth, whole, step_.carry_before, step_.real, !other_tool_, player, wall_snap && !other_tool_);
     g_move_block[kMoveTicks] = float(smooth_move_real() ? step_.real : whole);   // (your own movement: never sped up)
     if (other_tool_) return;
     waits_.frame(wait_sites_, sites_.app_slot, seconds);

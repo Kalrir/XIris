@@ -8,6 +8,7 @@
 #include <xmmintrin.h>
 #include <cstddef>
 #include <cstdint>
+#include "thread_end.hpp"
 
 namespace xi12::native {
 class ZcCrew {
@@ -32,13 +33,14 @@ public:
     void stop() {
         if (!threads_[0]) return;
         InterlockedExchange(&quit_, 1); InterlockedIncrement(&turn_); WakeByAddressAll(const_cast<LONG *>(&turn_));
-        for (HANDLE &t : threads_) if (t) { WaitForSingleObject(t, 2000); CloseHandle(t); t = nullptr; }
+        const LONG running = (threads_[0] ? 1 : 0) + (threads_[1] ? 1 : 0);
+        for (HANDLE &t : threads_) thread_end(t, left_, 2000, running);
     }
 private:
     bool start() {
         if (threads_[0]) return true;
         if (failed_) return false;
-        quit_ = 0;
+        quit_ = left_ = 0;
         for (HANDLE &t : threads_) t = CreateThread(nullptr, 0, main, this, 0, nullptr);
         if (!threads_[0]) { threads_[0] = threads_[1]; threads_[1] = nullptr; }
         failed_ = !threads_[0];
@@ -73,7 +75,7 @@ private:
                 while ((now = c.turn_) == seen) WaitOnAddress(&c.turn_, &seen, sizeof(LONG), INFINITE);
                 InterlockedDecrement(&c.asleep_);
             }
-            if (c.quit_) return 0;
+            if (c.quit_) { thread_left(c.left_); return 0; }
             seen = now;
             c.work(now);
         }
@@ -84,7 +86,7 @@ private:
     const void *volatile body_ = nullptr;
     volatile size_t n_ = 0, chunk_ = 0;
     volatile unsigned csr_ = 0;
-    volatile LONG chunks_ = 0, quit_ = 0;
+    volatile LONG chunks_ = 0, quit_ = 0, left_ = 0;
     alignas(64) volatile LONG turn_ = 0;
     volatile LONG asleep_ = 0;
     alignas(64) volatile LONG64 next_ = 0;

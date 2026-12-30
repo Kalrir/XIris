@@ -4,6 +4,7 @@
 #include "crash_record.hpp"
 #include "driver_keys.hpp"
 #include "list_thread.hpp"   // (local zonecull p8)
+#include "graphics_card.hpp"
 #include "left_models.hpp"
 #include "panel/report.hpp"
 #include "weather_state.hpp"   // (local zonecull weather: weather_name)
@@ -178,21 +179,21 @@ namespace xi12::native
 			if (wl != zc_weather_log) log("zonecull: weather log %s (frame %llu)", wl ? "on" : "off", frame);
 			zc_weather_wet_off = ww; zc_weather_log = wl;
 			{	// (step 2) the falling weather's parts
-				static const std::wstring files[10] = {dll_dir() + L"\\zc-weather-rain.off", dll_dir() + L"\\zc-weather-snow.off", dll_dir() + L"\\zc-weather-flash.off",
+				static const std::wstring files[11] = {dll_dir() + L"\\zc-weather-rain.off", dll_dir() + L"\\zc-weather-snow.off", dll_dir() + L"\\zc-weather-flash.off",
 					dll_dir() + L"\\zc-weather-bolt.off", dll_dir() + L"\\zc-weather-curtain.off", dll_dir() + L"\\zc-weather-ripples.off",
 					dll_dir() + L"\\zc-weather-fog.off", dll_dir() + L"\\zc-weather-hidegame.off", dll_dir() + L"\\zc-weather-dust.flag",
-					dll_dir() + L"\\zc-weather-wind.off"};
+					dll_dir() + L"\\zc-weather-wind.off", dll_dir() + L"\\zc-weather-body.off"};
 				// (all at first, then one each time round: a change is seen within 300 frames, and a look costs one file's asking)
-				static unsigned next = 10;
+				static unsigned next = 11;
 				static bool said = false;
 				unsigned parts = zc_weather_parts;
-				for (unsigned i = next == 10 ? 0 : next; i < (next == 10 ? 10 : next + 1); ++i)
+				for (unsigned i = next == 11 ? 0 : next; i < (next == 11 ? 11 : next + 1); ++i)
 					parts = GetFileAttributesW(files[i].c_str()) != INVALID_FILE_ATTRIBUTES ? parts | 1u << i : parts & ~(1u << i);
-				next = next >= 9 ? 0 : next + 1;
-				if (parts != zc_weather_parts || !said) said = true, log("zonecull: weather parts: rain %s, snow %s, flash %s, bolt %s, curtain %s, ripples %s, fog %s, the game's own %s, lying snow %s, wind %s (frame %llu)",
+				next = next >= 10 ? 0 : next + 1;
+				if (parts != zc_weather_parts || !said) said = true, log("zonecull: weather parts: rain %s, snow %s, flash %s, bolt %s, curtain %s, ripples %s, fog %s, the game's own %s, lying snow %s, wind %s, characters %s (frame %llu)",
 					parts & ZcRainOff ? "off" : "on", parts & ZcSnowOff ? "off" : "on", parts & ZcFlashOff ? "off" : "on", parts & ZcBoltOff ? "off" : "on",
 					parts & ZcCurtainOff ? "off" : "on", parts & ZcRipplesOff ? "off" : "on", parts & ZcFogOff ? "off" : "on",
-					parts & ZcHideGameOff ? "left on" : "hidden under ours", parts & ZcDustOn ? "on" : "off", parts & ZcWindOff ? "off" : "on", frame);
+					parts & ZcHideGameOff ? "left on" : "hidden under ours", parts & ZcDustOn ? "on" : "off", parts & ZcWindOff ? "off" : "on", parts & ZcBodyOff ? "clean" : "weathered", frame);
 				zc_weather_parts = parts;
 			}
 			int wf = -1;
@@ -274,7 +275,7 @@ namespace xi12::native
 			while ((now = r.pt_seq_) == seen)
 				WaitOnAddress(&r.pt_seq_, &seen, sizeof(LONG), INFINITE);
 			if (r.pt_quit_)
-				break;
+				break;   // (counted out below)
 			PresentJob &j = r.pjob_;
 			list_thread::passed(j.after);   // (the frame's lists on the queue first)
 			j.q_begin = FrameTimes::qpc_now();
@@ -284,6 +285,7 @@ namespace xi12::native
 			InterlockedExchange(&r.pt_done_, now);
 			WakeByAddressSingle(const_cast<LONG *>(&r.pt_done_));
 		}
+		thread_left(r.pt_left_);
 		return 0;
 	}
 
@@ -297,7 +299,11 @@ namespace xi12::native
 		{
 			const long long t0 = hitch_now();
 			while ((d = pt_done_) != target)
-				WaitOnAddress(&pt_done_, &d, sizeof(LONG), INFINITE);
+				if (!WaitOnAddress(&pt_done_, &d, sizeof(LONG), 200) && pt_done_ != target && WaitForSingleObject(pt_thread_, 0) == WAIT_OBJECT_0)
+				{   // (the process is ending and took the thread with it)
+					pjob_.hr = S_OK;
+					pt_done_ = target;
+				}
 			const double ms = hitch_ms(hitch_now() - t0);
 			++stats_gate_waits;
 			stats_gate_ms += ms;
@@ -324,13 +330,14 @@ namespace xi12::native
 		pt_quit_ = 1;
 		InterlockedIncrement(&pt_seq_);
 		WakeByAddressSingle(const_cast<LONG *>(&pt_seq_));
-		WaitForSingleObject(pt_thread_, 5000);
-		CloseHandle(pt_thread_);
-		pt_thread_ = nullptr;
+		thread_end(pt_thread_, pt_left_, 5000);
+		pt_left_ = 0;
 		pt_done_ = pt_seq_;   // (a new thread starts from here)
 		pt_quit_ = 0;
 		log("zonecull: present thread stopped (%llu gate waits, %.1f ms in all)", static_cast<unsigned long long>(stats_gate_waits), stats_gate_ms);
 	}
+
+	static constexpr UINT64 kDynPage = 4u << 20;   // dynamic buffers' pages (dyn_alloc)
 
 	UINT DescriptorHeapCpu::alloc()
 	{
@@ -364,7 +371,8 @@ namespace xi12::native
 		std::lock_guard<std::mutex> lock(g_alloc_mutex);
 		if (i < version.size())
 			++version[i];
-		free_list.push_back(i);
+		if (heap)   // (none: the device is released, its tables with it)
+			free_list.push_back(i);
 	}
 
 	static bool make_cpu_heap(ID3D12Device *dev, DescriptorHeapCpu &h, D3D12_DESCRIPTOR_HEAP_TYPE type, UINT n)
@@ -454,32 +462,55 @@ namespace xi12::native
 		IDXGIFactory5 *factory = nullptr;
 		if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))))
 			return false;
-		IDXGIAdapter1 *chosen = nullptr;
-		SIZE_T best = 0;
 		// Restrict this switch to isolated diagnostic builds; normal selection is unchanged.
 #ifdef XI12_SCENE_DEBUG
 		const UINT probe_vendor = UINT(cfg_int("native.m4_probe_adapter_vendor", 0));
 #else
 		const UINT probe_vendor = 0;
 #endif
-		for (UINT i = 0;; ++i)
+		std::vector<IDXGIAdapter1 *> adapters;
+		std::vector<Card> cards;
+		IDXGIAdapter1 *listed = nullptr;
+		for (UINT i = 0; SUCCEEDED(factory->EnumAdapters1(i, &listed)); ++i)
 		{
-			IDXGIAdapter1 *a = nullptr;
-			if (factory->EnumAdapters1(i, &a) == DXGI_ERROR_NOT_FOUND)
-				break;
-			DXGI_ADAPTER_DESC1 d = {};
-			a->GetDesc1(&d);
-			if (!(d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) && (!probe_vendor || d.VendorId == probe_vendor) && (d.DedicatedVideoMemory > best || (probe_vendor && !chosen)))
-			{
-				safe_release(chosen);
-				chosen = a;
-				best = d.DedicatedVideoMemory;
-			}
-			else
-				a->Release();
+			Card c = {};
+			listed->GetDesc1(&c.desc);
+			c.display_only = display_only(c.desc.AdapterLuid);
+			if (c.display_only)
+				log("native: graphics card %u, %ls, is a virtual display's copy: left out", i, c.desc.Description);
+			adapters.push_back(listed);
+			cards.push_back(c);
 		}
+		rank_cards(factory, cards);
+		for (size_t i = 0; cards.size() > 1 && i < cards.size(); ++i)
+			log("native: graphics card %u: %ls, %llu MB as a 32-bit program is told, Windows' order %d", unsigned(i), cards[i].desc.Description,
+				static_cast<unsigned long long>(cards[i].desc.DedicatedVideoMemory >> 20), int(cards[i].rank));   // (-1: not said)
+		// A card Direct3D 12 does not start on (an old second card with more memory, say) is left out and the next one tried,
+		// until none is left. None to choose at all: whatever Windows takes by itself.
+		int pick = choose_card(cards, probe_vendor);
+#ifdef XI12_SCENE_DEBUG
+		if (cfg_int("native.test_warp", 0))   // the device test on Windows' software card, which no player's build picks
+			for (size_t i = 0; i < cards.size(); ++i)
+				if (cards[i].desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) pick = int(i);
+#endif
+		HRESULT hr = E_FAIL;
+		while (pick >= 0 || !probe_vendor)
+		{
+			hr = D3D12CreateDevice(pick < 0 ? nullptr : adapters[pick], D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&dev));
+			if (SUCCEEDED(hr) || pick < 0)
+				break;
+			cards[pick].failed = true;
+			const int next = choose_card(cards, probe_vendor);
+			if (next < 0)
+				break;
+			log("native: Direct3D 12 did not start on %ls (0x%08X): trying the next graphics card", cards[pick].desc.Description, hr);
+			pick = next;
+		}
+		IDXGIAdapter1 *chosen = pick < 0 ? nullptr : adapters[pick];
+		for (IDXGIAdapter1 *a : adapters)
+			if (a != chosen)
+				a->Release();
 		if (probe_vendor && !chosen) { log("native: m4 probe adapter vendor %04x unavailable", probe_vendor); factory->Release(); return false; }
-		HRESULT hr = D3D12CreateDevice(chosen, D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&dev));
 		if (chosen)
 		{
 			DXGI_ADAPTER_DESC1 d = {};
@@ -518,6 +549,11 @@ namespace xi12::native
 		}
 		if (FAILED(hr))
 		{
+			if (pick < 0)
+				log("native: XIris cannot start: Windows lists no graphics card it can draw with, and Direct3D 12 did not start without one (0x%08X)", hr);
+			else
+				log("native: XIris cannot start: Direct3D 12 did not start (0x%08X). The graphics card or its driver most likely does not offer it; "
+					"a newer driver may help", hr);
 			factory->Release();
 			return false;
 		}
@@ -813,9 +849,122 @@ namespace xi12::native
 		return look_link.hand_off(list_thread::queue(queue), slot, fence_value + 1);
 	}
 
-	void Renderer::let_go_wait()
+	void Renderer::let_go_wait(bool abandon)
 	{
+		if (abandon && !letting_go_.empty())   // (never destroyed: a future of std::async waits for its thread as it goes)
+			new std::vector<std::future<void>>(std::move(letting_go_));
 		letting_go_.clear();   // (each waits for its thread as it goes)
+	}
+
+	void Renderer::shutdown(bool keep_device)
+	{
+		if (closed_)
+			return;
+		std::vector<ID3D12Resource *> memory;   // upload memory: mapped
+		{
+			std::lock_guard<std::mutex> lock(lists_mutex_);
+			std::lock_guard<std::mutex> arena_lock(arena_mutex_);
+			closed_ = true;
+			for (auto &r : releases_)
+				r.second->Release();
+			releases_.clear();
+			// (a slice larger than a page is a buffer of its own; one a buffer of the game still has goes with that: dyn_free)
+			for (auto &[size, slices] : dyn_free_)
+				if (size > kDynPage)
+					for (auto &s : slices)
+						memory.push_back(s.second.res);
+			dyn_free_.clear();
+			for (DynPage &p : dyn_pages_)
+				memory.push_back(p.res);
+			dyn_pages_.clear();
+			arena_frees_.clear();
+			for (ArenaBlock &b : arena_)
+				safe_release(b.res);
+			arena_.clear();
+		}
+		if (ring_)
+			memory.push_back(ring_);
+		ring_ = nullptr;
+		ring_cpu_ = nullptr;
+		ring_size_ = 0;   // (upload: no room for anything)
+		for (ID3D12Resource *r : memory)
+		{
+			r->Unmap(0, nullptr);
+			r->Release();
+		}
+		frame_times.reset();
+		frame_cost = FrameCost{};
+		for (ID3D12Fence *f : signal_after_)
+			f->Release();
+		signal_after_.clear();
+		eye_refs_.clear();
+		pre_blocks_.clear();
+		eye_owned_[0] = eye_owned_[1] = nullptr;
+		safe_release(list);
+		safe_release(eye_list_);
+		safe_release(pre_list_);
+		// (local zonecull w2, p8, p9: the scenery workers' spare list; the parked and the job's lists went with the last submission)
+		safe_release(zc_spare_);
+		zc_parked_ = zc_l2_ = zc_l3_ = nullptr;
+		zc_skins.clear();
+		zc_skin_copies.clear();
+		kept_tables_.clear();
+		for (auto *allocators : { &alloc_, &eye_alloc_, &pre_alloc_ })
+			for (auto &a : *allocators)
+				safe_release(a);
+		safe_release(screen_pso_);
+		safe_release(screen_root_);
+		safe_release(root);
+		safe_release(srv_gpu);
+		safe_release(sampler_gpu);
+		sampler_cache_.clear();
+		{
+			std::lock_guard<std::mutex> lock(g_alloc_mutex);
+			for (DescriptorHeapCpu *h : { &srv_cpu, &rtv_cpu, &dsv_cpu })
+			{
+				safe_release(h->heap);
+				h->free_list = {};
+			}
+		}
+		safe_release(swap);
+		safe_release(fence_);
+		if (event_)
+			CloseHandle(event_);
+		event_ = nullptr;
+		safe_release(adapter);
+		if (keep_device)   // (the driver ends threads of its own with its last device, and waits for them)
+			queue = nullptr;
+		safe_release(queue);
+		drain_debug_messages();
+		report_left();
+		safe_release(info_);
+		if (keep_device)
+			dev = nullptr;
+		safe_release(dev);
+	}
+
+	void Renderer::report_left()
+	{
+		ID3D12DebugDevice *debug = nullptr;
+		if (!info_ || !dev || FAILED(dev->QueryInterface(IID_PPV_ARGS(&debug))))
+			return;
+		debug->ReportLiveDeviceObjects(D3D12_RLDO_DETAIL | D3D12_RLDO_IGNORE_INTERNAL);
+		debug->Release();
+		unsigned left = 0;
+		for (UINT64 i = 0; i < info_->GetNumStoredMessages(); ++i)
+		{
+			SIZE_T len = 0;
+			if (FAILED(info_->GetMessage(i, nullptr, &len)) || !len)
+				continue;
+			std::vector<uint8_t> buf(len);
+			auto *m = reinterpret_cast<D3D12_MESSAGE *>(buf.data());
+			if (FAILED(info_->GetMessage(i, m, &len)) || !strstr(m->pDescription, "Live ID3D12") || strstr(m->pDescription, "Live ID3D12Device"))
+				continue;
+			if (++left <= 32)
+				log("native: left behind by the released device: %.*s", static_cast<int>(m->DescriptionByteLength), m->pDescription);
+		}
+		info_->ClearStoredMessages();
+		log("native: the released device left %u Direct3D objects", left);
 	}
 
 	void Renderer::wait_idle()
@@ -878,6 +1027,8 @@ namespace xi12::native
 	UploadAlloc Renderer::dyn_alloc(UINT size, UINT &size_class)
 	{
 		std::lock_guard<std::mutex> lock(lists_mutex_);
+		if (closed_)
+			return {};
 		UINT cls = 256;
 		while (cls < size)
 			cls <<= 1;
@@ -890,19 +1041,18 @@ namespace xi12::native
 			fl.pop_front();
 			return a;
 		}
-		constexpr UINT64 kPage = 4u << 20;
 		UploadAlloc a;
-		if (cls > kPage)
+		if (cls > kDynPage)
 		{
 			// Dedicated slice for very large buffers (its own buffer: the open page below stays the open page).
 			if ((a.res = mapped_upload(dev, cls, a.cpu)) != nullptr)
 				a.gpu = a.res->GetGPUVirtualAddress();
 			return a;
 		}
-		if (dyn_pages_.empty() || dyn_pages_.back().used + cls > kPage)
+		if (dyn_pages_.empty() || dyn_pages_.back().used + cls > kDynPage)
 		{
 			uint8_t *cpu = nullptr;
-			ID3D12Resource *r = mapped_upload(dev, kPage, cpu);
+			ID3D12Resource *r = mapped_upload(dev, kDynPage, cpu);
 			if (!r)
 				return a;
 			dyn_pages_.push_back({ r, cpu, 0 });
@@ -919,7 +1069,12 @@ namespace xi12::native
 	void Renderer::dyn_free(const UploadAlloc &a, UINT size_class)
 	{
 		std::lock_guard<std::mutex> lock(lists_mutex_);
-		if (a.res)
+		if (closed_)   // (its page is gone; a buffer of its own goes now)
+		{
+			if (a.res && size_class > kDynPage)
+				a.res->Release();
+		}
+		else if (a.res)
 			dyn_free_[size_class].emplace_back(pending_value(), a);
 	}
 
@@ -1103,6 +1258,7 @@ namespace xi12::native
 		// of textures and buffers at once, 50 to 90 ms of Release calls in one frame of the game's thread: a long frame right
 		// after every zone change. (All of them Direct3D's own objects, which any thread may release.)
 		std::vector<IUnknown *> due;
+		try
 		{
 			std::lock_guard<std::mutex> lock(lists_mutex_);
 			while (!releases_.empty() && releases_.front().first <= done)
@@ -1111,16 +1267,29 @@ namespace xi12::native
 				releases_.pop_front();
 			}
 		}
+		catch (const std::bad_alloc &) {}   // (no memory left for more: the rest stays listed for the next time)
 		for (size_t i = 0; i < letting_go_.size();)
 			if (letting_go_[i].wait_for(std::chrono::seconds(0)) == std::future_status::ready)
 				letting_go_.erase(letting_go_.begin() + ptrdiff_t(i));
 			else
 				++i;
-		if (due.size() >= 32)
-			letting_go_.push_back(std::async(std::launch::async, [due = std::move(due)] { for (IUnknown *o : due) o->Release(); }));
-		else
-			for (IUnknown *o : due)
-				o->Release();
+		// With no memory or thread to be had (std::async then throws, and not always bad_alloc) the batch is released here. The
+		// room in the list first: a failure after the thread has started would release everything twice.
+		std::shared_ptr<std::vector<IUnknown *>> batch;
+		if (due.size() >= 32 && !closing_)
+			try
+			{
+				letting_go_.reserve(letting_go_.size() + 1);
+				batch = std::make_shared<std::vector<IUnknown *>>();
+				batch->swap(due);
+				letting_go_.push_back(std::async(std::launch::async, [batch] { for (IUnknown *o : *batch) o->Release(); }));
+			}
+			catch (const std::exception &)
+			{
+				if (batch) batch->swap(due);
+			}
+		for (IUnknown *o : due)   // (none where the thread has them)
+			o->Release();
 		std::lock_guard<std::mutex> arena_lock(arena_mutex_);
 		while (!arena_frees_.empty() && arena_frees_.front().first <= done)
 		{
@@ -1139,6 +1308,8 @@ namespace xi12::native
 	{
 		const UINT64 need = ((std::max)(size, UINT64(4)) + kArenaAlign - 1) & ~(kArenaAlign - 1);
 		std::lock_guard<std::mutex> lock(arena_mutex_);
+		if (closed_)
+			return {};
 		UINT best = UINT(-1);
 		std::multimap<UINT64, UINT64>::iterator best_it;
 		if (need <= kArenaDedicated)
@@ -1221,7 +1392,8 @@ namespace xi12::native
 		if (!range.res)
 			return;
 		std::lock_guard<std::mutex> lock(arena_mutex_);
-		arena_frees_.emplace_back(pending_value(), range);
+		if (!closed_)
+			arena_frees_.emplace_back(pending_value(), range);
 	}
 
 	// arena_mutex_ held
@@ -1339,7 +1511,9 @@ namespace xi12::native
 	void Renderer::release_later(IUnknown *obj)
 	{
 		std::lock_guard<std::mutex> lock(lists_mutex_);
-		if (obj)
+		if (closed_ && obj)   // (the game let it go after its device: the card was done with it then)
+			obj->Release();
+		else if (obj)
 			releases_.emplace_back(pending_value(), obj);
 	}
 
@@ -1390,8 +1564,10 @@ namespace xi12::native
 					return a;
 				}
 			}
-			// ... and a large one (a texture level, a buffer's contents) does end it: the caller opens the next list
-			// and binds again (the device by `epoch`). With no list open the ring holds what no list has used yet.
+			// ... and a large one (a texture level, a buffer's contents) does end it, as does a piece the slices have no
+			// memory for. The next list is opened here (a caller must never record into a closed one), with nothing bound:
+			// a caller that had bound anything binds it again (the device by `epoch`), or takes its room first. With no
+			// list open the ring holds what no list has used yet.
 			if (!open_)
 				break;
 			++stats_upload_ends;
@@ -1399,6 +1575,7 @@ namespace xi12::native
 			wait(fence_value);
 			retire();
 			ring_head_ = ring_tail_ = 0;   // empty now: from its start, so that any size up to the ring fits
+			ensure_open();
 		}
 		log("native: upload ring exhausted (%llu bytes)", static_cast<unsigned long long>(size));
 		return a;
@@ -1451,6 +1628,18 @@ namespace xi12::native
 		log("zonecull: w2 scenery worker recording %s (upload ring %llu MB, %u view places from %u)", made ? "made" : "could not be made",
 			(unsigned long long)(rec.ring_size >> 20), rec.srv_cap, rec.srv_base);
 		return made;
+	}
+
+	// Its worker's thread has ended: all of it goes once the card is past the last job.
+	void Renderer::zc_rec_release(ZcRec &rec)
+	{
+		for (auto *a : rec.alloc)
+			release_later(a);
+		release_later(rec.list);
+		release_later(rec.ring);   // (mapped to its end: Direct3D 12 allows that)
+		if (rec.event)
+			CloseHandle(rec.event);
+		rec = {};
 	}
 
 	bool Renderer::zc_rec_wait(ZcRec &rec, uint64_t value)
@@ -1740,6 +1929,7 @@ namespace xi12::native
 			frame_end(false, false);
 			return;
 		}
+		if (display && !swap) swap_again();
 		ensure_open();
 		ID3D12Resource *target = nullptr;
 		if (display && swap && SUCCEEDED(swap->GetBuffer(swap->GetCurrentBackBufferIndex(), IID_PPV_ARGS(&target))) && target) {   // (none: a lost card)
@@ -1801,8 +1991,10 @@ namespace xi12::native
 		// keeps that (about 450 KB a frame, issue 294).
 		list_thread::finish();
 		const int64_t zc_present_begin = frame_times ? FrameTimes::qpc_now() : 0;
-		const HRESULT hr = swap && !lost_ ? swap->Present(sync_interval, present_flags)
-		                                  : DXGI_ERROR_DEVICE_REMOVED;   // (no swap chain: swap_onto could not make one)
+		// With no swap chain (swap_onto could not make one) the frame is not shown, and only the card's own word says it is lost.
+		const HRESULT hr = lost_ ? DXGI_ERROR_DEVICE_REMOVED
+		                 : swap ? swap->Present(sync_interval, present_flags)
+		                        : dev->GetDeviceRemovedReason();
 		if (frame_times) frame_times->present_qpc(frame, zc_present_begin, FrameTimes::qpc_now());
 		present_finish(hr);
 		frame_end();
@@ -1836,6 +2028,14 @@ namespace xi12::native
 	bool Renderer::resize(UINT w, UINT h)
 	{
 		wait_idle();
+		if (!swap && !lost_ && swap_desc_.Width)   // (none could be made yet: swap_again makes it at the new size)
+		{
+			swap_desc_.Width = width = w;
+			swap_desc_.Height = height = h;
+			swap_retry_ = 0;
+			log("native: swapchain: none yet; the next try is at %ux%u", w, h);
+			return true;
+		}
 		const HRESULT hr = swap ? swap->ResizeBuffers(3, w, h, hdr ? DXGI_FORMAT_R10G10B10A2_UNORM : DXGI_FORMAT_B8G8R8A8_UNORM,
 		                                              tearing ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0)
 		                        : DXGI_ERROR_DEVICE_REMOVED;
@@ -1850,35 +2050,65 @@ namespace xi12::native
 	bool Renderer::swap_onto(ID3D12CommandQueue *onto)
 	{
 		wait_idle();
-		if (!swap || !onto)
+		if (!onto || (!swap && (lost_ || !swap_desc_.Width)))
 			return false;
-		DXGI_SWAP_CHAIN_DESC1 sd{};
-		swap->GetDesc1(&sd);
-		swap->Release();   // (DXGI allows one swap chain a window: the old one goes first)
-		swap = nullptr;
+		ULONG held = 0;
+		if (swap) {
+			swap->GetDesc1(&swap_desc_);
+			held = swap->Release();   // (DXGI allows one swap chain a window: the old one goes first)
+			swap = nullptr;
+		}
+		const HRESULT hr = make_swap(onto);
+		const HRESULT back = FAILED(hr) && onto != queue ? make_swap(queue) : S_OK;   // back on our own queue, as it was
+		log("native: swapchain made again on %s -> 0x%08X%s; other programs' holds on the old one: %lu",
+			onto == queue ? "our own queue" : "frame generation's queue", hr,
+			FAILED(hr) ? (SUCCEEDED(back) && swap ? " (kept on our own queue)" : " (none yet: tried again at Present)") : "", held);
+		driver_keys::direct();   // (any driver file loaded since the first swapchain)
+		return SUCCEEDED(hr) && swap;
+	}
+
+	HRESULT Renderer::make_swap(ID3D12CommandQueue *onto)
+	{
+#ifdef XI12_SCENE_DEBUG
+		if (test_fail_swaps) { --test_fail_swaps; return E_ACCESSDENIED; }   // (what Windows answers while the old one is held)
+#endif
 		IDXGIFactory2 *factory = nullptr;
 		HRESULT hr = CreateDXGIFactory1(IID_PPV_ARGS(&factory));
 		IDXGISwapChain1 *s1 = nullptr;
 		if (SUCCEEDED(hr))
-			hr = factory->CreateSwapChainForHwnd(onto, hwnd, &sd, nullptr, nullptr, &s1);
-		HRESULT back = S_OK;
-		if (FAILED(hr) && factory && onto != queue)   // back on our own queue, as it was
-			back = factory->CreateSwapChainForHwnd(queue, hwnd, &sd, nullptr, nullptr, &s1);
+			hr = factory->CreateSwapChainForHwnd(onto, hwnd, &swap_desc_, nullptr, nullptr, &s1);
 		if (s1) {
 			factory->MakeWindowAssociation(hwnd, DXGI_MWA_NO_ALT_ENTER | DXGI_MWA_NO_WINDOW_CHANGES);
 			s1->QueryInterface(IID_PPV_ARGS(&swap));
 			s1->Release();
-			if (hdr && FAILED(hdr_space())) {   // (the new swap chain keeps the format, not the colour space)
-				hdr = false;
-				swap->ResizeBuffers(3, width, height, DXGI_FORMAT_B8G8R8A8_UNORM, tearing ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0);
-				log("native: HDR: the remade swap chain refused HDR10; back to SDR");
+			swap_tries_ = 0;
+			if (swap && hdr && FAILED(hdr_space())) {   // (the new swap chain keeps the format, not the colour space)
+				// (buffers that stay 10-bit are still drawn as such: an 8-bit picture copied into them would lose the card)
+				hdr = FAILED(swap->ResizeBuffers(3, width, height, DXGI_FORMAT_B8G8R8A8_UNORM, tearing ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0));
+				log("native: HDR: the remade swap chain refused HDR10; %s", hdr ? "its buffers stay 10-bit" : "back to SDR");
 			}
 		}
 		if (factory)
 			factory->Release();
-		log("native: swapchain made again on %s -> 0x%08X%s", onto == queue ? "our own queue" : "frame generation's queue", hr,
-			FAILED(hr) ? (SUCCEEDED(back) && swap ? " (kept on our own queue)" : " (none: the device reports itself lost)") : "");
-		driver_keys::direct();   // (any driver file loaded since the first swapchain)
-		return SUCCEEDED(hr) && swap;
+		return hr;
+	}
+
+	// The window's swap chain could not be made (an overlay or a recorder can hold the old one a while; a window has only one).
+	// The graphics card is fine, so this is no lost device: the game runs on, and the picture is back once one can be made.
+	void Renderer::swap_again()
+	{
+		const uint64_t now = GetTickCount64();
+		if (lost_ || !swap_desc_.Width || now < swap_retry_ || FAILED(dev->GetDeviceRemovedReason()))
+			return;
+		swap_retry_ = now + 1000;
+		const unsigned tries = ++swap_tries_;
+		const HRESULT hr = make_swap(queue);
+		if (swap) {
+			log("native: the window has its picture again (tries: %u)", tries);
+			driver_keys::direct();
+		} else if (tries == 1 || tries % 60 == 0)
+			log("native: the window's picture could not be made again (0x%08X, tries: %u): it stands still while the game runs on. XIris tries "
+				"again every second. If it stays so, close programs that draw over the game or record it, or close the game with "
+				"/shutdown and start it again", hr, tries);
 	}
 }

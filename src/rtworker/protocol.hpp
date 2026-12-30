@@ -7,8 +7,8 @@
 
 // Fixed-width shared ABI. One writer per interlocked field.
 namespace xi12::rt {
-constexpr uint32_t magic = 0x34545258, version = 28;   // 25: each shape's bounds (the shadow maps' culling); 26: ready_after; 27: the fields nothing read taken out; 28: the placement's unread identity and generations
-enum : LONG { SlotFree = 0, SlotWriting = 1, SlotReady = 2, SlotReading = 3, SlotResult = 4, SlotHeld = 5 };
+constexpr uint32_t magic = 0x34545258, version = 30;   // 25: each shape's bounds (the shadow maps' culling); 26: ready_after; 27: the fields nothing read taken out; 28: the placement's unread identity and generations; 29: FrameSlot::maps, structures_built; 30: the shape's unread pose, source and revision taken out
+enum : LONG { SlotFree = 0, SlotWriting = 1, SlotReady = 2, SlotReading = 3 };
 constexpr uint32_t asset_slots = 16, max_geometry = 64, no_texture = UINT32_MAX;
 constexpr uint32_t frame_slots = 3, max_placements = 32768;
 // One part of a shape, in the shape's shared buffer: 48-byte vertices (position, normal, colour at +24, uv at +28,
@@ -31,16 +31,16 @@ struct Record {
     float texel_density;
     uint32_t reserved[3];
 };
-// pose: the model's pose in pose block 0; pose_count: its pose blocks (1 for a still model); the textures are named
+// pose_count: the model's pose blocks (1 for a still model); the textures are named
 // t0 .. t<texture_count - 1>. bounds: a sphere round every part in every pose sent (its model space: centre x, y, z,
 // radius), which the helper's shadow maps use to skip a placement outside a map. ready_after (26): 0, the shape's
 // upload fence is shared ("f"); otherwise none is (under Wine, look_relay.hpp) and the upload is done once
 // Control::owner_done reaches this value of the renderer's own fence.
 struct alignas(8) AssetSlot {
     volatile LONG state;
-    uint32_t serial, geometry_count, pose, alpha_test;
+    uint32_t serial, geometry_count, alpha_test;
     uint16_t pose_count, texture_count;
-    uint64_t epoch, source, revision;
+    uint64_t epoch;
     float bounds[4];
     Geometry geometry[max_geometry];
     uint64_t ready_after;
@@ -57,30 +57,32 @@ struct alignas(8) Placement {
     float world[16];
     uint32_t pose, fade, fill, fill_light;
 };
-// sampler: the frame's D3D12_SAMPLER_DESC (its MipLODBias the helper's texture-level bias).
+// sampler: the frame's D3D12_SAMPLER_DESC (its MipLODBias the helper's texture-level bias). maps (29): 1, this frame's
+// look draws shadow maps in place of rays (the helper then makes no ray structures for it: the first frames of a zone or
+// a helper come before any hand-off says so).
 struct alignas(8) FrameSlot {
     volatile LONG state;
     uint32_t count;
     uint64_t epoch, frame;
-    uint32_t sampler[13];
+    uint32_t sampler[13], maps;
     Placement placements[max_placements];
 };
-// The game writes magic_value, version_value and owner_pid; the counters are the helper's (read by the game's log and
-// the offline tests).
+// The game writes magic_value, version_value and owner_pid; the counters are the helper's (asset_failures for the game's
+// log, the others for the offline tests).
 struct alignas(8) Control {
     uint32_t magic_value, version_value, owner_pid;
     volatile LONG assets_built, asset_failures, alpha_built;
     alignas(8) volatile LONG64 scene_epoch;
     AssetSlot assets[asset_slots];
-    volatile LONG tlas_built, tlas_incomplete, tlas_instances, tlas_live, alpha_textures_opened;
+    volatile LONG tlas_built, tlas_incomplete, tlas_instances, tlas_live, alpha_textures_opened, structures_built;
     FrameSlot frames[frame_slots];
     alignas(8) volatile LONG64 owner_done;   // (26) the renderer's own fence, completed so far (written with no shared fences)
 };
 static_assert(sizeof(Geometry) == 40 && offsetof(Geometry, pose_offset) == 32 && sizeof(Record) == 32 &&
               offsetof(Record, texel_density) == 16);
-static_assert(offsetof(AssetSlot, pose_count) == 20 && offsetof(AssetSlot, texture_count) == 22 &&
-              offsetof(AssetSlot, epoch) == 24 && offsetof(AssetSlot, bounds) == 48 && offsetof(AssetSlot, geometry) == 64 &&
-              offsetof(AssetSlot, ready_after) == 2624 && sizeof(AssetSlot) == 2632);
+static_assert(offsetof(AssetSlot, pose_count) == 16 && offsetof(AssetSlot, texture_count) == 18 &&
+              offsetof(AssetSlot, epoch) == 24 && offsetof(AssetSlot, bounds) == 32 && offsetof(AssetSlot, geometry) == 48 &&
+              offsetof(AssetSlot, ready_after) == 2608 && sizeof(AssetSlot) == 2616);
 static_assert(sizeof(Placement) == 88 && offsetof(Placement, pose) == 72 && offsetof(Placement, fade) == 76 && offsetof(Placement, fill) == 80 &&
               offsetof(Placement, fill_light) == 84 &&
               offsetof(FrameSlot, placements) == 80);
